@@ -29,3 +29,19 @@ jobs:
 
       - name: Assemble Kagiri Debug
         run: ./gradlew assembleKagiriDebug --no-daemon
+
+      - name: Upload Kagiri Lite Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: kagiri-lite-debug
+          path: app/build/outputs/apk/lite/debug/*.apk
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload Kagiri Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: kagiri-debug
+          path: app/build/outputs/apk/kagiri/debug/*.apk
+          retention-days: 7
+          if-no-files-found: error
