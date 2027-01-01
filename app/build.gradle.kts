@@ -40,7 +40,9 @@ val downloadKagiriFonts by tasks.registering {
             val cssUrl = "https://fonts.googleapis.com/css2?family=$family:wght@" +
                 wanted.joinToString(";") + "&display=swap"
             val css = java.net.URI(cssUrl).toURL().openConnection().apply {
-                setRequestProperty("User-Agent", "Mozilla/5.0")
+                setRequestProperty("User-Agent", "curl/8.0")
+                connectTimeout = 15_000
+                readTimeout = 15_000
             }.getInputStream().bufferedReader().readText()
             val blocks = Regex("""font-weight: (\d+);[^}]*url\((https://[^)]+\.ttf)\)""")
                 .findAll(css)
