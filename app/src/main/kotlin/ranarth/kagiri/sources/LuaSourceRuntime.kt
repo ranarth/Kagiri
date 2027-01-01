@@ -50,6 +50,8 @@ class LuaSourceRuntime(
     @Volatile
     var lastPluginError: String? = null
         private set
+    @Volatile
+    private var lastHttpFailure: String? = null
 
     private val elements = ConcurrentHashMap<Long, Element>()
     private val elementIds = AtomicLong(1)
@@ -238,7 +240,14 @@ class LuaSourceRuntime(
                 when {
                     raw.startsWith("{") -> jsonToLua(JSONObject(raw))
                     raw.startsWith("[") -> jsonToLua(JSONArray(raw))
-                    else -> LuaValue.NIL
+                    raw.startsWith("\"") -> LuaValue.valueOf(
+                        JSONArray("[$raw]").optString(0),
+                    )
+                    raw == "true" -> LuaValue.TRUE
+                    raw == "false" -> LuaValue.FALSE
+                    raw == "null" || raw.isEmpty() -> LuaValue.NIL
+                    else -> raw.toDoubleOrNull()
+                        ?.let { LuaValue.valueOf(it) } ?: LuaValue.NIL
                 }
             }.getOrDefault(LuaValue.NIL)
         })
@@ -389,6 +398,8 @@ class LuaSourceRuntime(
         var finalUrl: HttpUrl? = url.toHttpUrlOrNull()
         return try {
             val builder = Request.Builder().url(url)
+                .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "id-ID,id;q=0.9,en;q=0.8")
             var explicitCookieHeader = false
             if (headersArg.istable()) {
                 val headers = headersArg.checktable()
@@ -425,6 +436,11 @@ class LuaSourceRuntime(
                     }
                     val body = response.body?.string().orEmpty()
                     finalUrl = response.request.url
+                    lastHttpFailure = if (response.isSuccessful) {
+                        null
+                    } else {
+                        "HTTP ${response.code} from ${response.request.url.host}"
+                    }
                     table.set("success", LuaValue.valueOf(response.isSuccessful))
                     table.set("body", LuaValue.valueOf(body))
                     table.set("code", LuaValue.valueOf(response.code))
@@ -433,6 +449,8 @@ class LuaSourceRuntime(
             fillCookies(table, finalUrl)
             table
         } catch (e: Exception) {
+            lastHttpFailure = e.message?.takeIf { it.isNotBlank() }
+                ?: "Network request failed"
             table.set("success", LuaValue.FALSE)
             table.set("body", LuaValue.valueOf(""))
             table.set("code", LuaValue.valueOf(0))
@@ -582,17 +600,37 @@ class LuaSourceRuntime(
         return PagedResult(items.distinctBy { it.url }, hasNext)
     }
 
-    override suspend fun search(query: String, page: Int): PagedResult<SourceBook> =
-        parseCatalogResult(
+    private fun throwIfEmptyWithFailure(empty: Boolean, what: String) {
+        if (!empty) return
+        val failure = lastPluginError?.takeIf { it.isNotBlank() } ?: lastHttpFailure
+        if (failure != null) {
+            throw IllegalStateException("${info.name} $what failed: $failure")
+        }
+    }
+
+    override suspend fun search(query: String, page: Int): PagedResult<SourceBook> {
+        lastHttpFailure = null
+        lastPluginError = null
+        val result = parseCatalogResult(
             callPlugin(
                 "getCatalogSearch",
                 LuaValue.valueOf(page - 1),
                 LuaValue.valueOf(query),
             ),
         )
+        throwIfEmptyWithFailure(result.items.isEmpty(), "search")
+        return result
+    }
 
-    override suspend fun popular(page: Int): PagedResult<SourceBook> =
-        parseCatalogResult(callPlugin("getCatalogList", LuaValue.valueOf(page - 1)))
+    override suspend fun popular(page: Int): PagedResult<SourceBook> {
+        lastHttpFailure = null
+        lastPluginError = null
+        val result = parseCatalogResult(
+            callPlugin("getCatalogList", LuaValue.valueOf(page - 1)),
+        )
+        throwIfEmptyWithFailure(result.items.isEmpty(), "catalog")
+        return result
+    }
 
     override suspend fun latest(page: Int): PagedResult<SourceBook> = popular(page)
 
@@ -643,8 +681,13 @@ class LuaSourceRuntime(
     }
 
     override suspend fun getChapters(bookUrl: String): List<SourceChapter> {
+        lastHttpFailure = null
+        lastPluginError = null
         val result = callPlugin("getChapterList", LuaValue.valueOf(bookUrl))
-        if (!result.istable()) return emptyList()
+        if (!result.istable()) {
+            throwIfEmptyWithFailure(true, "chapter list")
+            return emptyList()
+        }
         val table = result.checktable()
         val chapters = mutableListOf<SourceChapter>()
         for (i in 1..table.length()) {
@@ -668,7 +711,9 @@ class LuaSourceRuntime(
                 ).firstNotNullOfOrNull { parseChapterDate(chapter.get(it)) },
             )
         }
-        return chapters.distinctBy { it.url }
+        val distinct = chapters.distinctBy { it.url }
+        throwIfEmptyWithFailure(distinct.isEmpty(), "chapter list")
+        return distinct
     }
 
     private fun parseRating(value: LuaValue?): Float? {
@@ -827,7 +872,14 @@ class LuaSourceRuntime(
             ).optjstring("")
             if (text.isNotBlank()) return ChapterContent.NovelHtml(text)
         }
-        throw IllegalStateException("Source ${info.name} returned no chapter content")
+        val failure = lastPluginError?.takeIf { it.isNotBlank() } ?: lastHttpFailure
+        throw IllegalStateException(
+            if (failure != null) {
+                "Source ${info.name} chapter failed: $failure"
+            } else {
+                "Source ${info.name} returned no chapter content"
+            },
+        )
     }
 }
 

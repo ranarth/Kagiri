@@ -12,7 +12,7 @@ object ScreenshotFixtures {
 
     val emptyStats = ReadingStats(
         todayMinutes = 0,
-        goalMinutes = 45,
+        goalMinutes = 0,
         yesterdayMinutes = 0,
         weekMinutes = listOf(0, 0, 0, 0, 0, 0, 0),
         chaptersReadToday = 0,

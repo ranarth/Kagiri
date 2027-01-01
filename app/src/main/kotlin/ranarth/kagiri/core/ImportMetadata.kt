@@ -9,6 +9,7 @@ import java.util.zip.ZipInputStream
 
 enum class ImportKind {
     EPUB,
+    FB2,
     CBZ,
     ZIP_IMAGES,
     TXT,
@@ -32,7 +33,7 @@ data class ImportMetadata(
 
 object ImportMetadataParser {
     private val imageExtensions = setOf("jpg", "jpeg", "png", "webp", "gif", "avif", "bmp")
-    private val supportedExtensions = setOf("epub", "cbz", "zip", "txt", "pdf")
+    private val supportedExtensions = setOf("epub", "fb2", "cbz", "zip", "txt", "pdf")
 
     fun isSupported(fileName: String): Boolean =
         fileName.substringAfterLast('.', "").lowercase() in supportedExtensions
@@ -40,6 +41,7 @@ object ImportMetadataParser {
     fun kindFor(fileName: String): ImportKind =
         when (fileName.substringAfterLast('.', "").lowercase()) {
             "epub" -> ImportKind.EPUB
+            "fb2" -> ImportKind.FB2
             "cbz" -> ImportKind.CBZ
             "zip" -> ImportKind.ZIP_IMAGES
             "txt" -> ImportKind.TXT
@@ -47,7 +49,7 @@ object ImportMetadataParser {
             else -> ImportKind.UNKNOWN
         }
 
-    fun isNovelKind(kind: ImportKind): Boolean = kind == ImportKind.EPUB || kind == ImportKind.TXT
+    fun isNovelKind(kind: ImportKind): Boolean = kind == ImportKind.EPUB || kind == ImportKind.FB2 || kind == ImportKind.TXT
 
     fun parse(file: File): ImportMetadata =
         file.inputStream().use { parse(file.name, it) }
@@ -57,6 +59,7 @@ object ImportMetadataParser {
         val parsed = runCatching {
             when (fromName.kind) {
                 ImportKind.EPUB -> parseEpub(input, fromName)
+                ImportKind.FB2 -> parseFb2(input, fromName)
                 ImportKind.CBZ, ImportKind.ZIP_IMAGES -> parseImageArchive(input, fromName)
                 ImportKind.TXT -> parseText(input, fromName)
                 ImportKind.PDF, ImportKind.UNKNOWN -> fromName
@@ -195,6 +198,16 @@ object ImportMetadataParser {
         val coverId = coverItemIds.firstOrNull() ?: coverMetaId
         coverId?.let { itemsById[it]?.first }?.let { result["coverHref"] = it }
         return result
+    }
+
+    private fun parseFb2(input: InputStream, fallback: ImportMetadata): ImportMetadata {
+        val fb2 = Fb2Parser.parse(input.readBytes()) ?: return fallback
+        return fallback.copy(
+            title = fb2.title ?: fallback.title,
+            author = fb2.author ?: fallback.author,
+            languageCode = fb2.languageCode,
+            chapterCount = fb2.chapters.size.takeIf { it > 0 },
+        )
     }
 
     private fun parseImageArchive(input: InputStream, fallback: ImportMetadata): ImportMetadata {

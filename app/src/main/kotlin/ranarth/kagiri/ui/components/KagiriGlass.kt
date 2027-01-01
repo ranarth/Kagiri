@@ -1,6 +1,7 @@
 package ranarth.kagiri.ui.components
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import android.os.PowerManager
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -297,5 +298,113 @@ fun KagiriSecondaryButton(
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
         )
+    }
+}
+
+class KagiriOverlayHostState {
+    var content by androidx.compose.runtime.mutableStateOf<(@Composable () -> Unit)?>(null)
+        internal set
+}
+
+val LocalKagiriOverlayHost = compositionLocalOf<KagiriOverlayHostState?> { null }
+
+@Composable
+fun KagiriOverlayHost(state: KagiriOverlayHostState, modifier: Modifier = Modifier) {
+    val content = state.content ?: return
+    Box(modifier = modifier.fillMaxSize()) { content() }
+}
+
+@Composable
+fun KagiriInWindowOverlay(content: @Composable () -> Unit) {
+    val host = LocalKagiriOverlayHost.current
+    if (host == null) {
+        content()
+        return
+    }
+    androidx.compose.runtime.DisposableEffect(host, content) {
+        host.content = content
+        onDispose {
+            if (host.content === content) host.content = null
+        }
+    }
+}
+
+@Composable
+fun KagiriGlassDialogOverlay(
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    BackHandler(onBack = onDismiss)
+    KagiriInWindowOverlay {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember {
+                        androidx.compose.foundation.interaction.MutableInteractionSource()
+                    },
+                    indication = null,
+                    onClick = onDismiss,
+                )
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier.clickable(
+                    interactionSource = remember {
+                        androidx.compose.foundation.interaction.MutableInteractionSource()
+                    },
+                    indication = null,
+                    onClick = {},
+                ),
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+fun KagiriGlassBottomSheetOverlay(
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    BackHandler(onBack = onDismiss)
+    KagiriInWindowOverlay {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember {
+                        androidx.compose.foundation.interaction.MutableInteractionSource()
+                    },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            KagiriGlassSurface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember {
+                            androidx.compose.foundation.interaction.MutableInteractionSource()
+                        },
+                        indication = null,
+                        onClick = {},
+                    ),
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                contentPadding = PaddingValues(0.dp),
+                borderWidth = 1.dp,
+                blurSource = KagiriBlurSource.CONTENT,
+                blurRadius = 24.dp,
+                tintAlpha = 0.52f,
+                frostingAlphaFactor = 0.25f,
+            ) {
+                content()
+            }
+        }
     }
 }

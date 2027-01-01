@@ -19,7 +19,7 @@ class ReadingGoalReminderWorker(
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         val settings = KagiriSettingsStore(applicationContext)
-        if (!settings.readingGoalReminderEnabled) return Result.success()
+        if (!settings.readingGoalReminderEnabled || settings.readingGoalMinutes <= 0) return Result.success()
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(
             NotificationChannel(
@@ -48,7 +48,7 @@ class ReadingGoalReminderWorker(
 fun scheduleReadingGoalReminder(context: Context) {
     val settings = KagiriSettingsStore(context)
     val workManager = WorkManager.getInstance(context)
-    if (!settings.readingGoalReminderEnabled) {
+    if (!settings.readingGoalReminderEnabled || settings.readingGoalMinutes <= 0) {
         workManager.cancelUniqueWork(WORK_NAME)
         return
     }

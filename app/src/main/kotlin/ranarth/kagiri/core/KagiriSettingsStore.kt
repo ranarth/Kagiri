@@ -71,7 +71,7 @@ class KagiriSettingsStore(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_TRANSLATION_TUNING, value).apply()
 
     var readingGoalMinutes: Int
-        get() = prefs.getInt(KEY_READING_GOAL_MINUTES, 45)
+        get() = prefs.getInt(KEY_READING_GOAL_MINUTES, 0)
         set(value) = prefs.edit().putInt(KEY_READING_GOAL_MINUTES, value).apply()
 
     var installedSources: Set<String>

@@ -6,6 +6,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -21,6 +22,9 @@ import ranarth.kagiri.ui.EnglishStrings
 import ranarth.kagiri.ui.LocalKagiriStrings
 import ranarth.kagiri.ui.components.KagiriAmbientBackdrop
 import ranarth.kagiri.ui.components.KagiriContentHazeSource
+import ranarth.kagiri.ui.components.KagiriOverlayHost
+import ranarth.kagiri.ui.components.KagiriOverlayHostState
+import ranarth.kagiri.ui.components.LocalKagiriOverlayHost
 import ranarth.kagiri.ui.navigation.KagiriBottomNav
 import ranarth.kagiri.ui.navigation.KagiriTab
 import ranarth.kagiri.ui.screens.BookDetailScreen
@@ -197,6 +201,41 @@ class KagiriScreenshotTest {
 
     @Test
     fun bookDetailLight() = capture("book_detail_light", KagiriThemeMode.FROSTED_LIGHT) { BookDetail() }
+
+    @Test
+    @Test
+    fun libraryImportOverlayDark() = importOverlay("library_import_overlay_dark", KagiriThemeMode.FROSTED_DARK)
+
+    @Test
+    fun libraryImportOverlayLight() = importOverlay("library_import_overlay_light", KagiriThemeMode.FROSTED_LIGHT)
+
+    private fun importOverlay(name: String, themeMode: KagiriThemeMode) {
+        composeRule.setContent {
+            val overlayHostState = androidx.compose.runtime.remember { KagiriOverlayHostState() }
+            KagiriTheme(themeMode = themeMode, glassBlurMode = GlassBlurMode.ON) {
+                CompositionLocalProvider(
+                    LocalKagiriStrings provides EnglishStrings,
+                    LocalKagiriOverlayHost provides overlayHostState,
+                ) {
+                    KagiriAmbientBackdrop {
+                        KagiriContentHazeSource(modifier = Modifier.fillMaxSize()) {
+                            Library(true)
+                        }
+                        KagiriOverlayHost(overlayHostState)
+                        KagiriBottomNav(
+                            activeTab = KagiriTab.LIBRARY,
+                            onSelectTab = {},
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Import local books").performClick()
+        composeRule.waitForIdle()
+        captureScreenRoboImage("$name.png")
+    }
 
     @Test
     fun librarySortOverlayDark() = sortOverlay("library_sort_overlay_dark", KagiriThemeMode.FROSTED_DARK)

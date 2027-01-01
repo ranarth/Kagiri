@@ -54,6 +54,9 @@ import ranarth.kagiri.ui.SampleBookUi
 import ranarth.kagiri.ui.SampleChapterUi
 import ranarth.kagiri.ui.components.KagiriAmbientBackdrop
 import ranarth.kagiri.ui.components.KagiriContentHazeSource
+import ranarth.kagiri.ui.components.KagiriOverlayHost
+import ranarth.kagiri.ui.components.KagiriOverlayHostState
+import ranarth.kagiri.ui.components.LocalKagiriOverlayHost
 import ranarth.kagiri.ui.navigation.KagiriBottomNav
 import ranarth.kagiri.ui.navigation.KagiriRoute
 import ranarth.kagiri.ui.navigation.KagiriTab
@@ -178,6 +181,7 @@ private fun KagiriAppHost(
     onLanguageChange: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
+    val overlayHostState = remember { KagiriOverlayHostState() }
     val snackbarHostState = remember { SnackbarHostState() }
     var importMessage by remember { mutableStateOf<String?>(null) }
 
@@ -338,6 +342,7 @@ private fun KagiriAppHost(
         }
     }
 
+    CompositionLocalProvider(LocalKagiriOverlayHost provides overlayHostState) {
     Box(modifier = Modifier.fillMaxSize()) {
       KagiriContentHazeSource(modifier = Modifier.fillMaxSize()) {
         when (val route = currentRoute) {
@@ -357,6 +362,7 @@ private fun KagiriAppHost(
                         scheduleReadingGoalReminder(settingsStoreContext(settingsStore))
                     },
                     onOpenBook = { currentRoute = KagiriRoute.BookDetail(it) },
+                    hasInstalledSource = installedSourceIds.isNotEmpty(),
                     onContinueBook = { book ->
                         val chapter = book.chapters.firstOrNull { it.dbId != 0L && it.dbId == book.lastChapterId }
                             ?: book.chapters.firstOrNull { !it.isRead }
@@ -839,6 +845,8 @@ private fun KagiriAppHost(
         }
       }
 
+        KagiriOverlayHost(overlayHostState)
+
         if (currentRoute is KagiriRoute.Tab) {
             KagiriBottomNav(
                 activeTab = (currentRoute as KagiriRoute.Tab).tab,
@@ -853,6 +861,7 @@ private fun KagiriAppHost(
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = 16.dp, vertical = 110.dp),
         )
+    }
     }
 }
 

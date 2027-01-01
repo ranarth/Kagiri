@@ -111,7 +111,10 @@ object KagiriHttpClient {
             .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
             .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
 
-        val userAgent = settingsStore.scraperUserAgent.trim()
+        val userAgent = settingsStore.scraperUserAgent.trim().ifBlank {
+            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        }
         if (userAgent.isNotEmpty()) {
             builder.addInterceptor { chain ->
                 chain.proceed(

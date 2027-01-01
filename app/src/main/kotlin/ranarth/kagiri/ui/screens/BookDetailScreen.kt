@@ -45,7 +45,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import ranarth.kagiri.auth.TrackerId
@@ -58,6 +57,8 @@ import ranarth.kagiri.ui.TrackerLinkUi
 import ranarth.kagiri.ui.LocalKagiriStrings
 import ranarth.kagiri.ui.SampleBookUi
 import ranarth.kagiri.ui.SampleChapterUi
+import ranarth.kagiri.ui.components.KagiriBlurSource
+import ranarth.kagiri.ui.components.KagiriGlassDialogOverlay
 import ranarth.kagiri.ui.components.KagiriGlassSurface
 import ranarth.kagiri.ui.components.KagiriIcons
 import ranarth.kagiri.ui.theme.KagiriDimens
@@ -156,6 +157,14 @@ fun BookDetailScreen(
     }
     val continueChapter = book.chapters.firstOrNull { !it.isRead }
         ?: book.chapters.lastOrNull()
+    val hasReadingProgress = book.lastReadAt > 0L || book.progressPercent > 0 ||
+        readStats.totalMinutes > 0 || book.chapters.any { it.isRead || it.progressPercent > 0 }
+    val allChaptersRead = book.chapters.isNotEmpty() && book.chapters.all { it.isRead }
+    val primaryVerb = when {
+        allChaptersRead -> strings.readAgainVerb
+        hasReadingProgress -> strings.continueVerb
+        else -> strings.readVerb
+    }
     val effectiveRating = rating ?: book.rating
     val effectiveRatingCount = ratingCount ?: book.ratingCount
 
@@ -309,7 +318,7 @@ fun BookDetailScreen(
                                             },
                                         ),
                                 )
-                                Text(
+                                if (book.status.isNotBlank()) Text(
                                     book.status,
                                     color = colors.onSurface,
                                     fontSize = 13.sp,
@@ -320,7 +329,7 @@ fun BookDetailScreen(
                     }
 
                 if (book.genres.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(book.genres) { genre ->
                             Box(
                                 modifier = Modifier
@@ -380,7 +389,7 @@ fun BookDetailScreen(
                             }
                             Text(
                                 text = if (continueChapter != null) {
-                                    "${strings.continueVerb} · ${chapterShortLabel(continueChapter)}"
+                                    "$primaryVerb · ${chapterShortLabel(continueChapter)}"
                                 } else {
                                     strings.noChaptersYet
                                 },
@@ -453,7 +462,7 @@ fun BookDetailScreen(
                     readStats = readStats,
                 )
 
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         FilterPill(
                             label = strings.reading,
@@ -954,6 +963,7 @@ private fun BookStatsCard(
                         color = colors.onSurfaceVariant,
                         fontSize = 11.sp,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -986,6 +996,8 @@ private fun BookStatsCard(
                     "$progress% ${strings.statsRead.lowercase()}",
                     color = colors.onSurfaceVariant,
                     fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Box(
@@ -1009,6 +1021,8 @@ private fun BookStatsCard(
                     strings.chapters,
                     color = colors.onSurfaceVariant,
                     fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -1028,6 +1042,8 @@ private fun BookStatsCard(
                 color = colors.onSurfaceVariant,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
             )
             Text(
                 text = if (readStats.totalMinutes > 0) {
@@ -1044,6 +1060,10 @@ private fun BookStatsCard(
                 color = colors.onSurface,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(2f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
             )
         }
         }
@@ -1213,13 +1233,18 @@ private fun BookGlossaryOverlay(
         caseSensitive = false
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    KagiriGlassDialogOverlay(onDismiss = onDismiss) {
         KagiriGlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 680.dp),
             shape = RoundedCornerShape(20.dp),
             contentPadding = PaddingValues(18.dp),
+            borderWidth = 1.dp,
+            blurSource = KagiriBlurSource.CONTENT,
+            blurRadius = 24.dp,
+            tintAlpha = 0.52f,
+            frostingAlphaFactor = 0.25f,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -1508,13 +1533,18 @@ private fun BookTrackerOverlay(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    KagiriGlassDialogOverlay(onDismiss = onDismiss) {
         KagiriGlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 700.dp),
             shape = RoundedCornerShape(20.dp),
             contentPadding = PaddingValues(18.dp),
+            borderWidth = 1.dp,
+            blurSource = KagiriBlurSource.CONTENT,
+            blurRadius = 24.dp,
+            tintAlpha = 0.52f,
+            frostingAlphaFactor = 0.25f,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(

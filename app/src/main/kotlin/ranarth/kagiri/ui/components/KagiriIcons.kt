@@ -269,6 +269,20 @@ object KagiriIcons {
         }
     }
 
+    val Upload: ImageVector by lazy {
+        strokeIcon("Upload") {
+            stroke(this) {
+                moveTo(12f, 16f)
+                lineTo(12f, 4f)
+                moveTo(6f, 10f)
+                lineTo(12f, 4f)
+                lineTo(18f, 10f)
+                moveTo(4f, 20f)
+                lineTo(20f, 20f)
+            }
+        }
+    }
+
     val Trash: ImageVector by lazy {
         strokeIcon("Trash") {
             stroke(this) {

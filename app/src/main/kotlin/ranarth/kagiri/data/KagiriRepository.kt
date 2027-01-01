@@ -28,6 +28,7 @@ import ranarth.kagiri.auth.TrackerSyncClient
 import ranarth.kagiri.auth.supportsLinking
 import ranarth.kagiri.core.DownloadController
 import ranarth.kagiri.core.EpubParser
+import ranarth.kagiri.core.Fb2Parser
 import ranarth.kagiri.core.DownloadNotifier
 import ranarth.kagiri.core.ImportMetadata
 import ranarth.kagiri.core.ImportMetadataParser
@@ -951,7 +952,12 @@ class KagiriRepository(
     }
 
     suspend fun removeFromLibrary(bookId: Long) {
-        database.libraryDao().remove(bookId)
+        val book = database.bookDao().getById(bookId)
+        if (book?.sourceId == "local") {
+            database.bookDao().delete(book)
+        } else {
+            database.libraryDao().remove(bookId)
+        }
     }
 
     fun observeShelves() = database.libraryDao().observeShelves()
@@ -1313,6 +1319,12 @@ class KagiriRepository(
 
     suspend fun repairLocalBooks() = withContext(Dispatchers.IO) {
         database.bookDao().getLocalBooks().forEach { book ->
+            if (database.libraryDao().getByBookId(book.id) == null) {
+                val now = System.currentTimeMillis()
+                database.libraryDao().upsert(
+                    LibraryEntryEntity(bookId = book.id, addedAt = now, lastOpenedAt = now),
+                )
+            }
             val chapters = database.chapterDao().getByBookId(book.id)
             val broken = book.coverUrl.isNullOrBlank() ||
                 chapters.isEmpty() ||
@@ -1346,6 +1358,15 @@ class KagiriRepository(
                     val html = EpubParser.chapterHtml(file, entryPath, fragment)
                         ?: throw IOException("No text found in this EPUB chapter")
                     ChapterContent.NovelHtml(html)
+                }
+                ranarth.kagiri.core.ImportKind.FB2 -> {
+                    val index = chapter.externalId.removePrefix("fb2:")
+                        .toIntOrNull() ?: 0
+                    val fb2 = Fb2Parser.parse(file)
+                        ?: throw IOException("Could not read this FB2 file")
+                    val section = fb2.chapters.getOrNull(index)
+                        ?: throw IOException("No text found in this chapter")
+                    ChapterContent.NovelHtml(section.html)
                 }
                 ranarth.kagiri.core.ImportKind.TXT -> {
                     val index = chapter.externalId.removePrefix("txt:")
@@ -1403,8 +1424,24 @@ class KagiriRepository(
         } else {
             null
         }
+        val fb2 = if (metadata.kind == ranarth.kagiri.core.ImportKind.FB2) {
+            Fb2Parser.parse(file)
+        } else {
+            null
+        }
         val coverEntry = epub?.coverEntryPath ?: metadata.coverEntryName
-        val coverUrl = coverEntry?.let { entry ->
+        val fb2CoverUrl = fb2?.coverBytes?.let { bytes ->
+            val destination = File(
+                appContext.filesDir,
+                "covers/${book.externalId}.${fb2.coverExtension ?: "jpg"}",
+            )
+            runCatching {
+                destination.parentFile?.mkdirs()
+                destination.writeBytes(bytes)
+                Uri.fromFile(destination).toString()
+            }.getOrNull()
+        }
+        val coverUrl = fb2CoverUrl ?: coverEntry?.let { entry ->
             val extension = entry.substringAfterLast('.', "jpg").lowercase()
             val destination = File(
                 appContext.filesDir,
@@ -1418,11 +1455,13 @@ class KagiriRepository(
         }
         val refreshed = book.copy(
             title = epub?.title?.takeIf { it.isNotBlank() }
+                ?: fb2?.title?.takeIf { it.isNotBlank() }
                 ?: metadata.title.ifBlank { book.title },
-            author = epub?.author ?: metadata.author ?: book.author,
-            description = epub?.description ?: book.description,
+            author = epub?.author ?: fb2?.author ?: metadata.author ?: book.author,
+            description = epub?.description ?: fb2?.description ?: book.description,
             coverUrl = coverUrl ?: book.coverUrl,
             genres = epub?.genres?.takeIf { it.isNotEmpty() }?.joinToString(",")
+                ?: fb2?.genres?.takeIf { it.isNotEmpty() }?.joinToString(",")
                 ?: book.genres,
             mediaType = if (ImportMetadataParser.isNovelKind(metadata.kind)) {
                 "NOVEL"
@@ -1432,13 +1471,14 @@ class KagiriRepository(
             updatedAt = now,
         )
         database.bookDao().upsert(refreshed)
-        syncLocalChapters(refreshed, metadata, epub, file, now)
+        syncLocalChapters(refreshed, metadata, epub, fb2, file, now)
     }
 
     private suspend fun syncLocalChapters(
         book: BookEntity,
         metadata: ImportMetadata,
         epub: ranarth.kagiri.core.EpubBook?,
+        fb2: ranarth.kagiri.core.Fb2Book?,
         file: File,
         now: Long,
     ) {
@@ -1453,6 +1493,14 @@ class KagiriRepository(
                     externalId = "epub:$url",
                     title = chapter.title,
                     url = url,
+                    sizeBytes = chapter.sizeBytes,
+                )
+            }
+            fb2 != null && fb2.chapters.isNotEmpty() -> fb2.chapters.mapIndexed { index, chapter ->
+                LocalChapterSeed(
+                    externalId = "fb2:$index",
+                    title = chapter.title,
+                    url = file.absolutePath,
                     sizeBytes = chapter.sizeBytes,
                 )
             }

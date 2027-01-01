@@ -6,6 +6,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -22,7 +23,7 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE sourceId = 'local'")
     suspend fun getLocalBooks(): List<BookEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsert(book: BookEntity): Long
 
     @Update
@@ -46,7 +47,7 @@ interface ChapterDao {
     @Query("SELECT * FROM chapters WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): ChapterEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertAll(chapters: List<ChapterEntity>)
 
     @Update
