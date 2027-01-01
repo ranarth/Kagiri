@@ -20,8 +20,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TranslationPartialCacheEntity::class,
         TranslationFinalCacheEntity::class,
         ChapterUpdateEntity::class,
+        BookReadingStatsEntity::class,
+        TrackerLinkEntity::class,
     ],
-    version = 4,
+    version = 6,
     exportSchema = false,
 )
 abstract class KagiriDatabase : RoomDatabase() {
@@ -36,6 +38,8 @@ abstract class KagiriDatabase : RoomDatabase() {
     abstract fun translationCacheDao(): TranslationCacheDao
     abstract fun downloadControlDao(): DownloadControlDao
     abstract fun chapterUpdateDao(): ChapterUpdateDao
+    abstract fun bookReadingStatsDao(): BookReadingStatsDao
+    abstract fun trackerLinkDao(): TrackerLinkDao
 
     companion object {
         const val DATABASE_NAME = "kagiri.db"
@@ -152,11 +156,46 @@ abstract class KagiriDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `rating` REAL")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `ratingCount` INTEGER")
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `chapters` ADD COLUMN `sizeBytes` INTEGER")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `book_reading_stats` " +
+                        "(`bookId` INTEGER NOT NULL, `totalMinutes` INTEGER NOT NULL, " +
+                        "`sessions` INTEGER NOT NULL, `lastReadAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`bookId`), " +
+                        "FOREIGN KEY(`bookId`) REFERENCES `books`(`id`) " +
+                        "ON UPDATE NO ACTION ON DELETE CASCADE)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `tracker_links` " +
+                        "(`bookId` INTEGER NOT NULL, `tracker` TEXT NOT NULL, " +
+                        "`remoteId` INTEGER NOT NULL, `remoteTitle` TEXT NOT NULL, " +
+                        "`status` TEXT, `score` REAL, `chaptersRead` INTEGER, " +
+                        "`lastSyncedAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`bookId`, `tracker`), " +
+                        "FOREIGN KEY(`bookId`) REFERENCES `books`(`id`) " +
+                        "ON UPDATE NO ACTION ON DELETE CASCADE)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_tracker_links_bookId` " +
+                        "ON `tracker_links` (`bookId`)",
+                )
+            }
+        }
+
         fun create(context: Context): KagiriDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 KagiriDatabase::class.java,
                 DATABASE_NAME,
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
     }
 }

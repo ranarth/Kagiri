@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.roborazzi)
 }
 
 val localProperties = Properties().apply {
@@ -22,6 +23,53 @@ fun readSecret(propertyName: String, envName: String): String {
 val abiSplitsEnabled = providers.gradleProperty("abiSplits")
     .map { it.equals("true", ignoreCase = true) }
     .getOrElse(false)
+
+val kagiriFontDir = layout.buildDirectory.dir("generated/kagiriFonts/res/font")
+val downloadKagiriFonts by tasks.registering {
+    outputs.dir(kagiriFontDir)
+    doLast {
+        val families = mapOf(
+            "Red+Hat+Text" to "red_hat_text",
+            "Instrument+Sans" to "instrument_sans",
+            "Spline+Sans+Mono" to "spline_sans_mono",
+        )
+        val weights = mapOf(400 to "regular", 500 to "medium", 600 to "semibold", 700 to "bold")
+        val outDir = kagiriFontDir.get().asFile.apply { mkdirs() }
+        families.forEach { (family, prefix) ->
+            val wanted = if (prefix == "spline_sans_mono") listOf(400, 500, 700) else weights.keys.toList()
+            val cssUrl = "https://fonts.googleapis.com/css2?family=$family:wght@" +
+                wanted.joinToString(";") + "&display=swap"
+            val css = java.net.URI(cssUrl).toURL().openConnection().apply {
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }.getInputStream().bufferedReader().readText()
+            val blocks = Regex("""font-weight: (\d+);[^}]*url\((https://[^)]+\.ttf)\)""")
+                .findAll(css)
+            var found = 0
+            blocks.forEach { match ->
+                val weight = match.groupValues[1].toInt()
+                val name = weights[weight] ?: return@forEach
+                val target = outDir.resolve("${prefix}_$name.ttf")
+                if (!target.exists() || target.length() == 0L) {
+                    java.net.URI(match.groupValues[2]).toURL().openStream().use { input ->
+                        target.outputStream().use { input.copyTo(it) }
+                    }
+                }
+                found++
+            }
+            check(found == wanted.size) { "Font download incomplete for $family: $found/${wanted.size}" }
+        }
+    }
+}
+
+android {
+    sourceSets {
+        getByName("main") {
+            res.srcDir(layout.buildDirectory.dir("generated/kagiriFonts/res"))
+        }
+    }
+}
+
+tasks.named("preBuild") { dependsOn(downloadKagiriFonts) }
 
 android {
     namespace = "ranarth.kagiri"
@@ -86,6 +134,22 @@ android {
         }
     }
 
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/**/LICENSE.txt",
+                "META-INF/**/LICENSE.md",
+                "META-INF/**/NOTICE.txt",
+            )
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -129,4 +193,11 @@ dependencies {
     implementation(libs.jsoup)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    testImplementation(libs.robolectric)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }

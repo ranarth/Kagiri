@@ -44,10 +44,16 @@ data class DetectedTextRegion(
     val angleDegrees: Float = 0f,
 )
 
+enum class BubbleKind { SPEECH, FREE_TEXT }
+
 data class SpeechBubble(
     val box: VisionBox,
     val regions: List<DetectedTextRegion>,
-)
+    val bubbleBox: VisionBox? = null,
+    val kind: BubbleKind = BubbleKind.SPEECH,
+) {
+    val effectiveBubbleBox: VisionBox get() = bubbleBox ?: box
+}
 
 data class OcrLine(
     val text: String,
@@ -83,6 +89,7 @@ data class VisionPageOptions(
 data class VisionPageResult(
     val bubbles: List<TranslatedBubble>,
     val renderedCacheFileName: String?,
+    val renderedPage: android.graphics.Bitmap? = null,
 )
 
 object BubbleGrouping {
@@ -124,7 +131,7 @@ object BubbleGrouping {
     fun readingOrder(direction: ReadingDirection): Comparator<DetectedTextRegion> =
         Comparator { a, b -> compareBoxes(a.box, b.box, direction) }
 
-    private fun compareBoxes(a: VisionBox, b: VisionBox, direction: ReadingDirection): Int {
+    fun compareBoxes(a: VisionBox, b: VisionBox, direction: ReadingDirection): Int {
         val rowTolerance = max(a.height, b.height) * 0.5f
         if (kotlin.math.abs(a.centerY - b.centerY) > rowTolerance) {
             return a.centerY.compareTo(b.centerY)

@@ -8,23 +8,24 @@ object KagiriVision {
     const val RENDERED_CACHE_MAX_AGE_MS: Long = 15L * 24L * 60L * 60L * 1000L
 
     fun availability(modelsDir: File, languageCode: String): VisionAvailability {
-        val files = modelsDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }.orEmpty()
-        val core = files.firstOrNull { file ->
-            val name = file.name.lowercase()
-            "core" in name || "detector" in name || "engine" in name
-        }
-        val ocr = files.firstOrNull { file ->
-            val name = file.name.lowercase()
-            "ocr" in name && languageCode.lowercase() in name
-        }
+        val files = resolveModels(modelsDir, languageCode)
+        val language = VisionModelLayout.normalizeLanguage(languageCode).uppercase()
         val missing = buildList {
-            if (core == null) add("core engine")
-            if (ocr == null) add("OCR package for ${languageCode.uppercase()}")
+            if (files.bubbleDetector == null) add(VisionModelLayout.BUBBLE_DETECTOR_FILE)
+            if (files.textDetector == null) add(VisionModelLayout.TEXT_DETECTOR_FILE)
+            if (files.inpainter == null) add(VisionModelLayout.INPAINTER_FILE)
+            if (files.recognizer == null) {
+                add("${VisionModelLayout.recognizerFileName(languageCode)} (OCR $language)")
+            }
+            if (files.dictionary == null) {
+                add("${VisionModelLayout.DICTIONARY_FILE} (OCR $language)")
+            }
         }
         return VisionAvailability(
-            coreModelFile = core,
-            ocrModelFile = ocr,
+            coreModelFile = files.bubbleDetector,
+            ocrModelFile = files.recognizer,
             missing = missing,
+            files = files,
         )
     }
 }
@@ -33,6 +34,7 @@ data class VisionAvailability(
     val coreModelFile: File?,
     val ocrModelFile: File?,
     val missing: List<String>,
+    val files: VisionModelFiles? = null,
 ) {
     val isReady: Boolean get() = missing.isEmpty()
 }

@@ -2,6 +2,10 @@ package ranarth.kagiri.sources
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -32,6 +36,8 @@ import java.net.URLEncoder
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 class LuaSourceRuntime(
     private val scriptFile: File,
@@ -47,6 +53,9 @@ class LuaSourceRuntime(
 
     private val elements = ConcurrentHashMap<Long, Element>()
     private val elementIds = AtomicLong(1)
+    private val cookieJar = PersistentSourceCookieJar(
+        sourceCookieStoreFile(scriptFile, fallbackInfo.id),
+    )
 
     override val info: SourceInfo = fallbackInfo
 
@@ -92,6 +101,37 @@ class LuaSourceRuntime(
         })
         g.set("http_post", fn { args ->
             httpResult(args.arg1().optjstring(""), args.arg(2).optjstring(""), args.arg(3))
+        })
+        g.set("http_cookie", fn { args ->
+            val name = args.arg1().optjstring("")
+            val urlArg = args.arg(2).optjstring("")
+            val value = when {
+                name.isBlank() -> null
+                urlArg.isBlank() -> cookieJar.value(name, null)
+                else -> urlArg.toHttpUrlOrNull()?.let { cookieJar.value(name, it) }
+            }
+            value?.let { LuaValue.valueOf(it) } ?: LuaValue.NIL
+        })
+        g.set("http_cookies", fn { args ->
+            val urlArg = args.arg1().optjstring("")
+            when {
+                urlArg.isBlank() -> cookieTable(cookieJar.snapshot(null))
+                else -> cookieTable(
+                    urlArg.toHttpUrlOrNull()?.let { cookieJar.snapshot(it) }.orEmpty(),
+                )
+            }
+        })
+        g.set("http_set_cookie", fn { args ->
+            LuaValue.valueOf(
+                setCookie(
+                    args.arg1().optjstring(""),
+                    args.arg(2).optjstring(""),
+                    args.arg(3).optjstring(""),
+                ),
+            )
+        })
+        g.set("http_clear_cookies", fn { args ->
+            LuaValue.valueOf(cookieJar.clear(args.arg1().optjstring("")))
         })
         g.set("html_select", fn { args ->
             val root = rootElement(args.arg1())
@@ -285,21 +325,83 @@ class LuaSourceRuntime(
         return lib
     }
 
+    private fun cookieTable(cookies: List<Cookie>): LuaTable {
+        val table = LuaTable()
+        cookies.forEach { cookie ->
+            if (table.get(cookie.name).isnil()) {
+                table.set(cookie.name, LuaValue.valueOf(cookie.value))
+            }
+        }
+        return table
+    }
+
+    private fun fillCookies(table: LuaTable, url: HttpUrl?) {
+        val cookies = url?.let { cookieJar.snapshot(it) }.orEmpty()
+        table.set("cookies", cookieTable(cookies))
+        table.set(
+            "cookie_header",
+            LuaValue.valueOf(cookies.joinToString("; ") { "${it.name}=${it.value}" }),
+        )
+    }
+
+    private fun setCookie(name: String, value: String, target: String): Boolean {
+        if (name.isBlank()) return false
+        val effectiveTarget = target.trim().ifBlank { info.baseUrl.trim() }
+        if (effectiveTarget.isBlank()) return false
+        val cookie = runCatching {
+            val builder = Cookie.Builder().name(name).value(value).path("/")
+            if (effectiveTarget.contains("://")) {
+                val url = effectiveTarget.toHttpUrlOrNull() ?: return false
+                builder.hostOnlyDomain(url.host)
+                if (url.isHttps) builder.secure()
+            } else {
+                val domainCookie = effectiveTarget.startsWith(".")
+                val host = effectiveTarget.removePrefix(".")
+                    .substringBefore("/").substringBefore(":").trim().lowercase()
+                if (!host.matches(Regex("[a-z0-9.-]+")) ||
+                    (!host.contains(".") && host != "localhost")
+                ) {
+                    return false
+                }
+                if (domainCookie) builder.domain(host) else builder.hostOnlyDomain(host)
+            }
+            builder.build()
+        }.getOrNull() ?: return false
+        return cookieJar.set(cookie)
+    }
+
+    private fun httpClient(useCookieJar: Boolean = true): OkHttpClient =
+        if (useCookieJar) {
+            clientProvider().newBuilder().cookieJar(cookieJar).build()
+        } else {
+            clientProvider()
+        }
+
     private fun httpResult(url: String, postBody: String?, headersArg: LuaValue): LuaTable {
         val table = LuaTable()
         if (url.isBlank()) {
             table.set("success", LuaValue.FALSE)
             table.set("body", LuaValue.valueOf(""))
             table.set("code", LuaValue.valueOf(0))
+            fillCookies(table, null)
             return table
         }
+        var finalUrl: HttpUrl? = url.toHttpUrlOrNull()
         return try {
             val builder = Request.Builder().url(url)
+            var explicitCookieHeader = false
             if (headersArg.istable()) {
                 val headers = headersArg.checktable()
                 var key = headers.next(LuaValue.NIL).arg1()
                 while (!key.isnil()) {
-                    builder.header(key.tojstring(), headers.get(key).optjstring(""))
+                    val headerName = key.tojstring()
+                    val headerValue = headers.get(key).optjstring("")
+                    if (headerName.equals("Cookie", ignoreCase = true) &&
+                        headerValue.isNotBlank()
+                    ) {
+                        explicitCookieHeader = true
+                    }
+                    builder.header(headerName, headerValue)
                     key = headers.next(key).arg1()
                 }
             }
@@ -313,19 +415,29 @@ class LuaSourceRuntime(
                 }
                 builder.post(postBody.toRequestBody(contentType.toMediaType()))
             }
-            clientProvider().newCall(builder.build()).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                table.set("success", LuaValue.valueOf(response.isSuccessful))
-                table.set("body", LuaValue.valueOf(body))
-                table.set("code", LuaValue.valueOf(response.code))
-                table.set("url", LuaValue.valueOf(response.request.url.toString()))
-            }
+            httpClient(useCookieJar = !explicitCookieHeader)
+                .newCall(builder.build()).execute().use { response ->
+                    if (explicitCookieHeader) {
+                        cookieJar.saveFromResponse(
+                            response.request.url,
+                            Cookie.parseAll(response.request.url, response.headers),
+                        )
+                    }
+                    val body = response.body?.string().orEmpty()
+                    finalUrl = response.request.url
+                    table.set("success", LuaValue.valueOf(response.isSuccessful))
+                    table.set("body", LuaValue.valueOf(body))
+                    table.set("code", LuaValue.valueOf(response.code))
+                    table.set("url", LuaValue.valueOf(response.request.url.toString()))
+                }
+            fillCookies(table, finalUrl)
             table
         } catch (e: Exception) {
             table.set("success", LuaValue.FALSE)
             table.set("body", LuaValue.valueOf(""))
             table.set("code", LuaValue.valueOf(0))
             table.set("error", LuaValue.valueOf(e.message.orEmpty()))
+            fillCookies(table, finalUrl)
             table
         }
     }
@@ -442,6 +554,14 @@ class LuaSourceRuntime(
             author = table.get("author").optjstring("").takeIf { it.isNotBlank() },
             description = table.get("description").optjstring("").takeIf { it.isNotBlank() },
             mediaType = info.mediaTypes.firstOrNull() ?: MediaType.MANGA,
+            rating = parseRating(
+                listOf("rating", "score", "rate")
+                    .firstNotNullOfOrNull { table.get(it).takeIf { v -> !v.isnil() } },
+            ),
+            ratingCount = parseRatingCount(
+                listOf("ratingCount", "ratingsCount", "votes", "rating_count")
+                    .firstNotNullOfOrNull { table.get(it).takeIf { v -> !v.isnil() } },
+            ),
         )
     }
 
@@ -517,6 +637,8 @@ class LuaSourceRuntime(
                 else -> PublicationStatus.UNKNOWN
             },
             mediaType = info.mediaTypes.firstOrNull() ?: MediaType.MANGA,
+            rating = parseRating(textFn("getBookRating")),
+            ratingCount = parseRatingCount(textFn("getBookRatingCount")),
         )
     }
 
@@ -539,17 +661,120 @@ class LuaSourceRuntime(
                 number = chapter.get("number").optdouble(Double.NaN)
                     .takeIf { !it.isNaN() }
                     ?: Regex("""(\d+(?:\.\d+)?)""").find(title)?.groupValues?.get(1)?.toDoubleOrNull(),
-                releaseDate = chapter.get("releaseDate").optlong(0L).takeIf { it > 0L }
-                    ?: chapter.get("date").optlong(0L).takeIf { it > 0L },
+                releaseDate = listOf(
+                    "releaseDate", "date", "publishedAt", "publishDate",
+                    "uploadDate", "uploadedAt", "createdAt", "time", "timestamp",
+                    "release_date", "published_at",
+                ).firstNotNullOfOrNull { parseChapterDate(chapter.get(it)) },
             )
         }
         return chapters.distinctBy { it.url }
     }
 
+    private fun parseRating(value: LuaValue?): Float? {
+        if (value == null || value.isnil()) return null
+        return parseRating(value.optjstring(""))
+    }
+
+    private fun parseRating(text: String?): Float? {
+        val number = text?.let {
+            Regex("""(\d+(?:[.,]\d+)?)""").find(it)?.groupValues?.get(1)
+                ?.replace(',', '.')?.toFloatOrNull()
+        } ?: return null
+        val normalized = when {
+            number > 10f && number <= 100f -> number / 20f
+            number > 5f && number <= 10f -> number / 2f
+            else -> number
+        }
+        return normalized.takeIf { it > 0f && it <= 5f }
+    }
+
+    private fun parseRatingCount(value: LuaValue?): Int? {
+        if (value == null || value.isnil()) return null
+        return parseRatingCount(value.optjstring(""))
+    }
+
+    private fun parseRatingCount(text: String?): Int? =
+        text?.replace(Regex("[^0-9]"), "")?.toIntOrNull()?.takeIf { it > 0 }
+
+    private fun parseChapterDate(value: LuaValue): Long? {
+        if (value.isnil()) return null
+        if (value.isnumber()) {
+            val raw = value.optlong(0L)
+            return when {
+                raw > 1_000_000_000_000L -> raw
+                raw > 1_000_000_000L -> raw * 1_000L
+                else -> null
+            }
+        }
+        val text = value.optjstring("").trim()
+        if (text.isBlank()) return null
+        text.toLongOrNull()?.let { raw ->
+            return when {
+                raw > 1_000_000_000_000L -> raw
+                raw > 1_000_000_000L -> raw * 1_000L
+                else -> null
+            }
+        }
+        val relative = Regex(
+            """(?i)(\d+)\s*(minute|hour|day|week|month|menit|jam|hari|minggu|bulan)s?\s*(ago|lalu)""",
+        ).find(text)
+        if (relative != null) {
+            val amount = relative.groupValues[1].toLongOrNull() ?: return null
+            val unitMs = when (relative.groupValues[2].lowercase()) {
+                "minute", "menit" -> 60_000L
+                "hour", "jam" -> 3_600_000L
+                "day", "hari" -> 86_400_000L
+                "week", "minggu" -> 604_800_000L
+                else -> 2_592_000_000L
+            }
+            return System.currentTimeMillis() - amount * unitMs
+        }
+        val normalized = text
+            .replace(Regex("(?i)\bJanuari\b"), "January")
+            .replace(Regex("(?i)\bFebruari\b"), "February")
+            .replace(Regex("(?i)\bMaret\b"), "March")
+            .replace(Regex("(?i)\bApril\b"), "April")
+            .replace(Regex("(?i)\bMei\b"), "May")
+            .replace(Regex("(?i)\bJuni\b"), "June")
+            .replace(Regex("(?i)\bJuli\b"), "July")
+            .replace(Regex("(?i)\bAgustus\b"), "August")
+            .replace(Regex("(?i)\bSeptember\b"), "September")
+            .replace(Regex("(?i)\bOktober\b"), "October")
+            .replace(Regex("(?i)\bNovember\b"), "November")
+            .replace(Regex("(?i)\bDesember\b"), "December")
+            .replace(Regex("(?i)\bAgu\b"), "Aug")
+            .replace(Regex("(?i)\bOkt\b"), "Oct")
+            .replace(Regex("(?i)\bDes\b"), "Dec")
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd",
+            "dd MMM yyyy",
+            "d MMM yyyy",
+            "MMM dd, yyyy",
+            "MMMM dd, yyyy",
+            "dd MMMM yyyy",
+            "dd/MM/yyyy",
+            "MM/dd/yyyy",
+        )
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                SimpleDateFormat(pattern, Locale.ENGLISH).apply {
+                    isLenient = false
+                }.parse(normalized)?.time
+            }.getOrNull()
+            if (parsed != null && parsed > 0L) return parsed
+        }
+        return null
+    }
+
     override suspend fun getChapterContent(chapterUrl: String): ChapterContent {
         val html = withContext(Dispatchers.IO) {
             val request = Request.Builder().url(chapterUrl).get().build()
-            clientProvider().newCall(request).execute().use { response ->
+            httpClient().newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     throw IllegalStateException("HTTP ${response.code} for chapter")
                 }
@@ -603,5 +828,186 @@ class LuaSourceRuntime(
             if (text.isNotBlank()) return ChapterContent.NovelHtml(text)
         }
         throw IllegalStateException("Source ${info.name} returned no chapter content")
+    }
+}
+
+internal fun sourceCookieStoreFile(scriptFile: File, sourceId: String): File {
+    fun sanitize(raw: String): String =
+        raw.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('.', '_').take(80)
+    val safeId = sanitize(sourceId).ifBlank { sanitize(scriptFile.nameWithoutExtension) }
+        .ifBlank { "source" }
+    val parent = scriptFile.absoluteFile.parentFile ?: File(".")
+    return File(File(parent, "cookies"), "$safeId.json")
+}
+
+internal class PersistentSourceCookieJar(
+    private val storeFile: File,
+) : CookieJar {
+
+    private val lock = Any()
+    private val cookies = mutableListOf<Cookie>()
+    private var loaded = false
+
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        if (cookies.isEmpty()) return
+        synchronized(lock) {
+            ensureLoadedLocked()
+            val now = System.currentTimeMillis()
+            cookies.forEach { incoming ->
+                this.cookies.removeAll { existing -> sameIdentity(existing, incoming) }
+                if (incoming.expiresAt > now) this.cookies += incoming
+            }
+            pruneLocked(now)
+            persistLocked()
+        }
+    }
+
+    override fun loadForRequest(url: HttpUrl): List<Cookie> = synchronized(lock) {
+        ensureLoadedLocked()
+        if (pruneLocked(System.currentTimeMillis())) persistLocked()
+        sorted(cookies.filter { it.matches(url) })
+    }
+
+    fun snapshot(url: HttpUrl?): List<Cookie> = synchronized(lock) {
+        ensureLoadedLocked()
+        if (pruneLocked(System.currentTimeMillis())) persistLocked()
+        sorted(if (url == null) cookies.toList() else cookies.filter { it.matches(url) })
+    }
+
+    fun value(name: String, url: HttpUrl?): String? = synchronized(lock) {
+        ensureLoadedLocked()
+        if (pruneLocked(System.currentTimeMillis())) persistLocked()
+        sorted(
+            cookies.filter { cookie ->
+                cookie.name == name && (url == null || cookie.matches(url))
+            },
+        ).firstOrNull()?.value
+    }
+
+    fun set(cookie: Cookie): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
+        val now = System.currentTimeMillis()
+        cookies.removeAll { existing -> sameIdentity(existing, cookie) }
+        if (cookie.expiresAt <= now) {
+            pruneLocked(now)
+            persistLocked()
+            return@synchronized false
+        }
+        cookies += cookie
+        pruneLocked(now)
+        persistLocked()
+        true
+    }
+
+    fun clear(nameOrUrl: String?): Int = synchronized(lock) {
+        ensureLoadedLocked()
+        val target = nameOrUrl?.trim().orEmpty()
+        val before = cookies.size
+        when {
+            target.isBlank() -> cookies.clear()
+            target.contains("://") -> {
+                val host = target.toHttpUrlOrNull()?.host
+                if (host != null) {
+                    cookies.removeAll { cookie ->
+                        host == cookie.domain || host.endsWith(".${cookie.domain}")
+                    }
+                }
+            }
+            else -> cookies.removeAll { it.name == target }
+        }
+        val removed = before - cookies.size
+        if (removed > 0) persistLocked()
+        removed
+    }
+
+    private fun sameIdentity(first: Cookie, second: Cookie): Boolean =
+        first.name == second.name && first.domain == second.domain &&
+            first.path == second.path
+
+    private fun sorted(values: List<Cookie>): List<Cookie> =
+        values.sortedWith(
+            compareByDescending<Cookie> { it.path.length }
+                .thenByDescending { it.hostOnly }
+                .thenBy { it.domain }
+                .thenBy { it.name },
+        )
+
+    private fun pruneLocked(now: Long): Boolean {
+        var changed = cookies.removeAll { it.expiresAt <= now }
+        if (cookies.size > MAX_COOKIES) {
+            val excess = cookies.sortedBy { it.expiresAt }
+                .take(cookies.size - MAX_COOKIES)
+            cookies.removeAll(excess.toSet())
+            changed = true
+        }
+        return changed
+    }
+
+    private fun ensureLoadedLocked() {
+        if (loaded) return
+        loaded = true
+        val raw = runCatching {
+            if (storeFile.isFile) storeFile.readText(Charsets.UTF_8) else ""
+        }.getOrDefault("")
+        if (raw.isBlank()) return
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return
+        val now = System.currentTimeMillis()
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val cookie = runCatching {
+                val builder = Cookie.Builder()
+                    .name(item.getString("name"))
+                    .value(item.optString("value"))
+                    .path(item.optString("path", "/").ifBlank { "/" })
+                val domain = item.getString("domain")
+                if (item.optBoolean("hostOnly", true)) {
+                    builder.hostOnlyDomain(domain)
+                } else {
+                    builder.domain(domain)
+                }
+                if (item.optBoolean("persistent", false)) {
+                    builder.expiresAt(item.optLong("expiresAt", Long.MAX_VALUE))
+                }
+                if (item.optBoolean("secure", false)) builder.secure()
+                if (item.optBoolean("httpOnly", false)) builder.httpOnly()
+                builder.build()
+            }.getOrNull() ?: continue
+            if (cookie.expiresAt <= now) continue
+            cookies.removeAll { existing -> sameIdentity(existing, cookie) }
+            cookies += cookie
+        }
+        pruneLocked(now)
+    }
+
+    private fun persistLocked() {
+        runCatching {
+            val array = JSONArray()
+            cookies.forEach { cookie ->
+                array.put(
+                    JSONObject()
+                        .put("name", cookie.name)
+                        .put("value", cookie.value)
+                        .put("domain", cookie.domain)
+                        .put("path", cookie.path)
+                        .put("expiresAt", cookie.expiresAt)
+                        .put("persistent", cookie.persistent)
+                        .put("hostOnly", cookie.hostOnly)
+                        .put("secure", cookie.secure)
+                        .put("httpOnly", cookie.httpOnly),
+                )
+            }
+            val parent = storeFile.absoluteFile.parentFile
+            parent?.mkdirs()
+            val tempFile = File(parent, "${storeFile.name}.tmp")
+            tempFile.writeText(array.toString(), Charsets.UTF_8)
+            if (!tempFile.renameTo(storeFile)) {
+                storeFile.writeText(array.toString(), Charsets.UTF_8)
+                tempFile.delete()
+            }
+        }
+    }
+
+    private companion object {
+        const val MAX_COOKIES = 300
     }
 }

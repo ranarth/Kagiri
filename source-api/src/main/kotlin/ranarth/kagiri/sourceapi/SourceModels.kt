@@ -34,6 +34,8 @@ data class SourceBook(
     val genres: List<String> = emptyList(),
     val status: PublicationStatus = PublicationStatus.UNKNOWN,
     val mediaType: MediaType = MediaType.MANGA,
+    val rating: Float? = null,
+    val ratingCount: Int? = null,
 )
 
 data class SourceChapter(

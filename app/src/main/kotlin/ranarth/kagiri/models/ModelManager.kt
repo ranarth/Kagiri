@@ -10,6 +10,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.zip.ZipInputStream
 
 enum class ModelPackageKind {
     CORE_ENGINE,
@@ -153,20 +154,63 @@ class ModelManager(
         }
     }
 
-    fun installedFile(pkg: ModelPackage): File = File(modelsDir, pkg.fileName)
+    fun packageDir(pkg: ModelPackage): File =
+        File(modelsDir, pkg.id.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+
+    fun isArchive(pkg: ModelPackage): Boolean =
+        pkg.fileName.lowercase().endsWith(".zip")
+
+    fun installedFile(pkg: ModelPackage): File =
+        if (isArchive(pkg)) packageDir(pkg) else File(modelsDir, pkg.fileName)
+
+    private fun markerFile(pkg: ModelPackage): File = File(packageDir(pkg), MARKER_FILE_NAME)
+
+    private fun readMarker(pkg: ModelPackage): JSONObject? {
+        val marker = markerFile(pkg)
+        if (!marker.isFile) return null
+        return runCatching { JSONObject(marker.readText()) }.getOrNull()
+    }
 
     fun isInstalled(pkg: ModelPackage): Boolean {
-        val file = installedFile(pkg)
-        return file.exists() && file.length() == pkg.sizeBytes
+        if (!isArchive(pkg)) {
+            val file = installedFile(pkg)
+            return file.exists() && file.length() == pkg.sizeBytes
+        }
+        val marker = readMarker(pkg) ?: return false
+        return marker.optString("sha256").equals(pkg.sha256, ignoreCase = true) &&
+            marker.optString("version") == pkg.version &&
+            packageDir(pkg).walkTopDown().any { it.isFile && it.name != MARKER_FILE_NAME }
     }
 
     suspend fun isVerified(pkg: ModelPackage): Boolean = withContext(Dispatchers.IO) {
-        val file = installedFile(pkg)
-        file.exists() && file.length() == pkg.sizeBytes && ModelSha256.verify(file, pkg.sha256)
+        if (isArchive(pkg)) {
+            isInstalled(pkg)
+        } else {
+            val file = installedFile(pkg)
+            file.exists() && file.length() == pkg.sizeBytes && ModelSha256.verify(file, pkg.sha256)
+        }
     }
 
     suspend fun statusOf(pkg: ModelPackage, cachedManifest: ModelManifest? = null): ModelPackageStatus =
         withContext(Dispatchers.IO) {
+            if (isArchive(pkg)) {
+                val dir = packageDir(pkg)
+                if (!dir.exists()) {
+                    return@withContext ModelPackageStatus(pkg, ModelInstallState.NOT_INSTALLED, 0L)
+                }
+                val marker = readMarker(pkg)
+                val cachedVersion = cachedManifest?.packages?.firstOrNull { it.id == pkg.id }?.version
+                val state = when {
+                    marker == null -> ModelInstallState.CORRUPT
+                    marker.optString("sha256").equals(pkg.sha256, ignoreCase = true) &&
+                        marker.optString("version") == pkg.version -> ModelInstallState.INSTALLED
+                    cachedVersion != null && cachedVersion != pkg.version ->
+                        ModelInstallState.UPDATE_AVAILABLE
+                    marker.optString("version") != pkg.version -> ModelInstallState.UPDATE_AVAILABLE
+                    else -> ModelInstallState.CORRUPT
+                }
+                return@withContext ModelPackageStatus(pkg, state, directoryBytes(dir))
+            }
             val file = installedFile(pkg)
             if (!file.exists()) {
                 return@withContext ModelPackageStatus(pkg, ModelInstallState.NOT_INSTALLED, 0L)
@@ -269,16 +313,20 @@ class ModelManager(
                 throw SecurityException("SHA-256 mismatch for model package ${pkg.id}")
             }
 
-            if (finalFile.exists() && !finalFile.delete()) {
-                throw IOException("Could not replace existing model file ${finalFile.name}")
-            }
-
-            if (!tempFile.renameTo(finalFile)) {
-                tempFile.copyTo(finalFile, overwrite = true)
+            if (isArchive(pkg)) {
+                installArchive(pkg, tempFile)
                 tempFile.delete()
+            } else {
+                if (finalFile.exists() && !finalFile.delete()) {
+                    throw IOException("Could not replace existing model file ${finalFile.name}")
+                }
+                if (!tempFile.renameTo(finalFile)) {
+                    tempFile.copyTo(finalFile, overwrite = true)
+                    tempFile.delete()
+                }
             }
 
-            finalFile
+            installedFile(pkg)
         }.onFailure {
             if (tempFile.exists()) {
                 tempFile.delete()
@@ -287,11 +335,70 @@ class ModelManager(
     }
 
     suspend fun delete(pkg: ModelPackage): Boolean = withContext(Dispatchers.IO) {
-        val target = installedFile(pkg)
         val temp = File(modelsDir, "${pkg.fileName}.tmp")
         if (temp.exists()) temp.delete()
-        !target.exists() || target.delete()
+        val staging = File(modelsDir, "${packageDir(pkg).name}.staging")
+        if (staging.exists()) staging.deleteRecursively()
+        val legacyFile = File(modelsDir, pkg.fileName)
+        var cleared = true
+        if (legacyFile.exists() && legacyFile.isFile && !legacyFile.delete()) cleared = false
+        val dir = packageDir(pkg)
+        if (dir.exists() && !dir.deleteRecursively()) cleared = false
+        cleared
     }
+
+    private fun installArchive(pkg: ModelPackage, archive: File) {
+        val targetDir = packageDir(pkg)
+        val staging = File(modelsDir, "${targetDir.name}.staging")
+        if (staging.exists()) staging.deleteRecursively()
+        staging.mkdirs()
+        var extractedFiles = 0
+        try {
+            ZipInputStream(archive.inputStream().buffered()).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    val name = entry.name.replace('\\', '/')
+                    require(!name.startsWith("/") && name.split('/').none { it == ".." }) {
+                        "Model package ${pkg.id} contains an unsafe path: $name"
+                    }
+                    val destination = File(staging, name)
+                    require(
+                        destination.canonicalPath.startsWith(staging.canonicalPath + File.separator) ||
+                            destination.canonicalPath == staging.canonicalPath,
+                    ) { "Model package ${pkg.id} contains an unsafe path: $name" }
+                    if (entry.isDirectory) {
+                        destination.mkdirs()
+                    } else {
+                        destination.parentFile?.mkdirs()
+                        FileOutputStream(destination).use { output -> zip.copyTo(output) }
+                        extractedFiles++
+                    }
+                    zip.closeEntry()
+                }
+            }
+            require(extractedFiles > 0) { "Model package ${pkg.id} archive is empty" }
+            val marker = JSONObject()
+                .put("id", pkg.id)
+                .put("version", pkg.version)
+                .put("sha256", pkg.sha256)
+                .put("sizeBytes", pkg.sizeBytes)
+                .put("fileName", pkg.fileName)
+            File(staging, MARKER_FILE_NAME).writeText(marker.toString())
+            if (targetDir.exists() && !targetDir.deleteRecursively()) {
+                throw IOException("Could not replace existing model package ${pkg.id}")
+            }
+            if (!staging.renameTo(targetDir)) {
+                staging.copyRecursively(targetDir, overwrite = true)
+                staging.deleteRecursively()
+            }
+        } catch (error: Exception) {
+            staging.deleteRecursively()
+            throw error
+        }
+    }
+
+    private fun directoryBytes(dir: File): Long =
+        if (!dir.exists()) 0L else dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
     suspend fun deleteAll(): Boolean = withContext(Dispatchers.IO) {
         var cleared = true
@@ -302,12 +409,15 @@ class ModelManager(
     }
 
     suspend fun totalInstalledBytes(): Long = withContext(Dispatchers.IO) {
-        listInstalledFiles().sumOf { it.length() }
+        modelsDir.listFiles()
+            ?.filter { it.name != MANIFEST_CACHE_FILE_NAME && !it.name.endsWith(".tmp") }
+            ?.sumOf { if (it.isDirectory) directoryBytes(it) else it.length() }
+            ?: 0L
     }
 
     suspend fun listInstalledFiles(): List<File> = withContext(Dispatchers.IO) {
         modelsDir.listFiles()
-            ?.filter { it.isFile && !it.name.endsWith(".tmp") && it.name != MANIFEST_CACHE_FILE_NAME }
+            ?.filter { !it.name.endsWith(".tmp") && !it.name.endsWith(".staging") && it.name != MANIFEST_CACHE_FILE_NAME }
             ?.sortedBy { it.name }
             .orEmpty()
     }
@@ -316,5 +426,6 @@ class ModelManager(
         const val DEFAULT_MANIFEST_URL =
             "https://github.com/ranarth/Kagiri-Models/releases/latest/download/manifest.json"
         const val MANIFEST_CACHE_FILE_NAME = "manifest-cache.json"
+        const val MARKER_FILE_NAME = ".kagiri-package.json"
     }
 }

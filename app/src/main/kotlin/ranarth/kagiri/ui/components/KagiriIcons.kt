@@ -113,6 +113,24 @@ object KagiriIcons {
         }
     }
 
+    val Star: ImageVector by lazy {
+        strokeIcon("Star") {
+            stroke(this) {
+                moveTo(12f, 3f)
+                lineTo(14.7f, 8.6f)
+                lineTo(20.8f, 9.3f)
+                lineTo(16.3f, 13.5f)
+                lineTo(17.6f, 19.5f)
+                lineTo(12f, 16.4f)
+                lineTo(6.4f, 19.5f)
+                lineTo(7.7f, 13.5f)
+                lineTo(3.2f, 9.3f)
+                lineTo(9.3f, 8.6f)
+                close()
+            }
+        }
+    }
+
     val ArrowBack: ImageVector by lazy {
         strokeIcon("ArrowBack") {
             stroke(this) {
@@ -353,6 +371,58 @@ object KagiriIcons {
                 moveTo(9f, 3f); lineTo(15f, 3f); lineTo(15f, 7f); lineTo(21f, 7f)
                 lineTo(21f, 15f); lineTo(17f, 15f); lineTo(17f, 21f); lineTo(9f, 21f)
                 lineTo(9f, 17f); lineTo(3f, 17f); lineTo(3f, 9f); lineTo(9f, 9f); close()
+            }
+        }
+    }
+
+    val Play: ImageVector by lazy {
+        strokeIcon("Play") {
+            stroke(this) {
+                moveTo(7f, 4.5f)
+                lineTo(19f, 12f)
+                lineTo(7f, 19.5f)
+                close()
+            }
+        }
+    }
+
+    val Bookmark: ImageVector by lazy {
+        strokeIcon("Bookmark") {
+            stroke(this) {
+                moveTo(6f, 3.5f)
+                lineTo(18f, 3.5f)
+                lineTo(18f, 20.5f)
+                lineTo(12f, 16f)
+                lineTo(6f, 20.5f)
+                close()
+            }
+        }
+    }
+
+    val ChevronDown: ImageVector by lazy {
+        strokeIcon("ChevronDown") {
+            stroke(this) {
+                moveTo(5f, 9f)
+                lineTo(12f, 16f)
+                lineTo(19f, 9f)
+            }
+        }
+    }
+
+    val FolderPlus: ImageVector by lazy {
+        strokeIcon("FolderPlus") {
+            stroke(this) {
+                moveTo(3f, 7f)
+                lineTo(9f, 7f)
+                lineTo(11f, 9.5f)
+                lineTo(21f, 9.5f)
+                lineTo(21f, 19f)
+                lineTo(3f, 19f)
+                close()
+                moveTo(12f, 12f)
+                lineTo(12f, 17f)
+                moveTo(9.5f, 14.5f)
+                lineTo(14.5f, 14.5f)
             }
         }
     }

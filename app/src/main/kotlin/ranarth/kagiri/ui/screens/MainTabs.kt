@@ -10,6 +10,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -52,10 +55,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -73,6 +81,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import ranarth.kagiri.data.ReadingStats
 import ranarth.kagiri.data.SourceCatalogEntry
+import androidx.compose.ui.window.Dialog
 import coil3.compose.AsyncImage
 import ranarth.kagiri.sourceapi.PagedResult
 import ranarth.kagiri.sourceapi.SourceBook
@@ -247,15 +256,22 @@ fun DashboardScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Text(book.source, color = colors.onSurfaceVariant, fontSize = 10.sp, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                                 if (book.chapters.isNotEmpty()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(colors.primary)
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    ) {
-                                        Text("$readCount", color = Color(0xFFF5F7FF), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                    Row(modifier = Modifier.clip(RoundedCornerShape(4.dp))) {
+                                        Box(
+                                            modifier = Modifier
+                                                .background(colors.primary)
+                                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                                        ) {
+                                            Text("$readCount", color = Color(0xFFF5F7FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .background(colors.glassSurface)
+                                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                                        ) {
+                                            Text("${book.chapters.size}", color = colors.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        }
                                     }
-                                    Text("${book.chapters.size}", color = colors.onSurfaceVariant, fontSize = 10.sp)
                                 }
                             }
                         }
@@ -644,6 +660,9 @@ fun LibraryScreen(
     onOpenBook: (String) -> Unit,
     onImportBooks: (List<Uri>) -> Unit,
     onRemoveBooks: (List<Long>) -> Unit = {},
+    shelves: List<String> = emptyList(),
+    onMoveBooksToShelf: (List<Long>, String) -> Unit = { _, _ -> },
+    onMarkBooksRead: (List<Long>, Boolean) -> Unit = { _, _ -> },
 ) {
     val colors = LocalKagiriColors.current
     val strings = LocalKagiriStrings.current
@@ -653,7 +672,11 @@ fun LibraryScreen(
     var genreFilter by remember { mutableStateOf<String?>(null) }
     var sortOverride by remember { mutableStateOf<String?>(null) }
     var overlay by remember { mutableStateOf<String?>(null) }
+    var showImportOverlay by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showShelfDialog by remember { mutableStateOf(false) }
+    var shelfName by remember { mutableStateOf("") }
+    val selectedDbIds = books.filter { it.id in selectedIds && it.dbId != 0L }.map { it.dbId }
     val effectiveSort = sortOverride ?: sortMode
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -691,28 +714,66 @@ fun LibraryScreen(
             .padding(horizontal = KagiriDimens.PageMargin),
     ) {
         Spacer(Modifier.height(12.dp))
-        Text(strings.library, color = colors.onSurface, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Text(
+            strings.library,
+            color = colors.onSurface,
+            fontSize = 24.sp,
+            lineHeight = 30.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
         Spacer(Modifier.height(12.dp))
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text(strings.searchLibrary, color = colors.onSurfaceVariant) },
-            leadingIcon = { Icon(KagiriIcons.Search, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = colors.cyan.copy(alpha = 0.6f),
-                unfocusedBorderColor = colors.glassBorder,
-                focusedTextColor = colors.onSurface,
-                unfocusedTextColor = colors.onSurface,
-                focusedContainerColor = colors.glassSurface,
-                unfocusedContainerColor = colors.glassSurface,
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(percent = 50))
+                .background(colors.glassSurface.copy(alpha = 0.65f))
+                .border(
+                    0.75.dp,
+                    colors.glassBorder,
+                    RoundedCornerShape(percent = 50),
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                KagiriIcons.Search,
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+            Box(modifier = Modifier.weight(1f)) {
+                if (query.isEmpty()) {
+                    Text(
+                        strings.searchLibrary,
+                        color = colors.onSurfaceVariant,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        color = colors.onSurface,
+                        fontSize = 14.sp,
+                    ),
+                    cursorBrush = SolidColor(colors.cyan),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Icon(
+                KagiriIcons.Settings,
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+        }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
 
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -734,67 +795,121 @@ fun LibraryScreen(
                     onClick = { filter = item },
                 )
             }
-            item {
-                FilterPill(
-                    label = strings.importLocalBooks,
-                    selected = false,
-                    onClick = { importLauncher.launch(arrayOf("*/*")) },
-                )
-            }
         }
 
-        Spacer(Modifier.height(10.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item {
-                FilterPill(
-                    label = strings.source + (sourceFilter?.let { ": $it" } ?: ""),
-                    selected = sourceFilter != null,
-                    onClick = { overlay = "source" },
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    "${strings.source}: ${sourceFilter ?: strings.all}",
+                    color = colors.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    modifier = Modifier.clickable { overlay = "source" },
+                )
+                Text("·", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                Text(
+                    "${strings.genres}: ${genreFilter ?: strings.all}",
+                    color = colors.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    modifier = Modifier.clickable { overlay = "genre" },
+                )
+                Text("·", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                Text(
+                    if (viewMode == "list") "List" else "Grid",
+                    color = colors.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                )
+                Text("·", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                Text(
+                    strings.sort,
+                    color = colors.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    modifier = Modifier.clickable { overlay = "sort" },
                 )
             }
-            item {
-                FilterPill(
-                    label = strings.genres + (genreFilter?.let { ": $it" } ?: ""),
-                    selected = genreFilter != null,
-                    onClick = { overlay = "genre" },
-                )
-            }
-            item {
-                FilterPill(
-                    label = "${strings.sort}: " + when (effectiveSort) {
-                        "title" -> strings.sortTitle
-                        "source" -> strings.source
-                        else -> strings.sortRecent
-                    },
-                    selected = sortOverride != null,
-                    onClick = { overlay = "sort" },
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(colors.glassSurface.copy(alpha = 0.65f))
+                    .border(0.75.dp, colors.glassBorder, RoundedCornerShape(6.dp))
+                    .clickable { showImportOverlay = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    KagiriIcons.FolderPlus,
+                    contentDescription = strings.importLocalBooks,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp),
                 )
             }
         }
         if (selectedIds.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
-            Row(
+            KagiriGlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                shape = RoundedCornerShape(16.dp),
+                contentPadding = PaddingValues(12.dp),
             ) {
-                Text(
-                    "${selectedIds.size} ${strings.selected}",
-                    color = colors.cyan,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterPill(label = strings.remove, selected = false, onClick = {
-                        onRemoveBooks(
-                            books.filter { it.id in selectedIds && it.dbId != 0L }
-                                .map { it.dbId },
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "${selectedIds.size} ${strings.selected}",
+                            color = colors.cyan,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
                         )
-                        selectedIds = emptySet()
-                    })
-                    FilterPill(label = strings.clear, selected = false, onClick = {
-                        selectedIds = emptySet()
-                    })
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterPill(label = "Select all", selected = false, onClick = {
+                                selectedIds = filtered.map { it.id }.toSet()
+                            })
+                            FilterPill(label = strings.clear, selected = false, onClick = {
+                                selectedIds = emptySet()
+                            })
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            FilterPill(label = "Move to shelf", selected = false, onClick = {
+                                shelfName = ""
+                                showShelfDialog = true
+                            })
+                        }
+                        item {
+                            FilterPill(label = strings.markRead, selected = false, onClick = {
+                                onMarkBooksRead(selectedDbIds, true)
+                                selectedIds = emptySet()
+                            })
+                        }
+                        item {
+                            FilterPill(label = strings.markUnread, selected = false, onClick = {
+                                onMarkBooksRead(selectedDbIds, false)
+                                selectedIds = emptySet()
+                            })
+                        }
+                        item {
+                            FilterPill(label = strings.remove, selected = false, onClick = {
+                                onRemoveBooks(selectedDbIds)
+                                selectedIds = emptySet()
+                            })
+                        }
+                    }
                 }
             }
         }
@@ -867,7 +982,11 @@ fun LibraryScreen(
                                 Text(book.title, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text("${book.source} \u00b7 ${book.status}", color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
                             }
-                            Icon(KagiriIcons.ChevronRight, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            if (book.id in selectedIds) {
+                                Icon(KagiriIcons.Check, contentDescription = strings.selected, tint = colors.cyan, modifier = Modifier.size(18.dp))
+                            } else {
+                                Icon(KagiriIcons.ChevronRight, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -875,14 +994,23 @@ fun LibraryScreen(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns.coerceIn(2, 4)),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
                 contentPadding = PaddingValues(bottom = 120.dp),
             ) {
                 items(filtered, key = { it.id }) { book ->
-                    KagiriGlassSurface(
+                    val readCount = book.chapters.count { it.isRead }
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (book.id in selectedIds) {
+                                    colors.secondaryContainer.copy(alpha = 0.45f)
+                                } else {
+                                    Color.Transparent
+                                },
+                            )
                             .combinedClickable(
                                 onClick = {
                                     if (selectedIds.isNotEmpty()) {
@@ -897,19 +1025,300 @@ fun LibraryScreen(
                                 },
                                 onLongClick = { selectedIds = selectedIds + book.id },
                             ),
-                        contentPadding = PaddingValues(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            BookCoverStub(
-                                title = book.title,
-                                isLightNovel = book.isLightNovel,
-                                coverUrl = book.coverUrl,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(if (columns >= 4) 116.dp else if (columns == 3) 140.dp else 172.dp),
+                        BookCoverStub(
+                            title = book.title,
+                            isLightNovel = book.isLightNovel,
+                            coverUrl = book.coverUrl,
+                            rating = book.rating,
+                            showTypeBadge = false,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(2f / 3f),
+                        )
+                        Text(
+                            book.title,
+                            color = colors.onSurface,
+                            fontSize = 12.sp,
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                book.source,
+                                color = colors.onSurfaceVariant,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
-                            Text(book.title, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text("${book.source} · ${book.status}", color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
+                            if (book.chapters.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.clip(RoundedCornerShape(4.dp)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .background(colors.primary)
+                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                    ) {
+                                        Text(
+                                            readCount.toString(),
+                                            color = Color(0xFFF5F7FF),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .background(colors.glassSurface)
+                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                    ) {
+                                        Text(
+                                            book.chapters.size.toString(),
+                                            color = colors.onSurfaceVariant,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showImportOverlay) {
+        Dialog(onDismissRequest = { showImportOverlay = false }) {
+            KagiriGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                contentPadding = PaddingValues(18.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        strings.importLocalBooks,
+                        color = colors.onSurface,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        strings.importLocalBooksHint,
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .drawBehind {
+                                val strokeWidth = 1.5.dp.toPx()
+                                drawRoundRect(
+                                    color = colors.cyan.copy(alpha = 0.65f),
+                                    topLeft = Offset(strokeWidth / 2, strokeWidth / 2),
+                                    size = Size(
+                                        size.width - strokeWidth,
+                                        size.height - strokeWidth,
+                                    ),
+                                    cornerRadius = CornerRadius(16.dp.toPx()),
+                                    style = Stroke(
+                                        width = strokeWidth,
+                                        pathEffect = PathEffect.dashPathEffect(
+                                            floatArrayOf(14f, 10f),
+                                        ),
+                                    ),
+                                )
+                            }
+                            .clickable {
+                                showImportOverlay = false
+                                importLauncher.launch(arrayOf("*/*"))
+                            }
+                            .padding(horizontal = 14.dp, vertical = 20.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                KagiriIcons.Plus,
+                                contentDescription = null,
+                                tint = colors.cyan,
+                                modifier = Modifier.size(26.dp),
+                            )
+                            Text(
+                                strings.chooseImportFiles,
+                                color = colors.onSurface,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("EPUB", "CBZ", "TXT", "PDF").forEach { format ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(percent = 50))
+                                            .background(colors.glassSurface)
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    ) {
+                                        Text(
+                                            format,
+                                            color = colors.onSurfaceVariant,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(percent = 50))
+                                .background(colors.glassSurface)
+                                .border(
+                                    0.75.dp,
+                                    colors.glassBorder,
+                                    RoundedCornerShape(percent = 50),
+                                )
+                                .clickable { showImportOverlay = false }
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                strings.cancel,
+                                color = colors.onSurface,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(percent = 50))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(colors.secondaryContainer, colors.primary),
+                                    ),
+                                )
+                                .clickable {
+                                    showImportOverlay = false
+                                    importLauncher.launch(arrayOf("*/*"))
+                                }
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                strings.done,
+                                color = Color(0xFFF5F7FF),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showShelfDialog) {
+        Dialog(onDismissRequest = { showShelfDialog = false }) {
+            KagiriGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                contentPadding = PaddingValues(18.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Move to shelf",
+                        color = colors.onSurface,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "${selectedIds.size} ${strings.selected}",
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp,
+                    )
+                    if (shelves.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(shelves) { shelf ->
+                                FilterPill(
+                                    label = shelf,
+                                    selected = shelfName == shelf,
+                                    onClick = { shelfName = shelf },
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = shelfName,
+                        onValueChange = { shelfName = it },
+                        singleLine = true,
+                        placeholder = { Text("Shelf name") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(percent = 50))
+                                .background(colors.glassSurface)
+                                .border(
+                                    0.75.dp,
+                                    colors.glassBorder,
+                                    RoundedCornerShape(percent = 50),
+                                )
+                                .clickable { showShelfDialog = false }
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                strings.cancel,
+                                color = colors.onSurface,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(percent = 50))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(colors.secondaryContainer, colors.primary),
+                                    ),
+                                )
+                                .clickable(enabled = shelfName.isNotBlank()) {
+                                    onMoveBooksToShelf(selectedDbIds, shelfName.trim())
+                                    selectedIds = emptySet()
+                                    showShelfDialog = false
+                                }
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                strings.done,
+                                color = Color(0xFFF5F7FF),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
                 }
@@ -1738,30 +2147,76 @@ private fun SettingsDivider() {
 fun FilterPill(
     label: String,
     selected: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    trailingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    filledWhenSelected: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = LocalKagiriColors.current
     val shape = RoundedCornerShape(KagiriDimens.PillRadius)
+    val contentColor = when {
+        selected && filledWhenSelected -> Color(0xFFF5F7FF)
+        selected -> colors.onSurface
+        else -> colors.onSurfaceVariant
+    }
     Box(
         modifier = Modifier
             .clip(shape)
             .background(
-                if (selected) {
-                    Brush.horizontalGradient(listOf(colors.secondaryContainer, colors.primary))
-                } else {
-                    Brush.horizontalGradient(listOf(colors.glassSurface, colors.glassSurface))
+                when {
+                    selected && filledWhenSelected -> Brush.horizontalGradient(
+                        listOf(colors.primary, colors.indigo),
+                    )
+                    selected -> Brush.horizontalGradient(
+                        listOf(
+                            colors.primary.copy(alpha = 0.25f),
+                            colors.primary.copy(alpha = 0.25f),
+                        ),
+                    )
+                    else -> Brush.horizontalGradient(
+                        listOf(
+                            colors.glassSurface.copy(alpha = 0.65f),
+                            colors.glassSurface.copy(alpha = 0.65f),
+                        ),
+                    )
                 },
             )
-            .border(1.dp, if (selected) colors.activeBorder else colors.glassBorder, shape)
+            .border(
+                1.dp,
+                if (selected && !filledWhenSelected) colors.indigo else colors.glassBorder,
+                shape,
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
-        Text(
-            text = label,
-            color = if (selected) Color(0xFFF5F7FF) else colors.onSurface,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (icon != null) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            Text(
+                text = label,
+                color = contentColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+            if (trailingIcon != null) {
+                Icon(
+                    trailingIcon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
     }
 }
 
@@ -1771,9 +2226,12 @@ fun BookCoverStub(
     isLightNovel: Boolean,
     modifier: Modifier = Modifier,
     coverUrl: String? = null,
+    rating: Float? = null,
+    cornerRadius: androidx.compose.ui.unit.Dp = 12.dp,
+    showTypeBadge: Boolean = false,
 ) {
     val colors = LocalKagiriColors.current
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier
             .clip(shape)
@@ -1797,16 +2255,18 @@ fun BookCoverStub(
                 modifier = Modifier.matchParentSize(),
             )
         }
-        Icon(
-            KagiriIcons.BookOpen,
-            contentDescription = title,
-            tint = Color(0xFFF5F7FF).copy(alpha = 0.85f),
-            modifier = Modifier.size(28.dp),
-        )
-        Box(
+        if (coverUrl.isNullOrBlank()) {
+            Icon(
+                KagiriIcons.BookOpen,
+                contentDescription = title,
+                tint = Color(0xFFF5F7FF).copy(alpha = 0.85f),
+                modifier = Modifier.size(28.dp),
+            )
+        }
+        if (showTypeBadge) Box(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(6.dp)
+                .align(Alignment.TopStart)
+                .padding(4.dp)
                 .clip(CircleShape)
                 .background(Color(0x66000000))
                 .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1817,6 +2277,34 @@ fun BookCoverStub(
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
             )
+        }
+        if (rating != null && rating > 0f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(Color(0xB30A0E1B))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Icon(
+                        KagiriIcons.Star,
+                        contentDescription = null,
+                        tint = Color(0xFFFBBF24),
+                        modifier = Modifier.size(10.dp),
+                    )
+                    Text(
+                        text = String.format(java.util.Locale.US, "%.1f", rating),
+                        color = Color(0xFFF5F7FF),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
         }
     }
 }

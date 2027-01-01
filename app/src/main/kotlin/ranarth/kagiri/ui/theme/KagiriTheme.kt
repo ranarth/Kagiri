@@ -1,6 +1,7 @@
 package ranarth.kagiri.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -9,44 +10,65 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import ranarth.kagiri.R
 
 val LocalKagiriColors = staticCompositionLocalOf { KagiriDarkColors }
 val LocalGlassBlurMode = staticCompositionLocalOf { GlassBlurMode.AUTO }
 
+val KagiriDisplayFontFamily = FontFamily(
+    Font(R.font.red_hat_text_regular, FontWeight.Normal),
+    Font(R.font.red_hat_text_medium, FontWeight.Medium),
+    Font(R.font.red_hat_text_semibold, FontWeight.SemiBold),
+    Font(R.font.red_hat_text_bold, FontWeight.Bold),
+)
+
+val KagiriBodyFontFamily = FontFamily(
+    Font(R.font.instrument_sans_regular, FontWeight.Normal),
+    Font(R.font.instrument_sans_medium, FontWeight.Medium),
+    Font(R.font.instrument_sans_semibold, FontWeight.SemiBold),
+    Font(R.font.instrument_sans_bold, FontWeight.Bold),
+)
+
+val KagiriMonoFontFamily = FontFamily(
+    Font(R.font.spline_sans_mono_regular, FontWeight.Normal),
+    Font(R.font.spline_sans_mono_medium, FontWeight.Medium),
+    Font(R.font.spline_sans_mono_bold, FontWeight.Bold),
+)
+
+private fun displayStyle(weight: FontWeight, size: Int, lineHeight: Int) = TextStyle(
+    fontFamily = KagiriDisplayFontFamily,
+    fontWeight = weight,
+    fontSize = size.sp,
+    lineHeight = lineHeight.sp,
+)
+
+private fun bodyStyle(weight: FontWeight, size: Int, lineHeight: Int) = TextStyle(
+    fontFamily = KagiriBodyFontFamily,
+    fontWeight = weight,
+    fontSize = size.sp,
+    lineHeight = lineHeight.sp,
+)
+
 private val KagiriTypography = Typography(
-    headlineLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 28.sp,
-        lineHeight = 34.sp,
-    ),
-    headlineSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-    ),
-    titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-    ),
-    labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-    ),
+    displayLarge = displayStyle(FontWeight.Bold, 57, 64),
+    displayMedium = displayStyle(FontWeight.Bold, 45, 52),
+    displaySmall = displayStyle(FontWeight.Bold, 36, 44),
+    headlineLarge = displayStyle(FontWeight.Bold, 28, 34),
+    headlineMedium = displayStyle(FontWeight.SemiBold, 24, 30),
+    headlineSmall = displayStyle(FontWeight.SemiBold, 20, 26),
+    titleLarge = displayStyle(FontWeight.SemiBold, 22, 28),
+    titleMedium = displayStyle(FontWeight.SemiBold, 16, 22),
+    titleSmall = displayStyle(FontWeight.Medium, 14, 20),
+    bodyLarge = bodyStyle(FontWeight.Normal, 16, 24),
+    bodyMedium = bodyStyle(FontWeight.Normal, 14, 20),
+    bodySmall = bodyStyle(FontWeight.Normal, 12, 16),
+    labelLarge = bodyStyle(FontWeight.Medium, 14, 20),
+    labelMedium = bodyStyle(FontWeight.Medium, 12, 16),
+    labelSmall = bodyStyle(FontWeight.Medium, 11, 16),
 )
 
 @Composable
@@ -89,6 +111,7 @@ fun KagiriTheme(
     CompositionLocalProvider(
         LocalKagiriColors provides kagiriColors,
         LocalGlassBlurMode provides glassBlurMode,
+        LocalTextStyle provides TextStyle(fontFamily = KagiriBodyFontFamily),
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

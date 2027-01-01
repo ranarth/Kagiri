@@ -25,3 +25,9 @@ android {
         }
     }
 }
+
+dependencies {
+    implementation(libs.onnxruntime.android)
+    implementation(libs.kotlinx.coroutines.android)
+    testImplementation(libs.junit)
+}

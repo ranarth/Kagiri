@@ -7,6 +7,7 @@ import android.speech.tts.UtteranceProgressListener
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +31,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
@@ -83,6 +87,7 @@ import ranarth.kagiri.ui.components.KagiriPrimaryButton
 import ranarth.kagiri.ui.components.KagiriSecondaryButton
 import ranarth.kagiri.ui.theme.KagiriDimens
 import ranarth.kagiri.ui.theme.LocalKagiriColors
+import ranarth.kagiri.visionapp.VisionPageTranslator
 
 @Composable
 fun MangaReaderScreen(
@@ -91,18 +96,55 @@ fun MangaReaderScreen(
     isLoading: Boolean = false,
     loadError: String? = null,
     settingsStore: KagiriSettingsStore? = null,
+    bookId: Long? = null,
+    chapterId: Long? = null,
     onBack: () -> Unit,
     onSessionEnd: (Int) -> Unit = {},
 ) {
     ReadingSessionTimer(onSessionEnd)
     val colors = LocalKagiriColors.current
+    val context = LocalContext.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val totalPages = pageUrls.size
-    val currentPage by remember(totalPages) {
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { totalPages })
+    var readingMode by remember {
+        mutableStateOf(
+            if (settingsStore?.mangaReadingMode?.startsWith("paged") == true) "Paged" else "Webtoon",
+        )
+    }
+    var pageDirection by remember {
+        mutableStateOf(
+            if (settingsStore?.mangaReadingMode == "paged_rtl") "Right to left" else "Left to right",
+        )
+    }
+    val isPaged = readingMode == "Paged"
+    val currentPage by remember(totalPages, isPaged) {
         derivedStateOf {
             if (totalPages == 0) 0
+            else if (isPaged) (pagerState.currentPage + 1).coerceIn(1, totalPages)
             else (listState.firstVisibleItemIndex + 1).coerceIn(1, totalPages)
+        }
+    }
+    var pendingPageOnModeChange by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(readingMode) {
+        val target = pendingPageOnModeChange ?: return@LaunchedEffect
+        pendingPageOnModeChange = null
+        if (totalPages == 0) return@LaunchedEffect
+        val index = target.coerceIn(0, totalPages - 1)
+        if (isPaged) pagerState.scrollToPage(index) else listState.scrollToItem(index, 0)
+    }
+    fun goToPage(index: Int, animate: Boolean) {
+        if (totalPages == 0) return
+        val target = index.coerceIn(0, totalPages - 1)
+        scope.launch {
+            if (isPaged) {
+                if (animate) pagerState.animateScrollToPage(target) else pagerState.scrollToPage(target)
+            } else if (animate) {
+                listState.animateScrollToItem(target, 0)
+            } else {
+                listState.scrollToItem(target, 0)
+            }
         }
     }
     var sliderPage by remember { mutableFloatStateOf(1f) }
@@ -115,12 +157,116 @@ fun MangaReaderScreen(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showTranslationSheet by remember { mutableStateOf(false) }
     var translationNotice by remember { mutableStateOf<String?>(null) }
-    var floatingNavEnabled by remember { mutableStateOf(settingsStore?.mangaFloatingNav ?: true) }
-    var readingMode by remember {
-        mutableStateOf(
-            if (settingsStore?.mangaReadingMode == "paged") "Paged" else "Webtoon",
-        )
+    var translationNoticeIsError by remember { mutableStateOf(true) }
+    var translatedPages by remember(pageUrls) {
+        mutableStateOf<Map<Int, android.graphics.Bitmap>>(emptyMap())
     }
+    var translatingPages by remember(pageUrls) { mutableStateOf<Set<Int>>(emptySet()) }
+    var translationQueue by remember(pageUrls) {
+        mutableStateOf<List<Pair<Int, Boolean>>>(emptyList())
+    }
+    var translationJob by remember(pageUrls) { mutableStateOf<Job?>(null) }
+    var visionActive by remember(pageUrls) { mutableStateOf(false) }
+    val translatingPage = translatingPages.isNotEmpty()
+
+    fun enqueueVisionPages(indices: List<Int>, forceIndices: Set<Int> = emptySet()): Int {
+        val store = settingsStore ?: return 0
+        var queue = translationQueue
+        var added = 0
+        for (index in indices.distinct()) {
+            if (index !in pageUrls.indices) continue
+            val force = index in forceIndices
+            if (!force && translatedPages.containsKey(index)) continue
+            if (index in translatingPages) continue
+            val queuedAt = queue.indexOfFirst { it.first == index }
+            if (queuedAt >= 0) {
+                if (force && !queue[queuedAt].second) {
+                    queue = queue.toMutableList().also { it[queuedAt] = index to true }
+                }
+                continue
+            }
+            queue = queue + (index to force)
+            added++
+        }
+        translationQueue = queue
+        if (queue.isEmpty() || translationJob?.isActive == true) return added
+        lateinit var self: Job
+        self = scope.launch {
+            var completed = 0
+            var failed = false
+            try {
+                while (translationQueue.isNotEmpty()) {
+                    val (pageIndex, force) = translationQueue.first()
+                    translationQueue = translationQueue.drop(1)
+                    val pageUrl = pageUrls.getOrNull(pageIndex) ?: continue
+                    translatingPages = translatingPages + pageIndex
+                    try {
+                        VisionPageTranslator.translateCurrentPage(
+                            context = context,
+                            pageUrl = pageUrl,
+                            settingsStore = store,
+                            forceRetranslate = force,
+                            bookId = bookId,
+                            chapterId = chapterId,
+                        ).fold(
+                            onSuccess = { bitmap ->
+                                translatedPages = translatedPages + (pageIndex to bitmap)
+                                completed++
+                            },
+                            onFailure = { error ->
+                                if (error is CancellationException) throw error
+                                failed = true
+                                visionActive = false
+                                translationQueue = emptyList()
+                                translationNotice = (error.message
+                                    ?: "Kagiri Vision translation failed.") +
+                                    " Queue stopped at page ${pageIndex + 1}."
+                                translationNoticeIsError = true
+                            },
+                        )
+                    } finally {
+                        translatingPages = translatingPages - pageIndex
+                    }
+                }
+                if (!failed && completed > 0) {
+                    translationNotice =
+                        "${translatedPages.size} / $totalPages pages translated with Kagiri Vision."
+                    translationNoticeIsError = false
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } finally {
+                translatingPages = emptySet()
+                if (translationJob === self) translationJob = null
+            }
+        }
+        translationJob = self
+        return added
+    }
+
+    fun cancelVisionQueue() {
+        translationJob?.cancel()
+        translationJob = null
+        translationQueue = emptyList()
+        translatingPages = emptySet()
+        visionActive = false
+        translationNotice = "Translation queue cancelled. " +
+            "${translatedPages.size} / $totalPages pages translated."
+        translationNoticeIsError = false
+    }
+
+    DisposableEffect(pageUrls) {
+        onDispose { translationJob?.cancel() }
+    }
+
+    LaunchedEffect(currentPage, visionActive, pageUrls) {
+        if (!visionActive || totalPages == 0) return@LaunchedEffect
+        if (settingsStore?.mangaTranslationMode == "whole_chapter") return@LaunchedEffect
+        val ahead = (settingsStore?.pagesAhead ?: 4).coerceIn(0, 10)
+        val start = (currentPage - 1).coerceAtLeast(0)
+        enqueueVisionPages((start..(start + ahead).coerceAtMost(totalPages - 1)).toList())
+    }
+    var floatingNavEnabled by remember { mutableStateOf(settingsStore?.mangaFloatingNav ?: true) }
     var doubleTapAction by remember {
         mutableStateOf(
             if (settingsStore?.mangaDoubleTap == "nothing") "Nothing" else "Zoom",
@@ -157,7 +303,39 @@ fun MangaReaderScreen(
             .fillMaxSize()
             .background(Color(0xFF060811)),
     ) {
-        LazyColumn(
+        if (isPaged && !isLoading && loadError == null && pageUrls.isNotEmpty()) {
+            HorizontalPager(
+                state = pagerState,
+                reverseLayout = pageDirection == "Right to left",
+                beyondViewportPageCount = 1,
+                modifier = Modifier.fillMaxSize(),
+                key = { index -> "$index:${pageUrls[index]}" },
+            ) { index ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            horizontal = when (margins) {
+                                "Small" -> 8.dp
+                                "Medium" -> 16.dp
+                                "Large" -> 28.dp
+                                else -> 0.dp
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MangaZoomablePage(
+                        pageUrl = pageUrls[index],
+                        translatedBitmap = translatedPages[index],
+                        colorFilter = colorFilter,
+                        brightness = brightness,
+                        doubleTapZoomEnabled = doubleTapAction == "Zoom",
+                        paged = true,
+                        onTap = { showOverlay = !showOverlay },
+                    )
+                }
+            }
+        } else LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(if (margins == "None") 0.dp else 12.dp),
@@ -213,9 +391,10 @@ fun MangaReaderScreen(
                     }
                 }
             }
-            itemsIndexed(pageUrls, key = { index, url -> "$index:$url" }) { _, pageUrl ->
+            itemsIndexed(pageUrls, key = { index, url -> "$index:$url" }) { index, pageUrl ->
                 MangaZoomablePage(
                     pageUrl = pageUrl,
+                    translatedBitmap = translatedPages[index],
                     colorFilter = colorFilter,
                     brightness = brightness,
                     doubleTapZoomEnabled = doubleTapAction == "Zoom",
@@ -237,9 +416,7 @@ fun MangaReaderScreen(
                         .clip(CircleShape)
                         .background(colors.glassSurface)
                         .border(0.75.dp, colors.glassBorder, CircleShape)
-                        .clickable {
-                            scope.launch { listState.animateScrollToItem(0, 0) }
-                        },
+                        .clickable { goToPage(0, animate = true) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(KagiriIcons.ArrowUp, contentDescription = "Scroll to top", tint = colors.onSurface, modifier = Modifier.size(20.dp))
@@ -251,9 +428,15 @@ fun MangaReaderScreen(
                         .background(colors.glassSurface)
                         .border(0.75.dp, colors.glassBorder, CircleShape)
                         .clickable {
-                            scope.launch {
-                                val lastIndex = (totalPages - 1).coerceAtLeast(0)
-                                listState.scrollToItem(lastIndex, Int.MAX_VALUE)
+                            if (isPaged) {
+                                goToPage(totalPages - 1, animate = true)
+                            } else {
+                                scope.launch {
+                                    listState.scrollToItem(
+                                        (totalPages - 1).coerceAtLeast(0),
+                                        Int.MAX_VALUE,
+                                    )
+                                }
                             }
                         },
                     contentAlignment = Alignment.Center,
@@ -359,7 +542,7 @@ fun MangaReaderScreen(
                                 onValueChangeFinished = {
                                     sliderDragging = false
                                     val target = (sliderPage.toInt() - 1).coerceIn(0, totalPages - 1)
-                                    scope.launch { listState.scrollToItem(target, 0) }
+                                    goToPage(target, animate = isPaged)
                                 },
                                 valueRange = 1f..totalPages.toFloat(),
                                 steps = (totalPages - 2).coerceAtLeast(0),
@@ -397,7 +580,19 @@ fun MangaReaderScreen(
 
         if (showSettingsSheet) {
             ReaderSheet(title = "Settings", onClose = { showSettingsSheet = false }) {
-                SettingChoiceRow("Reading mode", listOf("Paged", "Webtoon"), readingMode) { readingMode = it }
+                SettingChoiceRow("Reading mode", listOf("Paged", "Webtoon"), readingMode) {
+                    if (it != readingMode) {
+                        pendingPageOnModeChange = (currentPage - 1).coerceAtLeast(0)
+                        readingMode = it
+                    }
+                }
+                if (isPaged) {
+                    SettingChoiceRow(
+                        "Page direction",
+                        listOf("Left to right", "Right to left"),
+                        pageDirection,
+                    ) { pageDirection = it }
+                }
                 SettingChoiceRow("Double tap", listOf("Zoom", "Nothing"), doubleTapAction) { doubleTapAction = it }
                 SettingChoiceRow("Margins", listOf("None", "Small", "Medium", "Large"), margins) { margins = it }
                 SettingToggleRow("Page counter", pageCounterEnabled) { pageCounterEnabled = it }
@@ -413,6 +608,7 @@ fun MangaReaderScreen(
                         text = "Reset",
                         onClick = {
                             readingMode = "Webtoon"
+                            pageDirection = "Left to right"
                             doubleTapAction = "Zoom"
                             margins = "None"
                             pageCounterEnabled = true
@@ -427,8 +623,11 @@ fun MangaReaderScreen(
                         text = "Save",
                         onClick = {
                             settingsStore?.let { store ->
-                                store.mangaReadingMode =
-                                    if (readingMode == "Paged") "paged" else "webtoon"
+                                store.mangaReadingMode = when {
+                                    readingMode != "Paged" -> "webtoon"
+                                    pageDirection == "Right to left" -> "paged_rtl"
+                                    else -> "paged"
+                                }
                                 store.mangaDoubleTap =
                                     if (doubleTapAction == "Nothing") "nothing" else "zoom"
                                 store.mangaMargins = margins.lowercase()
@@ -449,20 +648,86 @@ fun MangaReaderScreen(
 
         if (showTranslationSheet) {
             ReaderSheet(title = "Translation", onClose = { showTranslationSheet = false }) {
+                val wholeChapter = settingsStore?.mangaTranslationMode == "whole_chapter"
+                val pagesAhead = (settingsStore?.pagesAhead ?: 4).coerceIn(0, 10)
                 Text(
-                    "Provider: ${settingsStore?.translationProvider ?: "google"} · Pages ahead: ${settingsStore?.pagesAhead ?: 4}",
+                    "Provider: ${settingsStore?.translationProvider ?: "google"} · " +
+                        if (wholeChapter) "Whole chapter" else "Per page · Pages ahead: $pagesAhead",
                     color = colors.onSurfaceVariant,
                     fontSize = 13.sp,
                 )
+                if (totalPages > 0) {
+                    Text(
+                        "${translatedPages.size} / $totalPages pages translated" +
+                            if (translationQueue.isNotEmpty()) {
+                                " · ${translationQueue.size} queued"
+                            } else {
+                                ""
+                            },
+                        color = colors.onSurfaceVariant,
+                        fontSize = 13.sp,
+                    )
+                }
                 translationNotice?.let { notice ->
-                    Text(notice, color = colors.danger, fontSize = 13.sp)
+                    Text(
+                        notice,
+                        color = if (translationNoticeIsError) colors.danger else colors.cyan,
+                        fontSize = 13.sp,
+                    )
+                }
+                if (translatingPage) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(color = colors.cyan, modifier = Modifier.size(18.dp))
+                        Text(
+                            "Translating page ${(translatingPages.minOrNull() ?: 0) + 1} on device\u2026",
+                            color = colors.onSurfaceVariant,
+                            fontSize = 13.sp,
+                        )
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     KagiriSecondaryButton(
-                        text = "Retranslate Page",
+                        text = when {
+                            wholeChapter && translatedPages.size < totalPages -> "Translate Chapter"
+                            translatedPages.containsKey(currentPage - 1) -> "Retranslate Page"
+                            else -> "Translate Page"
+                        },
                         onClick = {
-                            translationNotice =
-                                "Kagiri Vision page translation is not available in this build yet."
+                            val pageIndex = currentPage - 1
+                            if (pageIndex !in pageUrls.indices || settingsStore == null) {
+                                translationNotice = "Open a manga page first, then translate it."
+                                translationNoticeIsError = true
+                                return@KagiriSecondaryButton
+                            }
+                            visionActive = true
+                            translationNotice = null
+                            val added = if (wholeChapter && translatedPages.size < totalPages) {
+                                enqueueVisionPages(
+                                    (pageIndex until totalPages).toList() +
+                                        (0 until pageIndex).toList(),
+                                )
+                            } else {
+                                enqueueVisionPages(
+                                    (pageIndex..(pageIndex + pagesAhead)
+                                        .coerceAtMost(totalPages - 1)).toList(),
+                                    forceIndices = if (translatedPages.containsKey(pageIndex)) {
+                                        setOf(pageIndex)
+                                    } else {
+                                        emptySet()
+                                    },
+                                )
+                            }
+                            if (added == 0 && !translatingPage) {
+                                translationNotice = if (wholeChapter) {
+                                    "Chapter is already translated."
+                                } else {
+                                    "Current page and pages ahead are already translated."
+                                }
+                                translationNoticeIsError = false
+                            }
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -470,6 +735,13 @@ fun MangaReaderScreen(
                         text = "Close",
                         onClick = { showTranslationSheet = false },
                         modifier = Modifier.weight(1f),
+                    )
+                }
+                if (translatingPage || translationQueue.isNotEmpty()) {
+                    KagiriSecondaryButton(
+                        text = "Cancel Translation",
+                        onClick = { cancelVisionQueue() },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
@@ -480,14 +752,16 @@ fun MangaReaderScreen(
 @Composable
 private fun MangaZoomablePage(
     pageUrl: String,
+    translatedBitmap: android.graphics.Bitmap? = null,
     colorFilter: String,
     brightness: Float,
     doubleTapZoomEnabled: Boolean,
+    paged: Boolean = false,
     onTap: () -> Unit,
 ) {
-    var scale by remember(pageUrl) { mutableFloatStateOf(1f) }
-    var offset by remember(pageUrl) { mutableStateOf(Offset.Zero) }
-    var pageSize by remember(pageUrl) { mutableStateOf(IntSize.Zero) }
+    var scale by remember(pageUrl, translatedBitmap) { mutableFloatStateOf(1f) }
+    var offset by remember(pageUrl, translatedBitmap) { mutableStateOf(Offset.Zero) }
+    var pageSize by remember(pageUrl, translatedBitmap) { mutableStateOf(IntSize.Zero) }
     val currentDoubleTapZoom by rememberUpdatedState(doubleTapZoomEnabled)
     val currentOnTap by rememberUpdatedState(onTap)
 
@@ -508,8 +782,7 @@ private fun MangaZoomablePage(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = (if (paged) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
             .clip(RoundedCornerShape(0.dp))
             .onSizeChanged { pageSize = it }
             .transformable(state = transformState, canPan = { scale > 1f })
@@ -529,11 +802,7 @@ private fun MangaZoomablePage(
                 )
             },
     ) {
-        AsyncImage(
-            model = pageUrl,
-            contentDescription = null,
-            contentScale = ContentScale.FillWidth,
-            colorFilter = when (colorFilter) {
+        val pageColorFilter = when (colorFilter) {
                 "Grayscale" -> ColorFilter.colorMatrix(
                     ColorMatrix().apply { setToSaturation(0f) },
                 )
@@ -557,17 +826,32 @@ private fun MangaZoomablePage(
                         ),
                     ),
                 )
-                else -> null
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
-                },
-        )
+            else -> null
+        }
+        val pageModifier = (if (paged) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = offset.x
+                translationY = offset.y
+            }
+        if (translatedBitmap != null) {
+            Image(
+                bitmap = translatedBitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = if (paged) ContentScale.Fit else ContentScale.FillWidth,
+                colorFilter = pageColorFilter,
+                modifier = pageModifier,
+            )
+        } else {
+            AsyncImage(
+                model = pageUrl,
+                contentDescription = null,
+                contentScale = if (paged) ContentScale.Fit else ContentScale.FillWidth,
+                colorFilter = pageColorFilter,
+                modifier = pageModifier,
+            )
+        }
         if (brightness < 1f) {
             Box(
                 modifier = Modifier

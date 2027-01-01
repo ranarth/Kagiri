@@ -21,6 +21,8 @@ data class SampleBookUi(
     val coverUrl: String? = null,
     val sourceId: String = "",
     val url: String = "",
+    val rating: Float? = null,
+    val ratingCount: Int? = null,
 )
 
 @Immutable
@@ -33,6 +35,25 @@ data class SampleChapterUi(
     val releaseDateMillis: Long? = null,
     val progressPercent: Int = 0,
     val url: String = "",
+    val sizeBytes: Long? = null,
+)
+
+@Immutable
+data class TrackerLinkUi(
+    val trackerSlug: String,
+    val remoteId: Long,
+    val remoteTitle: String,
+    val status: String? = null,
+    val score: Double? = null,
+    val chaptersRead: Int? = null,
+    val lastSyncedAt: Long = 0L,
+)
+
+@Immutable
+data class BookReadStatsUi(
+    val totalMinutes: Int = 0,
+    val sessions: Int = 0,
+    val lastReadAt: Long = 0L,
 )
 
 @Immutable

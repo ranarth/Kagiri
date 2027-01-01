@@ -21,6 +21,8 @@ data class BookEntity(
     val status: String = "UNKNOWN",
     val genres: String = "",
     val mediaType: String = "MANGA",
+    val rating: Float? = null,
+    val ratingCount: Int? = null,
     val url: String,
     val updatedAt: Long = 0L,
 )
@@ -54,6 +56,7 @@ data class ChapterEntity(
     val lastPageRead: Int = 0,
     val totalPages: Int = 0,
     val isDownloaded: Boolean = false,
+    val sizeBytes: Long? = null,
     val updatedAt: Long = 0L,
 )
 
@@ -190,4 +193,47 @@ data class ReadingActivityEntity(
     @PrimaryKey val dayEpochDay: Long,
     val minutes: Int = 0,
     val chaptersRead: Int = 0,
+)
+
+@Entity(
+    tableName = "book_reading_stats",
+    foreignKeys = [
+        ForeignKey(
+            entity = BookEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["bookId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+data class BookReadingStatsEntity(
+    @PrimaryKey val bookId: Long,
+    val totalMinutes: Int = 0,
+    val sessions: Int = 0,
+    val lastReadAt: Long = 0L,
+)
+
+@Entity(
+    tableName = "tracker_links",
+    primaryKeys = ["bookId", "tracker"],
+    foreignKeys = [
+        ForeignKey(
+            entity = BookEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["bookId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index(value = ["bookId"])],
+)
+data class TrackerLinkEntity(
+    val bookId: Long,
+    val tracker: String,
+    val remoteId: Long,
+    val remoteTitle: String,
+    val status: String? = null,
+    val score: Double? = null,
+    val chaptersRead: Int? = null,
+    val lastSyncedAt: Long = 0L,
+    val updatedAt: Long = 0L,
 )

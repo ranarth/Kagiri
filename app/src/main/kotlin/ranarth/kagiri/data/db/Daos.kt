@@ -19,6 +19,9 @@ interface BookDao {
     @Query("SELECT * FROM books ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<BookEntity>>
 
+    @Query("SELECT * FROM books WHERE sourceId = 'local'")
+    suspend fun getLocalBooks(): List<BookEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(book: BookEntity): Long
 
@@ -52,6 +55,9 @@ interface ChapterDao {
     @Query("UPDATE chapters SET isRead = :isRead, updatedAt = :updatedAt WHERE id = :chapterId")
     suspend fun markRead(chapterId: Long, isRead: Boolean, updatedAt: Long)
 
+    @Query("UPDATE chapters SET isRead = :isRead, updatedAt = :updatedAt WHERE bookId IN (:bookIds)")
+    suspend fun markBooksRead(bookIds: List<Long>, isRead: Boolean, updatedAt: Long)
+
     @Query("UPDATE chapters SET isDownloaded = :isDownloaded, updatedAt = :updatedAt WHERE id = :chapterId")
     suspend fun markDownloaded(chapterId: Long, isDownloaded: Boolean, updatedAt: Long)
 
@@ -69,6 +75,12 @@ interface LibraryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entry: LibraryEntryEntity)
+
+    @Query("UPDATE library_entries SET category = :category WHERE bookId IN (:bookIds)")
+    suspend fun moveToShelf(bookIds: List<Long>, category: String)
+
+    @Query("SELECT DISTINCT category FROM library_entries ORDER BY category ASC")
+    fun observeShelves(): Flow<List<String>>
 
     @Query("DELETE FROM library_entries WHERE bookId = :bookId")
     suspend fun remove(bookId: Long)
@@ -144,6 +156,38 @@ interface GlossaryDao {
 
     @Delete
     suspend fun delete(entry: GlossaryEntryEntity)
+}
+
+@Dao
+interface BookReadingStatsDao {
+    @Query("SELECT * FROM book_reading_stats")
+    fun observeAll(): Flow<List<BookReadingStatsEntity>>
+
+    @Query("SELECT * FROM book_reading_stats WHERE bookId = :bookId LIMIT 1")
+    suspend fun get(bookId: Long): BookReadingStatsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: BookReadingStatsEntity)
+}
+
+@Dao
+interface TrackerLinkDao {
+    @Query("SELECT * FROM tracker_links ORDER BY bookId ASC, tracker ASC")
+    fun observeAll(): Flow<List<TrackerLinkEntity>>
+
+    @Query("SELECT * FROM tracker_links WHERE bookId = :bookId ORDER BY tracker ASC")
+    suspend fun getForBook(bookId: Long): List<TrackerLinkEntity>
+
+    @Query(
+        "SELECT * FROM tracker_links WHERE bookId = :bookId AND tracker = :tracker LIMIT 1",
+    )
+    suspend fun get(bookId: Long, tracker: String): TrackerLinkEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(link: TrackerLinkEntity)
+
+    @Query("DELETE FROM tracker_links WHERE bookId = :bookId AND tracker = :tracker")
+    suspend fun delete(bookId: Long, tracker: String)
 }
 
 @Dao

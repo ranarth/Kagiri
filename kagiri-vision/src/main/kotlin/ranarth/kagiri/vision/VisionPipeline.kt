@@ -5,6 +5,9 @@ import java.io.File
 
 interface TextDetector {
     suspend fun detect(page: Bitmap): List<DetectedTextRegion>
+
+    suspend fun detectBubbles(page: Bitmap, direction: ReadingDirection): List<SpeechBubble> =
+        BubbleGrouping.group(detect(page), direction)
 }
 
 interface OcrEngine {
@@ -58,8 +61,7 @@ class KagiriVisionPipeline(
             )
         }
         return runCatching {
-            val regions = detector!!.detect(page)
-            val bubbles = BubbleGrouping.group(regions, options.readingDirection)
+            val bubbles = detector!!.detectBubbles(page, options.readingDirection)
             val recognized = bubbles.map { bubble ->
                 ocrEngine!!.recognize(page, bubble, options.sourceLanguageCode)
             }.filter { it.text.isNotBlank() }
@@ -79,14 +81,22 @@ class KagiriVisionPipeline(
                     translatedText = masker.unmask(translated[index], masked[index].replacements),
                 )
             }
-            val cleaned = inpainter!!.inpaint(page, translatedBubbles.map { it.source.bubble })
-            val rendered = renderer!!.render(cleaned, translatedBubbles)
+            val rendered = if (translatedBubbles.isEmpty()) {
+                BitmapTensors.mutableCopy(page)
+            } else {
+                val cleaned = inpainter!!.inpaint(page, translatedBubbles.map { it.source.bubble })
+                renderer!!.render(cleaned, translatedBubbles)
+            }
             val cacheFileName = if (cacheKey != null && renderedCache != null) {
                 renderedCache.put(cacheKey, rendered)?.name
             } else {
                 null
             }
-            VisionPageResult(bubbles = translatedBubbles, renderedCacheFileName = cacheFileName)
+            VisionPageResult(
+                bubbles = translatedBubbles,
+                renderedCacheFileName = cacheFileName,
+                renderedPage = rendered,
+            )
         }
     }
 }

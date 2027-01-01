@@ -1455,7 +1455,7 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                             }
                         }
                         Text(
-                            "Progress is sent for titles linked to a tracker. Linking a title is not available yet, so nothing is synced until that ships.",
+                            "Progress is sent for titles linked from Book Detail to MyAnimeList, AniList, or MangaUpdates.",
                             color = colors.onSurfaceVariant,
                             fontSize = 11.sp,
                         )

@@ -32,6 +32,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.launch
+import ranarth.kagiri.auth.TrackerId
 import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.core.scheduleReadingGoalReminder
 import ranarth.kagiri.core.StartupState
@@ -42,7 +43,10 @@ import ranarth.kagiri.data.SourceCatalogEntry
 import ranarth.kagiri.data.db.ChapterEntity
 import ranarth.kagiri.data.db.GlossaryEntryEntity
 import ranarth.kagiri.sourceapi.ChapterContent
+import ranarth.kagiri.sourceapi.SourceBook
+import ranarth.kagiri.ui.BookReadStatsUi
 import ranarth.kagiri.ui.DownloadItemUi
+import ranarth.kagiri.ui.TrackerLinkUi
 import ranarth.kagiri.ui.LocalKagiriStrings
 import ranarth.kagiri.ui.kagiriStringsFor
 import ranarth.kagiri.ui.GlossaryItemUi
@@ -188,6 +192,10 @@ private fun KagiriAppHost(
         ),
     )
     val glossaryEntities by repository.glossaryAll.collectAsState(initial = emptyList())
+    val trackerLinkEntities by repository.trackerLinks.collectAsState(initial = emptyList())
+    val shelves by repository.observeShelves().collectAsState(initial = emptyList())
+    val bookReadingStatsEntities by repository.bookReadingStats
+        .collectAsState(initial = emptyList())
     val downloadEntities by repository.downloads.collectAsState(initial = emptyList())
     val installedSourceIds by repository.installedSourceIds.collectAsState()
 
@@ -238,6 +246,7 @@ private fun KagiriAppHost(
 
     LaunchedEffect(Unit) {
         scheduleReadingGoalReminder(settingsStore.appContext)
+        repository.repairLocalBooks()
     }
 
     LaunchedEffect(importMessage) {
@@ -259,7 +268,15 @@ private fun KagiriAppHost(
         chapterContent = null
         chapterError = null
         val entry = sourceCatalog.firstOrNull { it.id == book.sourceId }
-        if (entry != null && chapter.url.isNotBlank()) {
+        if (book.sourceId == "local" && book.dbId != 0L && chapter.dbId != 0L) {
+            chapterLoading = true
+            scope.launch {
+                repository.loadLocalChapterContent(book.dbId, chapter.dbId)
+                    .onSuccess { chapterContent = it }
+                    .onFailure { chapterError = it.message ?: "Could not load chapter" }
+                chapterLoading = false
+            }
+        } else if (entry != null && chapter.url.isNotBlank()) {
             chapterLoading = true
             scope.launch {
                 repository.loadChapterContent(entry, chapter.url)
@@ -357,6 +374,9 @@ private fun KagiriAppHost(
                     onRemoveBooks = { ids ->
                         scope.launch { ids.forEach { repository.removeFromLibrary(it) } }
                     },
+                    shelves = shelves,
+                    onMoveBooksToShelf = { ids, shelf -> scope.launch { repository.moveBooksToShelf(ids, shelf) } },
+                    onMarkBooksRead = { ids, read -> scope.launch { repository.markBooksRead(ids, read) } },
                 )
                 KagiriTab.FINDER -> FinderScreen(
                     installedCatalog = installedCatalog,
@@ -433,6 +453,9 @@ private fun KagiriAppHost(
                     sortMode = settingsStore.librarySort,
                         onOpenBook = { currentRoute = KagiriRoute.BookDetail(it) },
                         onImportBooks = { importBooks(it) },
+                        shelves = shelves,
+                        onMoveBooksToShelf = { ids, shelf -> scope.launch { repository.moveBooksToShelf(ids, shelf) } },
+                        onMarkBooksRead = { ids, read -> scope.launch { repository.markBooksRead(ids, read) } },
                     )
                 } else {
                     BookDetailScreen(
@@ -458,11 +481,121 @@ private fun KagiriAppHost(
                                 chapters.filter { it.dbId != 0L }.forEach {
                                     repository.markChapterRead(it.dbId, isRead)
                                 }
+                                if (isRead && book.dbId != 0L) {
+                                    repository.autoSyncTrackers(
+                                        bookId = book.dbId,
+                                        trigger = "marked_read",
+                                    )
+                                }
                             }
                         },
                         onOpenGlossary = {
                             currentRoute = KagiriRoute.SettingsGlossary
                         },
+                        glossaryItems = glossary.filter { it.bookId == book.dbId },
+                        onSaveGlossaryTerm = { item ->
+                            scope.launch {
+                                repository.upsertGlossary(
+                                    GlossaryEntryEntity(
+                                        id = item.id,
+                                        bookId = book.dbId.takeIf { it != 0L },
+                                        sourceTerm = item.sourceTerm,
+                                        targetTerm = item.targetTerm,
+                                        sourceLang = item.sourceLang,
+                                        targetLang = item.targetLang.ifBlank { "id" },
+                                        type = item.type.uppercase(),
+                                        note = item.note.ifBlank { null },
+                                        caseSensitive = item.caseSensitive,
+                                    ),
+                                )
+                            }
+                        },
+                        onDeleteGlossaryTerm = { id ->
+                            glossaryEntities.firstOrNull { it.id == id }
+                                ?.let { entity ->
+                                    scope.launch {
+                                        repository.deleteGlossary(entity)
+                                    }
+                                }
+                        },
+                        trackerLinks = trackerLinkEntities
+                            .filter { it.bookId == book.dbId }
+                            .map { link ->
+                                TrackerLinkUi(
+                                    trackerSlug = link.tracker,
+                                    remoteId = link.remoteId,
+                                    remoteTitle = link.remoteTitle,
+                                    status = link.status,
+                                    score = link.score,
+                                    chaptersRead = link.chaptersRead,
+                                    lastSyncedAt = link.lastSyncedAt,
+                                )
+                            },
+                        trackerUsernames = TrackerId.entries.associate { tracker ->
+                            tracker.slug to repository.trackerUsername(tracker)
+                        },
+                        onSearchTracker = { tracker, query ->
+                            repository.searchTracker(tracker, query)
+                        },
+                        onLinkTracker = { result, chaptersRead, status, score ->
+                            repository.linkTracker(
+                                bookId = book.dbId,
+                                result = result,
+                                chaptersRead = chaptersRead,
+                                status = status,
+                                score = score,
+                            )
+                        },
+                        onSyncTracker = { tracker, chaptersRead, status, score ->
+                            repository.syncTrackerLink(
+                                bookId = book.dbId,
+                                tracker = tracker,
+                                chaptersRead = chaptersRead,
+                                status = status,
+                                score = score,
+                            )
+                        },
+                        onUnlinkTracker = { tracker, removeRemote ->
+                            repository.unlinkTracker(
+                                bookId = book.dbId,
+                                tracker = tracker,
+                                removeRemote = removeRemote,
+                            )
+                        },
+                        onOpenTrackerSettings = {
+                            currentRoute = KagiriRoute.SettingsTracker
+                        },
+                        readStats = bookReadingStatsEntities
+                            .firstOrNull { it.bookId == book.dbId }
+                            ?.let { stats ->
+                                BookReadStatsUi(
+                                    totalMinutes = stats.totalMinutes,
+                                    sessions = stats.sessions,
+                                    lastReadAt = stats.lastReadAt,
+                                )
+                            } ?: BookReadStatsUi(),
+                        onRefreshChapters = sourceCatalog
+                            .firstOrNull { it.id == book.sourceId }
+                            ?.let { entry ->
+                                {
+                                    scope.launch {
+                                        repository.openSourceBook(
+                                            entry,
+                                            SourceBook(
+                                                id = book.url,
+                                                title = book.title,
+                                                url = book.url,
+                                                coverUrl = book.coverUrl,
+                                                author = book.author.takeIf {
+                                                    it.isNotBlank()
+                                                },
+                                                rating = book.rating,
+                                                ratingCount = book.ratingCount,
+                                            ),
+                                        )
+                                    }
+                                }
+                            },
                     )
                 }
             }
@@ -473,9 +606,25 @@ private fun KagiriAppHost(
                 isLoading = chapterLoading,
                 loadError = chapterError,
                 settingsStore = settingsStore,
+                bookId = books.firstOrNull { it.id == route.bookId }
+                    ?.dbId?.takeIf { it != 0L },
+                chapterId = activeChapter?.dbId?.takeIf { it != 0L },
                 onBack = { currentRoute = KagiriRoute.BookDetail(route.bookId) },
                 onSessionEnd = { minutes ->
-                    scope.launch { repository.addReadingMinutes(minutes) }
+                    val bookDbId = route.bookId.toLongOrNull()
+                    val chapterNumber = activeChapter?.number
+                        ?.removePrefix("Ch. ")?.trim()?.toDoubleOrNull()
+                        ?.toInt()
+                    scope.launch {
+                        repository.addReadingMinutes(minutes, bookDbId)
+                        if (bookDbId != null) {
+                            repository.autoSyncTrackers(
+                                bookId = bookDbId,
+                                trigger = "after_reading",
+                                chaptersReadOverride = chapterNumber,
+                            )
+                        }
+                    }
                 },
             )
             is KagiriRoute.NovelReader -> {
@@ -506,7 +655,20 @@ private fun KagiriAppHost(
                     },
                     onBack = { currentRoute = KagiriRoute.BookDetail(route.bookId) },
                     onSessionEnd = { minutes ->
-                        scope.launch { repository.addReadingMinutes(minutes) }
+                        val bookDbId = route.bookId.toLongOrNull()
+                        val chapterNumber = activeChapter?.number
+                            ?.removePrefix("Ch. ")?.trim()?.toDoubleOrNull()
+                            ?.toInt()
+                        scope.launch {
+                            repository.addReadingMinutes(minutes, bookDbId)
+                            if (bookDbId != null) {
+                                repository.autoSyncTrackers(
+                                    bookId = bookDbId,
+                                    trigger = "after_reading",
+                                    chaptersReadOverride = chapterNumber,
+                                )
+                            }
+                        }
                     },
                 )
             }
@@ -722,6 +884,8 @@ private fun LibraryBook.toUi(catalog: List<SourceCatalogEntry>): SampleBookUi {
         coverUrl = book.coverUrl,
         sourceId = book.sourceId,
         url = book.url,
+        rating = book.rating,
+        ratingCount = book.ratingCount,
     )
 }
 
@@ -742,6 +906,7 @@ private fun ChapterEntity.toUi(): SampleChapterUi {
             else -> 0
         },
         url = url,
+        sizeBytes = sizeBytes,
     )
 }
 
@@ -771,6 +936,7 @@ private fun statusLabel(status: String): String {
         normalized.contains("COMPLET") -> "Completed"
         normalized.contains("ONGOING") -> "Ongoing"
         normalized.contains("HIATUS") -> "Hiatus"
+        normalized == "LOCAL" -> "On this device"
         normalized.contains("CANCEL") -> "Cancelled"
         else -> status.trim().lowercase().replaceFirstChar { it.uppercase() }
     }

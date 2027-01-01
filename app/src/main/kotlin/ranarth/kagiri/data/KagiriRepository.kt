@@ -18,12 +18,22 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import org.json.JSONObject
+import ranarth.kagiri.auth.TrackerAuthStore
+import ranarth.kagiri.auth.TrackerId
+import ranarth.kagiri.auth.TrackerListStatus
+import ranarth.kagiri.auth.TrackerProgressUpdate
+import ranarth.kagiri.auth.TrackerSearchResult
+import ranarth.kagiri.auth.TrackerSyncClient
+import ranarth.kagiri.auth.supportsLinking
 import ranarth.kagiri.core.DownloadController
+import ranarth.kagiri.core.EpubParser
 import ranarth.kagiri.core.DownloadNotifier
 import ranarth.kagiri.core.ImportMetadata
 import ranarth.kagiri.core.ImportMetadataParser
 import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.data.db.BookEntity
+import ranarth.kagiri.data.db.BookReadingStatsEntity
 import ranarth.kagiri.data.db.ChapterEntity
 import ranarth.kagiri.data.db.DownloadQueueEntity
 import ranarth.kagiri.data.db.GlossaryEntryEntity
@@ -31,6 +41,7 @@ import ranarth.kagiri.data.db.HistoryEntity
 import ranarth.kagiri.data.db.KagiriDatabase
 import ranarth.kagiri.data.db.LibraryEntryEntity
 import ranarth.kagiri.data.db.ReadingActivityEntity
+import ranarth.kagiri.data.db.TrackerLinkEntity
 import ranarth.kagiri.network.KagiriHttpClient
 import ranarth.kagiri.sourceapi.ChapterContent
 import ranarth.kagiri.sourceapi.MediaType
@@ -38,10 +49,12 @@ import ranarth.kagiri.sourceapi.PagedResult
 import ranarth.kagiri.sourceapi.SourceBook
 import ranarth.kagiri.sourceapi.SourceChapter
 import ranarth.kagiri.sourceapi.SourceInfo
+import ranarth.kagiri.sourceapi.SourcePage
 import ranarth.kagiri.sources.LuaSourceRuntime
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import kotlin.math.floor
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
@@ -59,6 +72,13 @@ data class ReadingStats(
     val yesterdayMinutes: Int,
     val weekMinutes: List<Int>,
     val chaptersReadToday: Int,
+)
+
+private data class LocalChapterSeed(
+    val externalId: String,
+    val title: String,
+    val url: String,
+    val sizeBytes: Long? = null,
 )
 
 data class SourceCatalogEntry(
@@ -111,6 +131,12 @@ class KagiriRepository(
 
     val downloads: Flow<List<DownloadQueueEntity>> =
         database.downloadQueueDao().observeQueue()
+
+    val trackerLinks: Flow<List<TrackerLinkEntity>> =
+        database.trackerLinkDao().observeAll()
+
+    val bookReadingStats: Flow<List<BookReadingStatsEntity>> =
+        database.bookReadingStatsDao().observeAll()
 
     val translationCache = TranslationCacheStore(appContext, database)
     val translationLogs = TranslationLogStore(database)
@@ -169,27 +195,7 @@ class KagiriRepository(
             val externalId = sha256Hex(uri.toString())
             val existing = database.bookDao().getBySourceKey("local", externalId)
             if (existing != null) {
-                val existingFile = File(existing.url)
-                val metadata = if (existingFile.isFile) {
-                    runCatching { ImportMetadataParser.parse(existingFile) }.getOrNull()
-                } else {
-                    null
-                }
-                val refreshed = if (metadata != null) {
-                    existing.copy(
-                        title = metadata.title.ifBlank { existing.title },
-                        author = metadata.author ?: existing.author,
-                        mediaType = if (ImportMetadataParser.isNovelKind(metadata.kind)) {
-                            "NOVEL"
-                        } else {
-                            "MANGA"
-                        },
-                        updatedAt = System.currentTimeMillis(),
-                    ).also { database.bookDao().upsert(it) }
-                } else {
-                    existing
-                }
-                ensureLocalChapterAndEntry(refreshed, metadata)
+                refreshLocalBook(existing)
                 return@withContext Result.success(existing.id)
             }
             val displayName = queryDisplayName(uri)
@@ -223,7 +229,7 @@ class KagiriRepository(
             )
             val book = database.bookDao().getById(bookId)
                 ?: throw IOException("Imported book could not be saved")
-            ensureLocalChapterAndEntry(book, metadata)
+            refreshLocalBook(book)
             Result.success(bookId)
         } catch (e: CancellationException) {
             throw e
@@ -253,7 +259,7 @@ class KagiriRepository(
         )
     }
 
-    suspend fun addReadingMinutes(minutes: Int) {
+    suspend fun addReadingMinutes(minutes: Int, bookId: Long? = null) {
         if (minutes <= 0) return
         val today = LocalDate.now().toEpochDay()
         val activity = database.readingActivityDao().get(today)
@@ -264,6 +270,173 @@ class KagiriRepository(
                 chaptersRead = activity?.chaptersRead ?: 0,
             ),
         )
+        if (bookId != null && bookId != 0L) {
+            val stats = database.bookReadingStatsDao().get(bookId)
+            database.bookReadingStatsDao().upsert(
+                BookReadingStatsEntity(
+                    bookId = bookId,
+                    totalMinutes = (stats?.totalMinutes ?: 0) + minutes,
+                    sessions = (stats?.sessions ?: 0) + 1,
+                    lastReadAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    fun trackerUsername(tracker: TrackerId): String? =
+        TrackerAuthStore(appContext).session(tracker)
+            ?.let { session -> session.username.ifBlank { tracker.displayName } }
+
+    suspend fun searchTracker(
+        tracker: TrackerId,
+        query: String,
+    ): Result<List<TrackerSearchResult>> = withContext(Dispatchers.IO) {
+        TrackerSyncClient(TrackerAuthStore(appContext)).searchBlocking(tracker, query)
+    }
+
+    suspend fun linkTracker(
+        bookId: Long,
+        result: TrackerSearchResult,
+        chaptersRead: Int?,
+        status: TrackerListStatus?,
+        score: Double?,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val link = TrackerLinkEntity(
+            bookId = bookId,
+            tracker = result.tracker.slug,
+            remoteId = result.remoteId,
+            remoteTitle = result.title,
+            status = status?.name,
+            score = score,
+            chaptersRead = chaptersRead,
+            lastSyncedAt = 0L,
+            updatedAt = now,
+        )
+        database.trackerLinkDao().upsert(link)
+        val pushed = TrackerSyncClient(TrackerAuthStore(appContext)).pushProgressBlocking(
+            TrackerProgressUpdate(
+                tracker = result.tracker,
+                remoteId = result.remoteId,
+                chaptersRead = chaptersRead,
+                status = status,
+                score = score,
+            ),
+        )
+        if (pushed.isSuccess) {
+            database.trackerLinkDao().upsert(
+                link.copy(lastSyncedAt = System.currentTimeMillis()),
+            )
+        }
+        pushed.mapCatching { }
+            .recoverCatching { error ->
+                throw IOException(
+                    "Linked to ${result.tracker.displayName}, but sync failed: " +
+                        (error.message ?: "unknown error"),
+                    error,
+                )
+            }
+    }
+
+    suspend fun syncTrackerLink(
+        bookId: Long,
+        tracker: TrackerId,
+        chaptersRead: Int?,
+        status: TrackerListStatus?,
+        score: Double?,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val link = database.trackerLinkDao().get(bookId, tracker.slug)
+            ?: return@withContext Result.failure(
+                IOException("This book is not linked to ${tracker.displayName} yet."),
+            )
+        val pushed = TrackerSyncClient(TrackerAuthStore(appContext)).pushProgressBlocking(
+            TrackerProgressUpdate(
+                tracker = tracker,
+                remoteId = link.remoteId,
+                chaptersRead = chaptersRead,
+                status = status,
+                score = score,
+            ),
+        )
+        if (pushed.isSuccess) {
+            val now = System.currentTimeMillis()
+            database.trackerLinkDao().upsert(
+                link.copy(
+                    status = status?.name ?: link.status,
+                    score = score ?: link.score,
+                    chaptersRead = chaptersRead ?: link.chaptersRead,
+                    lastSyncedAt = now,
+                    updatedAt = now,
+                ),
+            )
+        }
+        pushed
+    }
+
+    suspend fun unlinkTracker(
+        bookId: Long,
+        tracker: TrackerId,
+        removeRemote: Boolean,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val link = database.trackerLinkDao().get(bookId, tracker.slug)
+            ?: return@withContext Result.success(Unit)
+        val remote = if (removeRemote && tracker.supportsLinking) {
+            TrackerSyncClient(TrackerAuthStore(appContext))
+                .removeRemoteBlocking(tracker, link.remoteId)
+        } else {
+            Result.success(Unit)
+        }
+        database.trackerLinkDao().delete(bookId, tracker.slug)
+        remote.recoverCatching { error ->
+            throw IOException(
+                "Unlinked in Kagiri, but removing it from ${tracker.displayName} " +
+                    "failed: " + (error.message ?: "unknown error"),
+                error,
+            )
+        }
+    }
+
+    suspend fun autoSyncTrackers(
+        bookId: Long,
+        trigger: String,
+        chaptersReadOverride: Int? = null,
+    ) {
+        val mode = settingsStore.trackerSyncMode
+        if (mode != "always" && mode != trigger) return
+        val links = database.trackerLinkDao().getForBook(bookId)
+        if (links.isEmpty()) return
+        val chapters = database.chapterDao().getByBookId(bookId)
+        val readChapters = chapters.filter { it.isRead }
+        val furthestRead = readChapters
+            .mapNotNull { it.chapterNumber }
+            .maxOrNull()
+            ?.let { floor(it).toInt() }
+            ?: readChapters.size.takeIf { it > 0 }
+        val chaptersRead = maxOf(furthestRead ?: 0, chaptersReadOverride ?: 0)
+            .takeIf { it > 0 } ?: return
+        val allRead = chapters.isNotEmpty() && chapters.all { it.isRead }
+        for (link in links) {
+            val tracker = TrackerId.fromSlug(link.tracker) ?: continue
+            if (!tracker.supportsLinking) continue
+            if ((link.chaptersRead ?: 0) >= chaptersRead && !allRead) continue
+            val status = when {
+                allRead -> TrackerListStatus.COMPLETED
+                else -> TrackerListStatus.fromName(link.status)
+                    ?: TrackerListStatus.READING
+            }
+            if ((link.chaptersRead ?: 0) >= chaptersRead &&
+                link.status == status.name
+            ) {
+                continue
+            }
+            syncTrackerLink(
+                bookId = bookId,
+                tracker = tracker,
+                chaptersRead = chaptersRead,
+                status = status,
+                score = link.score,
+            )
+        }
     }
 
     suspend fun upsertGlossary(entry: GlossaryEntryEntity): Long {
@@ -711,6 +884,8 @@ class KagiriRepository(
                 status = (detail?.status ?: book.status).name,
                 genres = (detail?.genres ?: book.genres).joinToString(", "),
                 mediaType = if (book.mediaType == MediaType.LIGHT_NOVEL) "NOVEL" else "MANGA",
+                rating = detail?.rating ?: book.rating ?: existing?.rating,
+                ratingCount = detail?.ratingCount ?: book.ratingCount ?: existing?.ratingCount,
                 url = book.url,
                 updatedAt = now,
             ),
@@ -741,6 +916,7 @@ class KagiriRepository(
                     lastPageRead = old?.lastPageRead ?: 0,
                     totalPages = old?.totalPages ?: 0,
                     isDownloaded = old?.isDownloaded ?: false,
+                    sizeBytes = old?.sizeBytes,
                     updatedAt = now,
                 )
             },
@@ -776,6 +952,16 @@ class KagiriRepository(
 
     suspend fun removeFromLibrary(bookId: Long) {
         database.libraryDao().remove(bookId)
+    }
+
+    fun observeShelves() = database.libraryDao().observeShelves()
+
+    suspend fun moveBooksToShelf(bookIds: List<Long>, shelf: String) {
+        if (bookIds.isNotEmpty() && shelf.isNotBlank()) database.libraryDao().moveToShelf(bookIds, shelf.trim())
+    }
+
+    suspend fun markBooksRead(bookIds: List<Long>, isRead: Boolean) {
+        if (bookIds.isNotEmpty()) database.chapterDao().markBooksRead(bookIds, isRead, System.currentTimeMillis())
     }
 
     suspend fun markChapterRead(chapterId: Long, isRead: Boolean) {
@@ -952,6 +1138,9 @@ class KagiriRepository(
                 settingsStore.deepThinkingLevel.lowercase(),
             )
         }
+        if (settingsStore.translationTuning) {
+            applyTranslationTuning(payload, settingsStore.translationTuningJson)
+        }
         var lastError: Exception? = null
         for (key in keys.ifEmpty { listOf("") }) {
             try {
@@ -1122,34 +1311,216 @@ class KagiriRepository(
         return translated
     }
 
-    private suspend fun ensureLocalChapterAndEntry(
-        book: BookEntity,
-        metadata: ImportMetadata? = null,
-    ) {
+    suspend fun repairLocalBooks() = withContext(Dispatchers.IO) {
+        database.bookDao().getLocalBooks().forEach { book ->
+            val chapters = database.chapterDao().getByBookId(book.id)
+            val broken = book.coverUrl.isNullOrBlank() ||
+                chapters.isEmpty() ||
+                chapters.any { it.externalId == "local-1" } ||
+                chapters.any {
+                    it.externalId.startsWith("epub:") && it.sizeBytes == null
+                }
+            if (broken) {
+                runCatching { refreshLocalBook(book) }
+            }
+        }
+    }
+
+    suspend fun loadLocalChapterContent(
+        bookId: Long,
+        chapterId: Long,
+    ): Result<ChapterContent> = withContext(Dispatchers.IO) {
+        runCatching {
+            val book = database.bookDao().getById(bookId)
+                ?: throw IOException("Book not found")
+            val chapter = database.chapterDao().getById(chapterId)
+                ?: throw IOException("Chapter not found")
+            val file = File(book.url)
+            if (!file.isFile) throw IOException("Imported file is missing on this device")
+            val kind = ImportMetadataParser.kindFor(file.name)
+            when (kind) {
+                ranarth.kagiri.core.ImportKind.EPUB -> {
+                    val entryPath = chapter.url.substringBefore('#')
+                    val fragment = chapter.url.substringAfter('#', "")
+                        .takeIf { it.isNotBlank() }
+                    val html = EpubParser.chapterHtml(file, entryPath, fragment)
+                        ?: throw IOException("No text found in this EPUB chapter")
+                    ChapterContent.NovelHtml(html)
+                }
+                ranarth.kagiri.core.ImportKind.TXT -> {
+                    val index = chapter.externalId.removePrefix("txt:")
+                        .toIntOrNull() ?: 0
+                    val sections = splitTextChapters(file.readText())
+                    val section = sections.getOrNull(index)
+                        ?: throw IOException("No text found in this chapter")
+                    ChapterContent.NovelHtml(
+                        section.second.split(Regex("\\n{2,}"))
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .joinToString("\n") { "<p>${escapeHtmlText(it)}</p>" },
+                    )
+                }
+                ranarth.kagiri.core.ImportKind.CBZ,
+                ranarth.kagiri.core.ImportKind.ZIP_IMAGES,
+                -> {
+                    val metadata = ImportMetadataParser.parse(file)
+                    val pagesDir = File(
+                        appContext.cacheDir,
+                        "local-pages/${book.id}",
+                    ).apply { mkdirs() }
+                    val pages = metadata.imageEntryNames.mapIndexed { index, entry ->
+                        val extension = entry.substringAfterLast('.', "jpg")
+                        val destination = File(pagesDir, "$index.$extension")
+                        if (!destination.isFile) {
+                            EpubParser.extractEntry(file, entry, destination)
+                        }
+                        SourcePage(index, Uri.fromFile(destination).toString())
+                    }.filter { File(Uri.parse(it.imageUrl).path.orEmpty()).isFile }
+                    if (pages.isEmpty()) throw IOException("No pages found in this archive")
+                    ChapterContent.MangaPages(pages)
+                }
+                else -> throw IOException("This local format cannot be read yet")
+            }
+        }.recoverCatching { error ->
+            if (error is CancellationException) throw error
+            throw IOException(error.message ?: "Could not load chapter", error)
+        }
+    }
+
+    private suspend fun refreshLocalBook(book: BookEntity) {
         val now = System.currentTimeMillis()
         if (database.libraryDao().getByBookId(book.id) == null) {
             database.libraryDao().upsert(
                 LibraryEntryEntity(bookId = book.id, addedAt = now, lastOpenedAt = now),
             )
         }
-        val hasLocalChapter = database.chapterDao().getByBookId(book.id)
-            .any { it.externalId == "local-1" }
-        if (!hasLocalChapter) {
-            database.chapterDao().upsertAll(
-                listOf(
-                    ChapterEntity(
-                        bookId = book.id,
-                        externalId = "local-1",
-                        title = book.title,
-                        chapterNumber = metadata?.chapter?.toDouble(),
-                        volume = metadata?.volume?.toString(),
-                        url = book.url,
-                        updatedAt = now,
-                    ),
+        val file = File(book.url)
+        if (!file.isFile) return
+        val metadata = runCatching { ImportMetadataParser.parse(file) }
+            .getOrElse { ImportMetadataParser.parseFileName(file.name) }
+        val epub = if (metadata.kind == ranarth.kagiri.core.ImportKind.EPUB) {
+            EpubParser.parse(file)
+        } else {
+            null
+        }
+        val coverEntry = epub?.coverEntryPath ?: metadata.coverEntryName
+        val coverUrl = coverEntry?.let { entry ->
+            val extension = entry.substringAfterLast('.', "jpg").lowercase()
+            val destination = File(
+                appContext.filesDir,
+                "covers/${book.externalId}.$extension",
+            )
+            if (EpubParser.extractEntry(file, entry, destination)) {
+                Uri.fromFile(destination).toString()
+            } else {
+                null
+            }
+        }
+        val refreshed = book.copy(
+            title = epub?.title?.takeIf { it.isNotBlank() }
+                ?: metadata.title.ifBlank { book.title },
+            author = epub?.author ?: metadata.author ?: book.author,
+            description = epub?.description ?: book.description,
+            coverUrl = coverUrl ?: book.coverUrl,
+            genres = epub?.genres?.takeIf { it.isNotEmpty() }?.joinToString(",")
+                ?: book.genres,
+            mediaType = if (ImportMetadataParser.isNovelKind(metadata.kind)) {
+                "NOVEL"
+            } else {
+                "MANGA"
+            },
+            updatedAt = now,
+        )
+        database.bookDao().upsert(refreshed)
+        syncLocalChapters(refreshed, metadata, epub, file, now)
+    }
+
+    private suspend fun syncLocalChapters(
+        book: BookEntity,
+        metadata: ImportMetadata,
+        epub: ranarth.kagiri.core.EpubBook?,
+        file: File,
+        now: Long,
+    ) {
+        val desired: List<LocalChapterSeed> = when {
+            epub != null && epub.chapters.isNotEmpty() -> epub.chapters.map { chapter ->
+                val url = if (chapter.fragment.isNullOrBlank()) {
+                    chapter.entryPath
+                } else {
+                    "${chapter.entryPath}#${chapter.fragment}"
+                }
+                LocalChapterSeed(
+                    externalId = "epub:$url",
+                    title = chapter.title,
+                    url = url,
+                    sizeBytes = chapter.sizeBytes,
+                )
+            }
+            metadata.kind == ranarth.kagiri.core.ImportKind.TXT -> {
+                splitTextChapters(runCatching { file.readText() }.getOrDefault(""))
+                    .mapIndexed { index, section ->
+                        LocalChapterSeed(
+                            externalId = "txt:$index",
+                            title = section.first,
+                            url = file.absolutePath,
+                        )
+                    }
+            }
+            else -> listOf(
+                LocalChapterSeed(
+                    externalId = "local-1",
+                    title = book.title,
+                    url = book.url,
                 ),
             )
         }
+        val existing = database.chapterDao().getByBookId(book.id)
+        val existingByExternalId = existing.associateBy { it.externalId }
+        val desiredIds = desired.map { it.externalId }.toSet()
+        existing.filter { it.externalId !in desiredIds }
+            .forEach { database.chapterDao().delete(it) }
+        database.chapterDao().upsertAll(
+            desired.mapIndexed { index, seed ->
+                val old = existingByExternalId[seed.externalId]
+                ChapterEntity(
+                    id = old?.id ?: 0L,
+                    bookId = book.id,
+                    externalId = seed.externalId,
+                    title = seed.title,
+                    chapterNumber = (index + 1).toDouble(),
+                    volume = metadata.volume?.toString(),
+                    url = seed.url,
+                    isRead = old?.isRead ?: false,
+                    lastPageRead = old?.lastPageRead ?: 0,
+                    totalPages = old?.totalPages ?: 0,
+                    isDownloaded = old?.isDownloaded ?: false,
+                    sizeBytes = seed.sizeBytes ?: old?.sizeBytes,
+                    updatedAt = now,
+                )
+            },
+        )
     }
+
+    private fun splitTextChapters(text: String): List<Pair<String, String>> {
+        val heading = Regex(
+            "(?im)^(chapter|chap\\.?|bab|prologue|epilogue)\\b[^\\n]*$",
+        )
+        val matches = heading.findAll(text).toList()
+        if (matches.isEmpty()) {
+            return listOf("Chapter 1" to text.trim())
+        }
+        return matches.mapIndexed { index, match ->
+            val start = match.range.last + 1
+            val end = matches.getOrNull(index + 1)?.range?.first ?: text.length
+            match.value.trim() to text.substring(start, end).trim()
+        }.filter { it.second.isNotBlank() }
+            .ifEmpty { listOf("Chapter 1" to text.trim()) }
+    }
+
+    private fun escapeHtmlText(text: String): String = text
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
 
     private fun queryDisplayName(uri: Uri): String? {
         return runCatching {
@@ -1330,5 +1701,45 @@ class KagiriRepository(
     private companion object {
         const val MAX_DOWNLOAD_ATTEMPTS = 3
         const val MAX_SIDELOAD_BYTES = 2_000_000
+    }
+}
+
+internal fun applyTranslationTuning(payload: JSONObject, tuningJson: String) {
+    val raw = tuningJson.trim()
+    if (raw.isEmpty()) return
+    if (raw.length > 32_768) {
+        throw IllegalStateException("Translation Tuning JSON is too large")
+    }
+    if (!raw.startsWith("{") || !raw.endsWith("}")) {
+        throw IllegalStateException("Translation Tuning JSON must be a JSON object")
+    }
+    val tuning = try {
+        JSONObject(raw)
+    } catch (e: Exception) {
+        throw IllegalStateException(
+            "Translation Tuning JSON is invalid: ${e.message.orEmpty()}",
+            e,
+        )
+    }
+    mergeTranslationTuning(payload, tuning, topLevel = true)
+}
+
+private fun mergeTranslationTuning(
+    target: JSONObject,
+    tuning: JSONObject,
+    topLevel: Boolean,
+) {
+    tuning.keys().forEach { key ->
+        if (topLevel && (key == "model" || key == "messages" || key == "stream")) {
+            return@forEach
+        }
+        val value = tuning.opt(key)
+        val existing = target.opt(key)
+        when {
+            value == null || value === JSONObject.NULL -> target.remove(key)
+            value is JSONObject && existing is JSONObject ->
+                mergeTranslationTuning(existing, value, topLevel = false)
+            else -> target.put(key, value)
+        }
     }
 }
