@@ -86,6 +86,10 @@ class KagiriSettingsStore(context: Context) {
         get() = prefs.getStringSet(KEY_INSTALLED_SOURCES, emptySet()) ?: emptySet()
         set(value) = prefs.edit().putStringSet(KEY_INSTALLED_SOURCES, value).apply()
 
+    var disabledSources: Set<String>
+        get() = prefs.getStringSet(KEY_DISABLED_SOURCES, emptySet()) ?: emptySet()
+        set(value) = prefs.edit().putStringSet(KEY_DISABLED_SOURCES, value).apply()
+
     var appLanguage: String
         get() = prefs.getString(KEY_APP_LANGUAGE, "en") ?: "en"
         set(value) = prefs.edit().putString(KEY_APP_LANGUAGE, value).apply()
@@ -308,6 +312,7 @@ class KagiriSettingsStore(context: Context) {
         const val KEY_AUTO_RETRY = "auto_retry"
         const val KEY_DOWNLOAD_DELAY = "download_delay_ms"
         const val KEY_INSTALLED_SOURCES = "installed_sources"
+        const val KEY_DISABLED_SOURCES = "disabled_sources"
         const val KEY_TRANSLATION_PROVIDER = "translation_provider"
         const val KEY_TRANSLATION_SOURCE_LANG = "translation_source_lang"
         const val KEY_TRANSLATION_TARGET_LANG = "translation_target_lang"

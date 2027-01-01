@@ -23,6 +23,7 @@ data class SampleBookUi(
     val url: String = "",
     val rating: Float? = null,
     val ratingCount: Int? = null,
+    val isInLibrary: Boolean = false,
 )
 
 @Immutable

@@ -187,7 +187,7 @@ private fun KagiriAppHost(
     val snackbarHostState = remember { SnackbarHostState() }
     var importMessage by remember { mutableStateOf<String?>(null) }
 
-    val library by repository.library.collectAsState(initial = emptyList())
+    val cachedBooks by repository.books.collectAsState(initial = emptyList())
     val readingStats by repository.readingStats.collectAsState(
         initial = ReadingStats(
             todayMinutes = 0,
@@ -204,6 +204,7 @@ private fun KagiriAppHost(
         .collectAsState(initial = emptyList())
     val downloadEntities by repository.downloads.collectAsState(initial = emptyList())
     val installedSourceIds by repository.installedSourceIds.collectAsState()
+    val disabledSourceIds by repository.disabledSourceIds.collectAsState()
 
     var sourceCatalog by remember { mutableStateOf<List<SourceCatalogEntry>>(emptyList()) }
     var pinnedSourceIds by remember { mutableStateOf(settingsStore.pinnedSources) }
@@ -215,13 +216,14 @@ private fun KagiriAppHost(
             repository.fetchSourceCatalog().onSuccess { sourceCatalog = it }
         }
     }
-    val installedCatalog = remember(sourceCatalog, installedSourceIds) {
-        sourceCatalog.filter { it.id in installedSourceIds }
+    val installedCatalog = remember(sourceCatalog, installedSourceIds, disabledSourceIds) {
+        sourceCatalog.filter { it.id in installedSourceIds && it.id !in disabledSourceIds }
     }
 
-    val books = remember(library, sourceCatalog) {
-        library.map { it.toUi(sourceCatalog) }
+    val books = remember(cachedBooks, sourceCatalog) {
+        cachedBooks.map { it.toUi(sourceCatalog) }
     }
+    val libraryBooks = remember(books) { books.filter { it.isInLibrary } }
     val glossary = remember(glossaryEntities) {
         glossaryEntities.map { it.toUi() }
     }
@@ -291,6 +293,7 @@ private fun KagiriAppHost(
             url = book.url,
             rating = book.rating,
             ratingCount = book.ratingCount,
+            isInLibrary = cached?.isInLibrary ?: false,
         )
         pendingBook = optimistic
         currentRoute = KagiriRoute.BookDetail(optimistic.id)
@@ -598,7 +601,7 @@ private fun KagiriAppHost(
                         scheduleReadingGoalReminder(settingsStoreContext(settingsStore))
                     },
                     onOpenBook = { currentRoute = KagiriRoute.BookDetail(it) },
-                    hasInstalledSource = installedSourceIds.isNotEmpty(),
+                    hasInstalledSource = installedCatalog.isNotEmpty(),
                     onContinueBook = { book ->
                         val chapter = book.chapters.firstOrNull { it.dbId != 0L && it.dbId == book.lastChapterId }
                             ?: book.chapters.firstOrNull { !it.isRead }
@@ -607,7 +610,7 @@ private fun KagiriAppHost(
                     },
                 )
                 KagiriTab.LIBRARY -> LibraryScreen(
-                    books = books,
+                    books = libraryBooks,
                     columns = settingsStore.libraryColumns,
                     viewMode = settingsStore.libraryViewMode,
                     sortMode = settingsStore.librarySort,
@@ -622,9 +625,9 @@ private fun KagiriAppHost(
                 )
                 KagiriTab.FINDER -> FinderScreen(
                     installedCatalog = installedCatalog,
-                    savedCounts = remember(books, installedCatalog) {
+                    savedCounts = remember(libraryBooks, installedCatalog) {
                         installedCatalog.associate { entry ->
-                            entry.id to books.count { book ->
+                            entry.id to libraryBooks.count { book ->
                                 book.source.equals(entry.name, ignoreCase = true)
                             }
                         }
@@ -687,7 +690,7 @@ private fun KagiriAppHost(
                     ?: pendingBook?.takeIf { it.id == route.bookId }
                 if (book == null) {
                     LibraryScreen(
-                        books = books,
+                        books = libraryBooks,
                         columns = settingsStore.libraryColumns,
                         viewMode = settingsStore.libraryViewMode,
                     sortMode = settingsStore.librarySort,
@@ -710,10 +713,15 @@ private fun KagiriAppHost(
                                 }
                             }
                         },
-                        onRemoveFromLibrary = {
-                            scope.launch {
-                                repository.removeFromLibrary(book.dbId)
-                                currentRoute = KagiriRoute.Tab(KagiriTab.LIBRARY)
+                        onToggleLibrary = {
+                            if (book.dbId != 0L) {
+                                scope.launch {
+                                    if (book.isInLibrary) {
+                                        repository.removeFromLibrary(book.dbId)
+                                    } else {
+                                        repository.addToLibrary(book.dbId)
+                                    }
+                                }
                             }
                         },
                         onMarkChaptersRead = { chapters, isRead ->
@@ -1025,6 +1033,10 @@ private fun KagiriAppHost(
             )
             is KagiriRoute.ManageExtensions -> ManageExtensionsScreen(
                 installedSourceIds = installedSourceIds,
+                disabledSourceIds = disabledSourceIds,
+                onSetSourceEnabled = { id, enabled ->
+                    repository.setSourceEnabled(id, enabled)
+                },
                 installedSourceVersions = repository.installedSourceVersions(),
                 extensionRepositories = repository.extensionRepositories(),
                 onFetchCatalog = { repository.fetchSourceCatalog() },
@@ -1165,6 +1177,7 @@ private fun LibraryBook.toUi(catalog: List<SourceCatalogEntry>): SampleBookUi {
         url = book.url,
         rating = book.rating,
         ratingCount = book.ratingCount,
+        isInLibrary = isInLibrary,
     )
 }
 
@@ -1202,8 +1215,14 @@ private fun GlossaryEntryEntity.toUi(): GlossaryItemUi = GlossaryItemUi(
     caseSensitive = caseSensitive,
 )
 
-private fun chapterDisplayTitle(chapter: SampleChapterUi): String =
-    if (chapter.title == chapter.number) chapter.number else "${chapter.number} · ${chapter.title}"
+internal fun chapterDisplayTitle(chapter: SampleChapterUi): String {
+    val title = chapter.title.trim()
+    if (title.isBlank() || title == chapter.number) return chapter.number
+    val titleHasChapterLabel = Regex(
+        """(?i)^(ch\.?|chapter)\s*[0-9]+(?:\.[0-9]+)?\b.*""",
+    ).matches(title)
+    return if (titleHasChapterLabel) title else "${chapter.number} · $title"
+}
 
 private fun formatChapterNumber(number: Double): String =
     BigDecimal.valueOf(number).stripTrailingZeros().toPlainString()

@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.geometry.CornerRadius
@@ -127,7 +128,7 @@ fun DashboardScreen(
     }
     val continueBook = history.firstOrNull()
     val updates = remember(books) {
-        books.flatMap { book ->
+        books.filter { it.isInLibrary }.flatMap { book ->
             book.chapters
                 .filter { it.releaseDateMillis != null }
                 .map { chapter -> book to chapter }
@@ -2619,6 +2620,7 @@ fun FilterPill(
     filledWhenSelected: Boolean = false,
     height: androidx.compose.ui.unit.Dp? = null,
     fontSize: androidx.compose.ui.unit.TextUnit = 12.sp,
+    testTag: String? = null,
     onClick: () -> Unit,
 ) {
     val colors = LocalKagiriColors.current
@@ -2630,6 +2632,7 @@ fun FilterPill(
     }
     Box(
         modifier = Modifier
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .clip(shape)
             .background(
                 when {
@@ -2663,6 +2666,7 @@ fun FilterPill(
                     Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 },
             ),
+        contentAlignment = Alignment.Center,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -2879,7 +2883,6 @@ fun BookCoverStub(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ManageExtensionsScreen(
     installedSourceIds: Set<String>,
@@ -2894,6 +2897,8 @@ fun ManageExtensionsScreen(
     },
     onRemoveRepository: (String) -> Unit = {},
     onSideloadSource: (suspend (Uri) -> Result<SourceCatalogEntry>)? = null,
+    disabledSourceIds: Set<String> = emptySet(),
+    onSetSourceEnabled: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     val colors = LocalKagiriColors.current
     val strings = LocalKagiriStrings.current
@@ -2901,10 +2906,23 @@ fun ManageExtensionsScreen(
     var query by remember { mutableStateOf("") }
     var lang by remember { mutableStateOf("All") }
     var typeFilter by remember { mutableStateOf("All") }
-    var statusFilter by remember { mutableStateOf("All") }
+    var installedFilter by remember { mutableStateOf("All") }
     var showFilters by remember { mutableStateOf(false) }
+    var draftLang by remember { mutableStateOf("All") }
+    var draftType by remember { mutableStateOf("All") }
+    var showRepositories by remember { mutableStateOf(false) }
+    var menuEntry by remember { mutableStateOf<SourceCatalogEntry?>(null) }
     var catalog by remember { mutableStateOf<List<SourceCatalogEntry>?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var actionMessage by remember { mutableStateOf<String?>(null) }
+    var busyIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var repositories by remember(extensionRepositories) {
+        mutableStateOf(extensionRepositories)
+    }
+    var repositoryUrl by remember { mutableStateOf("") }
+    var checkingUpdates by remember { mutableStateOf(false) }
+
     fun loadCatalog() {
         loadError = null
         scope.launch {
@@ -2917,14 +2935,76 @@ fun ManageExtensionsScreen(
         }
     }
 
-    var actionError by remember { mutableStateOf<String?>(null) }
-    var actionMessage by remember { mutableStateOf<String?>(null) }
-    var busyIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var repositories by remember(extensionRepositories) {
-        mutableStateOf(extensionRepositories)
+    fun checkUpdates() {
+        if (checkingUpdates) return
+        checkingUpdates = true
+        actionError = null
+        actionMessage = null
+        scope.launch {
+            onFetchCatalog()
+                .onSuccess { fresh ->
+                    catalog = fresh
+                    loadError = null
+                    val updates = fresh.count { entry ->
+                        val installedVersion = installedSourceVersions[entry.id]
+                        entry.id in installedSourceIds &&
+                            !installedVersion.isNullOrBlank() &&
+                            entry.version.isNotBlank() &&
+                            entry.version != installedVersion
+                    }
+                    actionMessage = if (updates == 0) {
+                        "All installed extensions are up to date."
+                    } else {
+                        "$updates extension update(s) available."
+                    }
+                }
+                .onFailure { error ->
+                    actionError = error.message
+                        ?: "Could not check for extension updates."
+                }
+            checkingUpdates = false
+        }
     }
-    var repositoryUrl by remember { mutableStateOf("") }
-    var checkingUpdates by remember { mutableStateOf(false) }
+
+    fun install(entry: SourceCatalogEntry, update: Boolean) {
+        if (entry.id in busyIds) return
+        busyIds = busyIds + entry.id
+        actionError = null
+        actionMessage = null
+        scope.launch {
+            onInstallSource(entry)
+                .onSuccess {
+                    if (update) {
+                        actionMessage = "Updated ${entry.name} to ${entry.version}."
+                        loadCatalog()
+                    }
+                }
+                .onFailure { error ->
+                    actionError = error.message
+                        ?: if (update) {
+                            "Could not update ${entry.name}."
+                        } else {
+                            "Could not install ${entry.name}."
+                        }
+                }
+            busyIds = busyIds - entry.id
+        }
+    }
+
+    fun remove(entry: SourceCatalogEntry) {
+        if (entry.id in busyIds) return
+        busyIds = busyIds + entry.id
+        actionError = null
+        actionMessage = null
+        scope.launch {
+            onRemoveSource(entry.id)
+                .onFailure { error ->
+                    actionError = error.message ?: "Could not remove ${entry.name}."
+                }
+            busyIds = busyIds - entry.id
+        }
+    }
+
     val sideloadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
@@ -2945,383 +3025,1010 @@ fun ManageExtensionsScreen(
         }
     }
 
-
     LaunchedEffect(Unit) { loadCatalog() }
 
-    val visible = (catalog ?: emptyList()).filter { entry ->
-        (lang == "All" || sourceLanguageLabel(entry.language) == lang) &&
-            (typeFilter == "All" || sourceContentTypeLabel(entry.contentType) == typeFilter) &&
-            (statusFilter == "All" ||
-                (statusFilter == "Installed") == (entry.id in installedSourceIds)) &&
-            (query.isBlank() || entry.name.contains(query, ignoreCase = true))
+    fun updateAvailable(entry: SourceCatalogEntry): Boolean {
+        val installedVersion = installedSourceVersions[entry.id]
+        return entry.id in installedSourceIds &&
+            !installedVersion.isNullOrBlank() &&
+            entry.version.isNotBlank() &&
+            entry.version != installedVersion
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(
-            start = KagiriDimens.PageMargin,
-            end = KagiriDimens.PageMargin,
-            top = 12.dp,
-            bottom = 32.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
+    val allEntries = catalog ?: emptyList()
+    val visibleBase = allEntries.filter { entry ->
+        (lang == "All" || sourceLanguageLabel(entry.language) == lang) &&
+            (typeFilter == "All" || extensionTypeLabel(entry.contentType) == typeFilter) &&
+            (query.isBlank() || entry.name.contains(query, ignoreCase = true))
+    }
+    val installedEntries = visibleBase.filter { entry ->
+        entry.id in installedSourceIds && when (installedFilter) {
+            "Enabled" -> entry.id !in disabledSourceIds
+            "Disabled" -> entry.id in disabledSourceIds
+            "Has updates" -> updateAvailable(entry)
+            else -> true
+        }
+    }
+    val repositoryEntries = visibleBase.filter { it.id !in installedSourceIds }
+    val installedTotal = allEntries.count { it.id in installedSourceIds }
+        .takeIf { catalog != null } ?: installedSourceIds.size
+    val repositoryTotal = allEntries.count { it.id !in installedSourceIds }
+    val filtersActive = lang != "All" || typeFilter != "All"
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.backgroundDeep.copy(alpha = 0.80f))
+                .statusBarsPadding()
+                .padding(horizontal = KagiriDimens.PageMargin)
+                .padding(top = 16.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(colors.glassSurface)
-                        .border(0.75.dp, colors.glassBorder, CircleShape)
+                        .offset(x = (-6).dp)
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(6.dp))
                         .clickable(onClick = onBack),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(KagiriIcons.ArrowBack, contentDescription = strings.back, tint = colors.onSurface, modifier = Modifier.size(20.dp))
+                    Icon(
+                        KagiriIcons.ArrowBack,
+                        contentDescription = strings.back,
+                        tint = colors.onSurface,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
-                Column {
-                    Text(strings.manageExtensions, color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text(strings.repositoryAndPlugins, color = colors.onSurfaceVariant, fontSize = 12.sp)
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text(strings.searchExtensions, color = colors.onSurfaceVariant) },
-                leadingIcon = { Icon(KagiriIcons.Search, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.cyan.copy(alpha = 0.6f),
-                    unfocusedBorderColor = colors.glassBorder,
-                    focusedTextColor = colors.onSurface,
-                    unfocusedTextColor = colors.onSurface,
-                    focusedContainerColor = colors.glassSurface,
-                    unfocusedContainerColor = colors.glassSurface,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("All", "ID", "EN").forEach { code ->
-                    FilterPill(label = code, selected = lang == code, onClick = { lang = code })
-                }
-                FilterPill(
-                    label = strings.filters,
-                    selected = typeFilter != "All" || statusFilter != "All",
-                    onClick = { showFilters = true },
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = if (catalog == null) {
-                    "${strings.installed} (${installedSourceIds.size})"
-                } else {
-                    "${strings.installed} (${installedSourceIds.size}) \u00b7 ${strings.repository} (${catalog?.size ?: 0})"
-                },
-                color = colors.onSurfaceVariant,
-                fontSize = 12.sp,
-            )
-            if (actionError != null) {
-                Spacer(Modifier.height(6.dp))
-                Text(actionError.orEmpty(), color = colors.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
-            if (actionMessage != null) {
-                Spacer(Modifier.height(6.dp))
-                Text(actionMessage.orEmpty(), color = colors.success, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterPill(
-                    label = if (checkingUpdates) "Checking..." else "Check updates",
-                    selected = false,
-                    onClick = {
-                        if (!checkingUpdates) {
-                            checkingUpdates = true
-                            actionError = null
-                            actionMessage = null
-                            scope.launch {
-                                onFetchCatalog()
-                                    .onSuccess { fresh ->
-                                        catalog = fresh
-                                        loadError = null
-                                        val updates = fresh.count { entry ->
-                                            val installedVersion =
-                                                installedSourceVersions[entry.id]
-                                            entry.id in installedSourceIds &&
-                                                !installedVersion.isNullOrBlank() &&
-                                                entry.version.isNotBlank() &&
-                                                entry.version != installedVersion
-                                        }
-                                        actionMessage = if (updates == 0) {
-                                            "All installed extensions are up to date."
-                                        } else {
-                                            "$updates extension update(s) available."
-                                        }
-                                    }
-                                    .onFailure { error ->
-                                        actionError = error.message
-                                            ?: "Could not check for extension updates."
-                                    }
-                                checkingUpdates = false
-                            }
-                        }
-                    },
-                )
-                if (onSideloadSource != null) {
-                    FilterPill(label = "Sideload .lua", selected = false) {
-                        sideloadLauncher.launch(arrayOf("*/*"))
-                    }
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            Text(
-                "Extension repositories",
-                color = colors.onSurface,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                "Add a repository index.yaml URL, or a base URL containing one.",
-                color = colors.onSurfaceVariant,
-                fontSize = 11.sp,
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = repositoryUrl,
-                onValueChange = { repositoryUrl = it },
-                placeholder = { Text("https://example.com/sources", color = colors.onSurfaceVariant) },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.cyan.copy(alpha = 0.6f),
-                    unfocusedBorderColor = colors.glassBorder,
-                    focusedTextColor = colors.onSurface,
-                    unfocusedTextColor = colors.onSurface,
-                    focusedContainerColor = colors.glassSurface,
-                    unfocusedContainerColor = colors.glassSurface,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            FilterPill(label = "Add repository", selected = true) {
-                actionError = null
-                actionMessage = null
-                onAddRepository(repositoryUrl)
-                    .onSuccess { added ->
-                        if (added !in repositories) repositories = repositories + added
-                        repositoryUrl = ""
-                        actionMessage = "Repository added."
-                        loadCatalog()
-                    }
-                    .onFailure { error ->
-                        actionError = error.message ?: "Could not add the repository."
-                    }
-            }
-            repositories.forEach { repository ->
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        repository,
-                        color = colors.onSurfaceVariant,
-                        fontSize = 11.sp,
+                        strings.manageExtensions,
+                        color = colors.onSurface,
+                        fontFamily = KagiriDisplayFontFamily,
+                        fontSize = 24.sp,
+                        lineHeight = 30.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
                     )
-                    FilterPill(label = strings.remove, selected = false) {
-                        onRemoveRepository(repository)
-                        repositories = repositories - repository
-                        loadCatalog()
-                    }
-                }
-            }
-        }
-
-        when {
-            catalog == null && loadError == null -> {
-                item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Spacer(Modifier.height(24.dp))
-                        CircularProgressIndicator(color = colors.cyan)
-                        Text(strings.loadingExtensions, color = colors.onSurfaceVariant, fontSize = 12.sp)
-                    }
-                }
-            }
-            loadError != null -> {
-                item {
-                    KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                strings.couldNotLoadExtensions,
-                                color = colors.onSurface,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                loadError.orEmpty(),
-                                color = colors.onSurfaceVariant,
-                                fontSize = 12.sp,
-                                textAlign = TextAlign.Center,
-                            )
-                            KagiriPrimaryButton(text = strings.retry, onClick = { loadCatalog() })
-                        }
-                    }
-                }
-            }
-            visible.isEmpty() -> {
-                item {
                     Text(
-                        text = if ((catalog ?: emptyList()).isEmpty()) {
-                            strings.noExtensionsAvailable
-                        } else {
-                            strings.noExtensionsMatch
-                        },
+                        strings.repositoryAndPlugins,
                         color = colors.onSurfaceVariant,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(top = 2.dp),
                     )
                 }
             }
-        }
-
-        items(visible, key = { it.id }) { src ->
-            val installed = src.id in installedSourceIds
-            val installedVersion = installedSourceVersions[src.id]
-            val updateAvailable = installed &&
-                !installedVersion.isNullOrBlank() &&
-                src.version.isNotBlank() &&
-                src.version != installedVersion
-            val busy = src.id in busyIds
-            KagiriGlassSurface(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(colors.glassSurface.copy(alpha = 0.65f))
+                        .border(
+                            0.75.dp,
+                            colors.onSurface.copy(alpha = 0.10f),
+                            RoundedCornerShape(percent = 50),
+                        )
+                        .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Brush.linearGradient(listOf(colors.secondaryContainer, colors.primary))),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(src.name.take(1), color = Color(0xFFF5F7FF), fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(src.name, color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            listOf(
-                                sourceLanguageLabel(src.language),
-                                sourceVersionLabel(src.version),
-                                sourceContentTypeLabel(src.contentType),
-                            ).filter { it.isNotBlank() }.joinToString(" \u00b7 "),
-                            color = colors.onSurfaceVariant,
-                            fontSize = 12.sp,
+                    Icon(
+                        KagiriIcons.Search,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (query.isEmpty()) {
+                            Text(
+                                strings.searchExtensions,
+                                color = colors.onSurfaceVariant.copy(alpha = 0.80f),
+                                fontSize = 13.5.sp,
+                                lineHeight = 17.sp,
+                                maxLines = 1,
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                color = colors.onSurface,
+                                fontSize = 13.5.sp,
+                                lineHeight = 17.sp,
+                            ),
+                            cursorBrush = SolidColor(colors.cyan),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    FilterPill(
-                        label = when {
-                            busy -> strings.working
-                            updateAvailable -> "Update"
-                            installed -> strings.remove
-                            else -> strings.install
-                        },
-                        selected = (!installed || updateAvailable) && !busy,
+                }
+                ExtensionHeaderButton(
+                    icon = KagiriIcons.SlidersHorizontal,
+                    description = strings.filters,
+                    active = filtersActive,
+                    onClick = {
+                        draftLang = lang
+                        draftType = typeFilter
+                        showFilters = true
+                    },
+                )
+                ExtensionHeaderButton(
+                    icon = KagiriIcons.Refresh,
+                    description = "Check updates",
+                    active = checkingUpdates,
+                    onClick = { checkUpdates() },
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = KagiriDimens.PageMargin,
+                end = KagiriDimens.PageMargin,
+                top = 4.dp,
+                bottom = 40.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ExtensionActionPill(
+                        label = strings.repository,
+                        icon = KagiriIcons.Code,
+                        selected = showRepositories,
+                        modifier = Modifier.weight(1f),
+                        onClick = { showRepositories = !showRepositories },
+                    )
+                    ExtensionActionPill(
+                        label = "Add extension",
+                        icon = KagiriIcons.Plus,
+                        selected = false,
+                        modifier = Modifier.weight(1f),
                         onClick = {
-                            if (!busy) {
-                                busyIds = busyIds + src.id
-                                actionError = null
-                                actionMessage = null
-                                scope.launch {
-                                    val result = if (installed && !updateAvailable) {
-                                        onRemoveSource(src.id)
-                                    } else {
-                                        onInstallSource(src)
+                            if (onSideloadSource != null) {
+                                sideloadLauncher.launch(arrayOf("*/*"))
+                            } else {
+                                actionError = "Sideloading .lua files is not available."
+                            }
+                        },
+                    )
+                }
+            }
+
+            if (showRepositories) {
+                item {
+                    KagiriGlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(14.dp),
+                        tintAlpha = 0.65f,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "Extension repositories",
+                                    color = colors.onSurface,
+                                    fontFamily = KagiriDisplayFontFamily,
+                                    fontSize = 14.sp,
+                                    lineHeight = 18.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    "Add a repository index.yaml URL, or a base URL containing one.",
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(percent = 50))
+                                    .background(colors.glassSurface.copy(alpha = 0.65f))
+                                    .border(
+                                        0.75.dp,
+                                        colors.onSurface.copy(alpha = 0.10f),
+                                        RoundedCornerShape(percent = 50),
+                                    )
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    if (repositoryUrl.isEmpty()) {
+                                        Text(
+                                            "https://example.com/sources",
+                                            color = colors.onSurfaceVariant.copy(alpha = 0.80f),
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 17.sp,
+                                            maxLines = 1,
+                                        )
                                     }
-                                    result
-                                        .onSuccess {
-                                            if (updateAvailable) {
-                                                actionMessage =
-                                                    "Updated ${src.name} to ${src.version}."
-                                                loadCatalog()
+                                    BasicTextField(
+                                        value = repositoryUrl,
+                                        onValueChange = { repositoryUrl = it },
+                                        singleLine = true,
+                                        textStyle = androidx.compose.ui.text.TextStyle(
+                                            color = colors.onSurface,
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 17.sp,
+                                        ),
+                                        cursorBrush = SolidColor(colors.cyan),
+                                        keyboardOptions = KeyboardOptions(
+                                            imeAction = ImeAction.Done,
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                            ExtensionFilterChip(
+                                label = "Add repository",
+                                selected = true,
+                                onClick = {
+                                    actionError = null
+                                    actionMessage = null
+                                    onAddRepository(repositoryUrl)
+                                        .onSuccess { added ->
+                                            if (added !in repositories) {
+                                                repositories = repositories + added
                                             }
+                                            repositoryUrl = ""
+                                            actionMessage = "Repository added."
+                                            loadCatalog()
                                         }
                                         .onFailure { error ->
                                             actionError = error.message
-                                                ?: if (installed && !updateAvailable) {
-                                                    "Could not remove ${src.name}."
-                                                } else {
-                                                    "Could not install ${src.name}."
-                                                }
+                                                ?: "Could not add the repository."
                                         }
-                                    busyIds = busyIds - src.id
+                                },
+                            )
+                            repositories.forEach { repository ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        repository,
+                                        color = colors.onSurfaceVariant,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    ExtensionFilterChip(
+                                        label = strings.remove,
+                                        selected = false,
+                                        onClick = {
+                                            onRemoveRepository(repository)
+                                            repositories = repositories - repository
+                                            loadCatalog()
+                                        },
+                                    )
                                 }
                             }
-                        },
+                        }
+                    }
+                }
+            }
+
+            if (actionError != null || actionMessage != null) {
+                item {
+                    Text(
+                        actionError ?: actionMessage.orEmpty(),
+                        color = if (actionError != null) colors.danger else colors.success,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
+                }
+            }
+
+            when {
+                catalog == null && loadError == null -> {
+                    item {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Spacer(Modifier.height(24.dp))
+                            CircularProgressIndicator(color = colors.cyan)
+                            Text(
+                                strings.loadingExtensions,
+                                color = colors.onSurfaceVariant,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
+                loadError != null -> {
+                    item {
+                        KagiriGlassSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(14.dp),
+                            tintAlpha = 0.65f,
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    strings.couldNotLoadExtensions,
+                                    color = colors.onSurface,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Text(
+                                    loadError.orEmpty(),
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                                KagiriPrimaryButton(
+                                    text = strings.retry,
+                                    onClick = { loadCatalog() },
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                "${strings.installed} ($installedTotal)",
+                                color = colors.onSurface,
+                                fontFamily = KagiriDisplayFontFamily,
+                                fontSize = 16.sp,
+                                lineHeight = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 2.dp),
+                            )
+                            KagiriGlassSurface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(0.dp),
+                                tintAlpha = 0.65f,
+                            ) {
+                                Column {
+                                    LazyRow(
+                                        contentPadding = PaddingValues(
+                                            start = 14.dp,
+                                            end = 14.dp,
+                                            top = 14.dp,
+                                            bottom = 12.dp,
+                                        ),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        items(
+                                            listOf("All", "Enabled", "Disabled", "Has updates"),
+                                        ) { label ->
+                                            ExtensionFilterChip(
+                                                label = label,
+                                                selected = installedFilter == label,
+                                                onClick = { installedFilter = label },
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(0.75.dp)
+                                            .background(colors.onSurface.copy(alpha = 0.06f)),
+                                    )
+                                    if (installedEntries.isEmpty()) {
+                                        Text(
+                                            strings.noExtensionsMatch,
+                                            color = colors.onSurfaceVariant,
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp,
+                                            modifier = Modifier.padding(14.dp),
+                                        )
+                                    } else {
+                                        installedEntries.forEachIndexed { index, entry ->
+                                            ExtensionRow(
+                                                entry = entry,
+                                                trailing = {
+                                                    Row(
+                                                        horizontalArrangement =
+                                                            Arrangement.spacedBy(8.dp),
+                                                        verticalAlignment =
+                                                            Alignment.CenterVertically,
+                                                    ) {
+                                                        ExtensionSwitch(
+                                                            enabled =
+                                                                entry.id !in disabledSourceIds,
+                                                            onClick = {
+                                                                onSetSourceEnabled(
+                                                                    entry.id,
+                                                                    entry.id in disabledSourceIds,
+                                                                )
+                                                            },
+                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(28.dp)
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .clickable {
+                                                                    menuEntry = entry
+                                                                },
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            Icon(
+                                                                KagiriIcons.MoreVertical,
+                                                                contentDescription =
+                                                                    "More options for ${entry.name}",
+                                                                tint = colors.onSurfaceVariant,
+                                                                modifier = Modifier.size(16.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                            if (index != installedEntries.lastIndex) {
+                                                ExtensionDivider()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                "${strings.repository} ($repositoryTotal)",
+                                color = colors.onSurface,
+                                fontFamily = KagiriDisplayFontFamily,
+                                fontSize = 16.sp,
+                                lineHeight = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 2.dp),
+                            )
+                            KagiriGlassSurface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(0.dp),
+                                tintAlpha = 0.65f,
+                            ) {
+                                Column {
+                                    if (repositoryEntries.isEmpty()) {
+                                        Text(
+                                            if (allEntries.isEmpty()) {
+                                                strings.noExtensionsAvailable
+                                            } else {
+                                                strings.noExtensionsMatch
+                                            },
+                                            color = colors.onSurfaceVariant,
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp,
+                                            modifier = Modifier.padding(14.dp),
+                                        )
+                                    } else {
+                                        repositoryEntries.forEachIndexed { index, entry ->
+                                            val busy = entry.id in busyIds
+                                            ExtensionRow(
+                                                entry = entry,
+                                                trailing = {
+                                                    ExtensionInstallPill(
+                                                        label = if (busy) {
+                                                            strings.working
+                                                        } else {
+                                                            strings.install
+                                                        },
+                                                        enabled = !busy,
+                                                        onClick = { install(entry, false) },
+                                                    )
+                                                },
+                                            )
+                                            if (index != repositoryEntries.lastIndex) {
+                                                ExtensionDivider()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    menuEntry?.let { entry ->
+        KagiriGlassDialogOverlay(onDismiss = { menuEntry = null }) {
+            KagiriGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                contentPadding = PaddingValues(16.dp),
+                tintAlpha = 0.65f,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        entry.name,
+                        color = colors.onSurface,
+                        fontFamily = KagiriDisplayFontFamily,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (updateAvailable(entry)) {
+                        ExtensionMenuAction("Update to ${entry.version}") {
+                            menuEntry = null
+                            install(entry, true)
+                        }
+                    }
+                    ExtensionMenuAction(
+                        if (entry.id in disabledSourceIds) "Enable" else "Disable",
+                    ) {
+                        onSetSourceEnabled(entry.id, entry.id in disabledSourceIds)
+                        menuEntry = null
+                    }
+                    ExtensionMenuAction(strings.remove, danger = true) {
+                        menuEntry = null
+                        remove(entry)
+                    }
+                    ExtensionMenuAction(strings.close) { menuEntry = null }
                 }
             }
         }
     }
 
     if (showFilters) {
-        KagiriGlassBottomSheetOverlay(onDismiss = { showFilters = false }) {
+        KagiriGlassBottomSheetOverlay(
+            onDismiss = { showFilters = false },
+            bottomPadding = 14.dp,
+            cornerRadius = 26.dp,
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = KagiriDimens.PageMargin, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text(strings.filters, color = colors.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Text(strings.typeLabel, color = colors.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("All", "Manga", "Novel").forEach { label ->
-                        FilterPill(label = label, selected = typeFilter == label, onClick = { typeFilter = label })
-                    }
-                }
-                Text(strings.languageLabel, color = colors.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("All", "ID", "EN", "JP").forEach { code ->
-                        FilterPill(label = code, selected = lang == code, onClick = { lang = code })
-                    }
-                }
-                Text(strings.statusLabel, color = colors.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("All", "Installed", "Not installed").forEach { label ->
-                        FilterPill(label = label, selected = statusFilter == label, onClick = { statusFilter = label })
-                    }
-                }
-                KagiriPrimaryButton(
-                    text = strings.done,
-                    onClick = { showFilters = false },
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        strings.filters,
+                        color = colors.onSurface,
+                        fontFamily = KagiriDisplayFontFamily,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    ExtensionFilterChip(
+                        label = "Reset",
+                        selected = false,
+                        compact = true,
+                        onClick = {
+                            draftLang = "All"
+                            draftType = "All"
+                        },
+                    )
+                }
+                Text(
+                    "Type and language for the list. The query stays in the search field above.",
+                    color = colors.onSurfaceVariant,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.offset(y = (-6).dp),
                 )
-                Spacer(Modifier.height(20.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        strings.typeLabel.uppercase(),
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Novels", "Manga", "Video").forEach { label ->
+                            ExtensionFilterChip(
+                                label = label,
+                                selected = draftType == label,
+                                onClick = {
+                                    draftType = if (draftType == label) "All" else label
+                                },
+                            )
+                        }
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        strings.languageLabel.uppercase(),
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp,
+                    )
+                    val languages = (
+                        listOf("All") +
+                            allEntries.map { sourceLanguageLabel(it.language) } +
+                            listOf("AR", "EN", "ES", "FR", "ID", "JP", "KR", "MTL", "RU", "CN")
+                        ).filter { it.isNotBlank() }.distinct()
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        languages.forEach { code ->
+                            ExtensionFilterChip(
+                                label = code,
+                                selected = draftLang == code,
+                                compact = true,
+                                onClick = { draftLang = code },
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(percent = 50))
+                            .background(colors.onSurface.copy(alpha = 0.07f))
+                            .border(
+                                0.75.dp,
+                                colors.onSurface.copy(alpha = 0.20f),
+                                RoundedCornerShape(percent = 50),
+                            )
+                            .clickable { showFilters = false },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            strings.close,
+                            color = colors.onSurface,
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(percent = 50))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(colors.secondaryContainer, colors.primary),
+                                ),
+                            )
+                            .clickable {
+                                lang = draftLang
+                                typeFilter = draftType
+                                showFilters = false
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "Apply",
+                            color = Color(0xFFF5F7FF),
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
             }
         }
     }
+}
+
+private fun extensionTypeLabel(contentType: String): String {
+    val normalized = contentType.trim().lowercase()
+    return when {
+        normalized.contains("video") -> "Video"
+        normalized.contains("novel") -> "Novels"
+        else -> "Manga"
+    }
+}
+
+@Composable
+private fun ExtensionHeaderButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (active) colors.cyan.copy(alpha = 0.15f)
+                else colors.glassSurface.copy(alpha = 0.65f),
+            )
+            .border(
+                0.75.dp,
+                if (active) colors.cyan.copy(alpha = 0.60f)
+                else colors.onSurface.copy(alpha = 0.10f),
+                RoundedCornerShape(8.dp),
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = if (active) colors.cyan else colors.onSurface,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+@Composable
+private fun ExtensionActionPill(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    Row(
+        modifier = modifier
+            .height(44.dp)
+            .clip(RoundedCornerShape(percent = 50))
+            .background(
+                if (selected) colors.cyan.copy(alpha = 0.15f)
+                else colors.glassSurface.copy(alpha = 0.65f),
+            )
+            .border(
+                0.75.dp,
+                if (selected) colors.cyan.copy(alpha = 0.45f)
+                else colors.onSurface.copy(alpha = 0.10f),
+                RoundedCornerShape(percent = 50),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = colors.cyan, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(
+            label,
+            color = colors.onSurface,
+            fontSize = 13.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ExtensionFilterChip(
+    label: String,
+    selected: Boolean,
+    compact: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(
+                if (selected) {
+                    Brush.horizontalGradient(
+                        listOf(colors.secondaryContainer, colors.primary),
+                    )
+                } else {
+                    Brush.horizontalGradient(
+                        listOf(
+                            colors.onSurface.copy(alpha = 0.07f),
+                            colors.onSurface.copy(alpha = 0.07f),
+                        ),
+                    )
+                },
+            )
+            .border(
+                0.75.dp,
+                if (selected) Color.Transparent else colors.onSurface.copy(alpha = 0.15f),
+                RoundedCornerShape(percent = 50),
+            )
+            .clickable(onClick = onClick)
+            .padding(
+                horizontal = if (compact) 12.dp else 14.dp,
+                vertical = if (compact) 4.dp else 6.dp,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = if (selected) Color(0xFFF5F7FF) else colors.onSurfaceVariant,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ExtensionRow(
+    entry: SourceCatalogEntry,
+    trailing: @Composable () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(colors.secondaryContainer, colors.primary),
+                    ),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                entry.name.take(1).uppercase(),
+                color = Color(0xFFF5F7FF),
+                fontFamily = KagiriDisplayFontFamily,
+                fontSize = 16.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                entry.name,
+                color = colors.onSurface,
+                fontFamily = KagiriDisplayFontFamily,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                listOf(
+                    sourceLanguageLabel(entry.language),
+                    sourceVersionLabel(entry.version),
+                    extensionTypeLabel(entry.contentType),
+                ).filter { it.isNotBlank() }.joinToString(" · "),
+                color = colors.onSurfaceVariant,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        trailing()
+    }
+}
+
+@Composable
+private fun ExtensionDivider() {
+    val colors = LocalKagiriColors.current
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 64.dp, end = 16.dp)
+            .height(0.75.dp)
+            .background(colors.onSurface.copy(alpha = 0.06f)),
+    )
+}
+
+@Composable
+private fun ExtensionSwitch(enabled: Boolean, onClick: () -> Unit) {
+    val colors = LocalKagiriColors.current
+    Box(
+        modifier = Modifier
+            .width(48.dp)
+            .height(28.dp)
+            .clip(RoundedCornerShape(percent = 50))
+            .background(
+                if (enabled) {
+                    Brush.horizontalGradient(listOf(colors.cyan, colors.indigo))
+                } else {
+                    Brush.horizontalGradient(
+                        listOf(
+                            colors.onSurface.copy(alpha = 0.15f),
+                            colors.onSurface.copy(alpha = 0.15f),
+                        ),
+                    )
+                },
+            )
+            .clickable(onClick = onClick)
+            .padding(2.dp),
+        contentAlignment = if (enabled) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier
+                .size(24.dp)
+                .clip(CircleShape)
+                .background(colors.onSurface),
+        )
+    }
+}
+
+@Composable
+private fun ExtensionInstallPill(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(colors.cyan.copy(alpha = 0.10f))
+            .border(
+                0.75.dp,
+                colors.cyan.copy(alpha = 0.35f),
+                RoundedCornerShape(percent = 50),
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = colors.cyan.copy(alpha = if (enabled) 1f else 0.55f),
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ExtensionMenuAction(
+    label: String,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    Text(
+        label,
+        color = if (danger) colors.danger else colors.onSurface,
+        fontSize = 14.sp,
+        lineHeight = 18.sp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 12.dp),
+    )
 }
 
 @Composable

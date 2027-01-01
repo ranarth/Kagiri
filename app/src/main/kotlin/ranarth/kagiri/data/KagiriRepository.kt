@@ -66,6 +66,7 @@ data class LibraryBook(
     val lastReadAt: Long,
     val lastChapterId: Long?,
     val lastOpenedAt: Long = 0L,
+    val isInLibrary: Boolean = false,
 )
 
 internal fun mergeSourceBookEntity(
@@ -142,30 +143,35 @@ class KagiriRepository(
 ) {
     private val appContext = context.applicationContext
 
-    val library: Flow<List<LibraryBook>> = combine(
+    val books: Flow<List<LibraryBook>> = combine(
         database.libraryDao().observeAll(),
         database.bookDao().observeAll(),
         database.chapterDao().observeAll(),
         database.historyDao().observeAll(),
     ) { entries, books, chapters, history ->
-        val booksById = books.associateBy { it.id }
+        val entriesByBook = entries.associateBy { it.bookId }
         val chaptersByBook = chapters.groupBy { it.bookId }
         val historyByBook = history.groupBy { it.bookId }
-        entries.mapNotNull { entry ->
-            val book = booksById[entry.bookId] ?: return@mapNotNull null
-            val latest = historyByBook[entry.bookId]?.maxByOrNull { it.lastReadAt }
+        books.map { book ->
+            val entry = entriesByBook[book.id]
+            val latest = historyByBook[book.id]?.maxByOrNull { it.lastReadAt }
             LibraryBook(
                 book = book,
-                chapters = (chaptersByBook[entry.bookId] ?: emptyList())
+                chapters = (chaptersByBook[book.id] ?: emptyList())
                     .sortedWith(compareBy({ it.chapterNumber ?: Double.MAX_VALUE }, { it.id })),
                 lastReadAt = latest?.lastReadAt ?: 0L,
                 lastChapterId = latest?.chapterId,
-                lastOpenedAt = entry.lastOpenedAt,
+                lastOpenedAt = entry?.lastOpenedAt ?: 0L,
+                isInLibrary = entry != null,
             )
         }.sortedWith(
             compareByDescending<LibraryBook> { maxOf(it.lastReadAt, it.lastOpenedAt) }
                 .thenByDescending { it.book.updatedAt },
         )
+    }
+
+    val library: Flow<List<LibraryBook>> = books.map { all ->
+        all.filter { it.isInLibrary }
     }
 
     val glossaryGlobal: Flow<List<GlossaryEntryEntity>> =
@@ -194,6 +200,20 @@ class KagiriRepository(
     private val _installedSourceIds =
         MutableStateFlow(settingsStore.installedSources.toSet())
     val installedSourceIds: StateFlow<Set<String>> = _installedSourceIds.asStateFlow()
+
+    private val _disabledSourceIds =
+        MutableStateFlow(settingsStore.disabledSources.toSet())
+    val disabledSourceIds: StateFlow<Set<String>> = _disabledSourceIds.asStateFlow()
+
+    fun setSourceEnabled(id: String, enabled: Boolean) {
+        val updated = if (enabled) {
+            _disabledSourceIds.value - id
+        } else {
+            _disabledSourceIds.value + id
+        }
+        settingsStore.disabledSources = updated
+        _disabledSourceIds.value = updated
+    }
 
     fun extensionRepositories(): List<String> =
         settingsStore.extensionRepositories.sorted()
@@ -288,11 +308,9 @@ class KagiriRepository(
         database.historyDao().upsert(
             HistoryEntity(bookId = bookId, chapterId = chapterId, lastReadAt = now),
         )
-        val entry = database.libraryDao().getByBookId(bookId)
-        database.libraryDao().upsert(
-            entry?.copy(lastOpenedAt = now)
-                ?: LibraryEntryEntity(bookId = bookId, addedAt = now, lastOpenedAt = now),
-        )
+        database.libraryDao().getByBookId(bookId)?.let { entry ->
+            database.libraryDao().upsert(entry.copy(lastOpenedAt = now))
+        }
         val today = LocalDate.now().toEpochDay()
         val activity = database.readingActivityDao().get(today)
         database.readingActivityDao().upsert(
@@ -723,6 +741,7 @@ class KagiriRepository(
             }
             synchronized(luaRuntimes) { luaRuntimes.remove(entry.id) }
             recordInstalledSourceVersion(entry.id, entry.version)
+            setSourceEnabled(entry.id, true)
             updateInstalledSources(_installedSourceIds.value + entry.id)
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -743,6 +762,7 @@ class KagiriRepository(
         settingsStore.sideloadedSourceEntries = settingsStore.sideloadedSourceEntries
             .filterNot { decodeSideloadedEntry(it)?.id == id }
             .toSet()
+        setSourceEnabled(id, true)
         updateInstalledSources(_installedSourceIds.value - id)
     }
 
@@ -945,11 +965,6 @@ class KagiriRepository(
         )
         val savedId = if (bookId > 0L) bookId else existing?.id
             ?: throw IOException("Book could not be saved")
-        val libraryEntry = database.libraryDao().getByBookId(savedId)
-        database.libraryDao().upsert(
-            libraryEntry?.copy(lastOpenedAt = now)
-                ?: LibraryEntryEntity(bookId = savedId, addedAt = now, lastOpenedAt = now),
-        )
         Result.success(savedId)
     } catch (e: CancellationException) {
         throw e
@@ -972,11 +987,6 @@ class KagiriRepository(
         )
         val savedId = if (bookId > 0L) bookId else existing?.id
             ?: throw IOException("Book could not be saved")
-        if (database.libraryDao().getByBookId(savedId) == null) {
-            database.libraryDao().upsert(
-                LibraryEntryEntity(bookId = savedId, addedAt = now, lastOpenedAt = now),
-            )
-        }
         val existingChapters = database.chapterDao().getByBookId(savedId)
             .associateBy { it.externalId }
         if (chapters.isNotEmpty()) {
@@ -1035,6 +1045,16 @@ class KagiriRepository(
     }.recoverCatching { error ->
         if (error is CancellationException) throw error
         throw IOException(error.message ?: "Could not load chapters from ${entry.name}", error)
+    }
+
+    suspend fun addToLibrary(bookId: Long) {
+        if (bookId == 0L) return
+        val now = System.currentTimeMillis()
+        val existing = database.libraryDao().getByBookId(bookId)
+        database.libraryDao().upsert(
+            existing?.copy(lastOpenedAt = now)
+                ?: LibraryEntryEntity(bookId = bookId, addedAt = now, lastOpenedAt = now),
+        )
     }
 
     suspend fun removeFromLibrary(bookId: Long) {

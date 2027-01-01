@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
@@ -40,6 +41,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -55,6 +57,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -77,10 +80,18 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,6 +123,157 @@ import ranarth.kagiri.ui.theme.LocalKagiriColors
 import ranarth.kagiri.visionapp.VisionPageTranslator
 
 @OptIn(ExperimentalFoundationApi::class)
+internal fun floatingNavigationBottomPadding(
+    showOverlay: Boolean,
+    hasPageSlider: Boolean,
+    hasChapterNavigation: Boolean,
+): androidx.compose.ui.unit.Dp {
+    if (!showOverlay) return 24.dp
+    var padding = 16.dp + 32.dp + 40.dp + 12.dp
+    if (hasPageSlider) padding += 38.dp
+    if (hasChapterNavigation) padding += 72.dp
+    return padding
+}
+
+
+internal class EndOverscrollAccumulator(
+    private val thresholdPx: Float,
+    private val cooldownMs: Long = 1_200L,
+) {
+    private var accumulatedPx = 0f
+    private var lastTriggeredAtMs: Long? = null
+    private var awaitingGestureEnd = false
+
+    fun onPostScroll(
+        unconsumedY: Float,
+        atEnd: Boolean,
+        isDrag: Boolean,
+        nowMs: Long,
+    ): Boolean {
+        if (!atEnd) {
+            accumulatedPx = 0f
+            return false
+        }
+        if (!isDrag) return false
+        if (awaitingGestureEnd) return false
+        val lastTriggered = lastTriggeredAtMs
+        if (lastTriggered != null && nowMs - lastTriggered < cooldownMs) return false
+        if (unconsumedY >= 0f) {
+            accumulatedPx = (accumulatedPx - unconsumedY).coerceAtLeast(0f)
+            return false
+        }
+        accumulatedPx += -unconsumedY
+        if (accumulatedPx < thresholdPx) return false
+        accumulatedPx = 0f
+        lastTriggeredAtMs = nowMs
+        awaitingGestureEnd = true
+        return true
+    }
+
+    fun onGestureEnd() {
+        accumulatedPx = 0f
+        awaitingGestureEnd = false
+    }
+
+    fun resetChapter() {
+        accumulatedPx = 0f
+        lastTriggeredAtMs = null
+        awaitingGestureEnd = false
+    }
+}
+
+@Composable
+private fun rememberEndOverscrollConnection(
+    chapterKey: Any?,
+    enabled: Boolean,
+    atEnd: () -> Boolean,
+    interceptAtVisualEnd: () -> Boolean = { false },
+    onNextChapter: () -> Unit,
+): NestedScrollConnection {
+    val thresholdPx = with(LocalDensity.current) { 88.dp.toPx() }
+    val accumulator = remember(chapterKey, thresholdPx) {
+        EndOverscrollAccumulator(thresholdPx)
+    }
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentAtEnd by rememberUpdatedState(atEnd)
+    val currentInterceptAtVisualEnd by rememberUpdatedState(interceptAtVisualEnd)
+    val currentOnNextChapter by rememberUpdatedState(onNextChapter)
+    return remember(accumulator) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (!currentEnabled || source != NestedScrollSource.UserInput ||
+                    !currentInterceptAtVisualEnd()
+                ) {
+                    return Offset.Zero
+                }
+                if (accumulator.onPostScroll(
+                        unconsumedY = available.y,
+                        atEnd = true,
+                        isDrag = true,
+                        nowMs = SystemClock.uptimeMillis(),
+                    )
+                ) {
+                    currentOnNextChapter()
+                }
+                return if (available.y < 0f) available else Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (currentEnabled && accumulator.onPostScroll(
+                        unconsumedY = available.y,
+                        atEnd = currentAtEnd(),
+                        isDrag = source == NestedScrollSource.UserInput,
+                        nowMs = SystemClock.uptimeMillis(),
+                    )
+                ) {
+                    currentOnNextChapter()
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                accumulator.onGestureEnd()
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity,
+            ): Velocity {
+                accumulator.onGestureEnd()
+                return Velocity.Zero
+            }
+        }
+    }
+}
+
+internal suspend fun scrollLazyListToExactBottom(
+    state: LazyListState,
+    lastIndex: Int,
+) {
+    if (lastIndex < 0) return
+    var stableFrames = 0
+    repeat(30) {
+        state.scrollToItem(lastIndex, Int.MAX_VALUE)
+        withFrameNanos { }
+        val layout = state.layoutInfo
+        val lastVisible = layout.visibleItemsInfo.lastOrNull { it.index == lastIndex }
+        val exactBottom = !state.canScrollForward &&
+            (lastVisible == null ||
+                lastVisible.offset + lastVisible.size >= layout.viewportEndOffset - 2 ||
+                !state.canScrollBackward)
+        stableFrames = if (exactBottom) stableFrames + 1 else 0
+        if (stableFrames >= 3) return
+    }
+}
+
 @Composable
 fun MangaReaderScreen(
     chapterTitle: String,
@@ -342,6 +504,20 @@ fun MangaReaderScreen(
         if (!showOverlay && !isScrolling) floatingNavVisible = false
     }
 
+    val mangaChapterIndex = chapters.indexOfFirst {
+        chapterId != null && it.dbId == chapterId
+    }.takeIf { it >= 0 } ?: chapters.indexOfFirst {
+        it.title == chapterTitle || it.number == chapterTitle
+    }
+    val mangaEndOverscroll = rememberEndOverscrollConnection(
+        chapterKey = chapterId ?: chapterTitle,
+        enabled = !isPaged && !isLoading && loadError == null && pageUrls.isNotEmpty() &&
+            mangaChapterIndex in 0 until chapters.lastIndex &&
+            !showSettingsSheet && !showTranslationSheet && !showChapterSelection,
+        atEnd = { !listState.canScrollForward },
+        onNextChapter = { onSelectChapter(mangaChapterIndex + 1) },
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -381,7 +557,11 @@ fun MangaReaderScreen(
             }
         } else LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().hazeSource(readerHazeState),
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(mangaEndOverscroll)
+                .hazeSource(readerHazeState)
+                .testTag("mangaWebtoonReaderList"),
             verticalArrangement = Arrangement.spacedBy(if (margins == "None") 0.dp else 12.dp),
             contentPadding = PaddingValues(
                 horizontal = when (margins) {
@@ -455,7 +635,18 @@ fun MangaReaderScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = 224.dp),
+                .padding(
+                    end = 16.dp,
+                    bottom = animateDpAsState(
+                        targetValue = floatingNavigationBottomPadding(
+                            showOverlay = showOverlay,
+                            hasPageSlider = totalPages > 1,
+                            hasChapterNavigation = chapters.isNotEmpty(),
+                        ),
+                        label = "floatingNavigationBottomPadding",
+                    ).value,
+                )
+                .testTag("mangaFloatingNavigation"),
         ) {
             KagiriGlassSurface(
                 modifier = Modifier.width(44.dp),
@@ -500,9 +691,9 @@ fun MangaReaderScreen(
                                     goToPage(totalPages - 1, animate = true)
                                 } else {
                                     scope.launch {
-                                        listState.scrollToItem(
-                                            (totalPages - 1).coerceAtLeast(0),
-                                            Int.MAX_VALUE,
+                                        scrollLazyListToExactBottom(
+                                            listState,
+                                            totalPages - 1,
                                         )
                                     }
                                 }
@@ -611,11 +802,7 @@ fun MangaReaderScreen(
                         }
                     }
                     if (chapters.isNotEmpty()) {
-                        val chapterIndex = chapters.indexOfFirst {
-                            chapterId != null && it.dbId == chapterId
-                        }.takeIf { it >= 0 } ?: chapters.indexOfFirst {
-                            it.title == chapterTitle || it.number == chapterTitle
-                        }
+                        val chapterIndex = mangaChapterIndex
                         ReaderChapterNavRow(
                             currentLabel = chapters.getOrNull(chapterIndex)?.number
                                 ?.removePrefix("Ch. ")?.trim()
@@ -959,7 +1146,7 @@ private fun MangaZoomablePage(
     }
 }
 
-private enum class NovelSheet { TOC, TTS, TRANSLATION, AA, SETTINGS }
+private enum class NovelSheet { CHAPTERS, TTS, TRANSLATION, AA, SETTINGS }
 
 @Composable
 fun NovelReaderScreen(
@@ -1186,6 +1373,31 @@ fun NovelReaderScreen(
         }
     }
 
+    val displayChapterTitle = readerChapterHeading(chapterTitle)
+    val displayParagraphs = remember(paragraphs, chapterTitle) {
+        novelParagraphsWithoutDuplicateHeading(paragraphs, chapterTitle)
+    }
+
+    val novelChapterIndex = tocEntries.indexOf(chapterTitle).takeIf { it >= 0 }
+        ?: tocEntries.indexOfFirst {
+            readerChapterHeading(it) == displayChapterTitle
+        }
+    val novelEndOverscroll = rememberEndOverscrollConnection(
+        chapterKey = chapterTitle,
+        enabled = !isLoading && loadError == null && paragraphs.isNotEmpty() &&
+            novelChapterIndex in 0 until tocEntries.lastIndex && activeSheet == null,
+        atEnd = { !listState.canScrollForward },
+        interceptAtVisualEnd = {
+            val lastContentIndex = displayParagraphs.size
+            val layout = listState.layoutInfo
+            layout.visibleItemsInfo.any { item ->
+                item.index == lastContentIndex &&
+                    item.offset + item.size <= layout.viewportEndOffset + 2
+            }
+        },
+        onNextChapter = { onTocEntry?.invoke(novelChapterIndex + 1) },
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1195,7 +1407,9 @@ fun NovelReaderScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
+                .nestedScroll(novelEndOverscroll)
                 .hazeSource(readerHazeState)
+                .testTag("novelReaderList")
                 .statusBarsPadding()
                 .padding(horizontal = 20.dp)
                 .clickable { showOverlay = !showOverlay },
@@ -1203,7 +1417,7 @@ fun NovelReaderScreen(
             verticalArrangement = Arrangement.spacedBy(paragraphSpacing.dp),
         ) {
             item {
-                Text(chapterTitle, color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(displayChapterTitle, color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             }
             if (isLoading) {
                 item {
@@ -1227,7 +1441,7 @@ fun NovelReaderScreen(
                     )
                 }
             }
-            itemsIndexed(paragraphs) { index, paragraph ->
+            itemsIndexed(displayParagraphs) { _, (index, paragraph) ->
                 val translated = translatedParagraphs[index]
                 val isSpeaking = ttsSpeaking && speakingIndex == index
                 Column(
@@ -1307,6 +1521,11 @@ fun NovelReaderScreen(
                 bookTitle = bookTitle,
                 chapterTitle = chapterTitle,
                 onBack = onBack,
+                onTitleClick = if (tocEntries.isNotEmpty()) {
+                    { activeSheet = NovelSheet.CHAPTERS }
+                } else {
+                    null
+                },
                 bottomPadding = 16.dp,
                 solidBackground = true,
             ) {
@@ -1324,7 +1543,7 @@ fun NovelReaderScreen(
             ReaderBottomPanel(hazeState = readerHazeState) {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     if (tocEntries.isNotEmpty()) {
-                        val chapterIndex = tocEntries.indexOf(chapterTitle)
+                        val chapterIndex = novelChapterIndex
                         ReaderChapterNavRow(
                             currentLabel = (chapterIndex + 1).coerceAtLeast(1).toString(),
                             totalLabel = tocEntries.size.toString(),
@@ -1383,14 +1602,6 @@ fun NovelReaderScreen(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         ReaderActionButton(
-                            label = "TOC",
-                            icon = KagiriIcons.BookOpen,
-                            selected = activeSheet == NovelSheet.TOC,
-                            onClick = { activeSheet = NovelSheet.TOC },
-                            stacked = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        ReaderActionButton(
                             label = "TTS",
                             icon = KagiriIcons.Play,
                             selected = activeSheet == NovelSheet.TTS || ttsSpeaking,
@@ -1428,8 +1639,8 @@ fun NovelReaderScreen(
         }
 
         when (activeSheet) {
-            NovelSheet.TOC -> ReaderSheet(
-                title = "Table of Contents",
+            NovelSheet.CHAPTERS -> ReaderSheet(
+                title = "Chapters",
                 hazeState = readerHazeState,
                 onClose = { activeSheet = null },
             ) {
@@ -1811,6 +2022,19 @@ private fun splitForSpeech(text: String): List<String> {
     return chunks
 }
 
+internal fun novelParagraphsWithoutDuplicateHeading(
+    paragraphs: List<String>,
+    chapterTitle: String,
+): List<Pair<Int, String>> {
+    val indexed = paragraphs.withIndex().map { it.index to it.value }
+    val first = paragraphs.firstOrNull()?.trim().orEmpty()
+    if (first.isBlank()) return indexed
+    val heading = readerChapterHeading(chapterTitle)
+    val titleParts = chapterTitle.split("·").map { it.trim() }.filter { it.isNotEmpty() }
+    val duplicates = (titleParts + heading).map { it.lowercase() }.toSet()
+    return if (first.lowercase() in duplicates) indexed.drop(1) else indexed
+}
+
 internal fun readerChapterHeading(chapterTitle: String): String {
     val parts = chapterTitle.split("·").map { it.trim() }.filter { it.isNotEmpty() }
     if (parts.isEmpty()) return chapterTitle.trim()
@@ -1825,7 +2049,11 @@ internal fun readerChapterHeading(chapterTitle: String): String {
     }
     val firstNumber = numbers.firstOrNull()
     if (firstNumber != null && parts.size > 1) {
-        return "Chapter $firstNumber · ${parts.drop(1).joinToString(" · ")}"
+        val rest = parts.drop(1).joinToString(" · ")
+        val restHasChapterLabel = Regex(
+            """(?i)^(ch\.?|chapter)\s*[0-9]+(?:\.[0-9]+)?\b.*""",
+        ).matches(rest)
+        return if (restHasChapterLabel) rest else "Chapter $firstNumber · $rest"
     }
     if (firstNumber != null) return "Chapter $firstNumber"
     return parts.joinToString(" · ")
@@ -1890,6 +2118,13 @@ private fun ReaderTopBar(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(12.dp))
+                    .then(
+                        if (onTitleClick != null) {
+                            Modifier.semantics { contentDescription = "Chapter list" }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .combinedClickable(
                         enabled = onTitleClick != null,
                         onClick = { onTitleClick?.invoke() },

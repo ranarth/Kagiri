@@ -385,6 +385,7 @@ fun KagiriGlassBottomSheetOverlay(
     onDismiss: () -> Unit,
     hazeState: HazeState? = null,
     bottomPadding: androidx.compose.ui.unit.Dp = 16.dp,
+    cornerRadius: androidx.compose.ui.unit.Dp = 24.dp,
     content: @Composable () -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
@@ -422,7 +423,7 @@ fun KagiriGlassBottomSheetOverlay(
                             indication = null,
                             onClick = {},
                         ),
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(cornerRadius),
                     contentPadding = PaddingValues(0.dp),
                     borderWidth = 1.dp,
                     blurSource = KagiriBlurSource.CONTENT,

@@ -578,4 +578,36 @@ object KagiriIcons {
             }
         }
     }
+    val SlidersHorizontal: ImageVector by lazy {
+        strokeIcon("SlidersHorizontal") {
+            stroke(this) {
+                moveTo(4f, 7f); lineTo(10f, 7f)
+                moveTo(14f, 7f); lineTo(20f, 7f)
+                moveTo(12f, 4.5f); lineTo(12f, 9.5f)
+                moveTo(4f, 17f); lineTo(8f, 17f)
+                moveTo(12f, 17f); lineTo(20f, 17f)
+                moveTo(10f, 14.5f); lineTo(10f, 19.5f)
+            }
+        }
+    }
+
+    val MoreVertical: ImageVector by lazy {
+        strokeIcon("MoreVertical") {
+            stroke(this) {
+                moveTo(12f, 5f); lineTo(12.01f, 5f)
+                moveTo(12f, 12f); lineTo(12.01f, 12f)
+                moveTo(12f, 19f); lineTo(12.01f, 19f)
+            }
+        }
+    }
+
+    val Code: ImageVector by lazy {
+        strokeIcon("Code") {
+            stroke(this) {
+                moveTo(8f, 7f); lineTo(3f, 12f); lineTo(8f, 17f)
+                moveTo(16f, 7f); lineTo(21f, 12f); lineTo(16f, 17f)
+                moveTo(13.5f, 4f); lineTo(10.5f, 20f)
+            }
+        }
+    }
 }

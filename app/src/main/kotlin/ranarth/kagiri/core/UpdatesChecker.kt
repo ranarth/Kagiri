@@ -63,7 +63,7 @@ class UpdatesChecker(
                 continue
             }
             val source = catalogById[book.sourceId]
-            if (source == null || book.sourceId !in settings.installedSources) {
+            if (source == null || book.sourceId !in settings.installedSources || book.sourceId in settings.disabledSources) {
                 skipped++
                 continue
             }

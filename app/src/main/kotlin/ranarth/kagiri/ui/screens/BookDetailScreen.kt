@@ -182,7 +182,7 @@ fun BookDetailScreen(
     onBack: () -> Unit,
     onReadChapter: (SampleChapterUi) -> Unit,
     onDownloadChapter: (SampleChapterUi) -> Unit,
-    onRemoveFromLibrary: () -> Unit = {},
+    onToggleLibrary: () -> Unit = {},
     onMarkChaptersRead: (List<SampleChapterUi>, Boolean) -> Unit = { _, _ -> },
     onChapterRangeAction: (ChapterRangeAction, List<SampleChapterUi>) -> Unit = { _, _ -> },
     onOpenGlossary: () -> Unit = {},
@@ -554,6 +554,7 @@ fun BookDetailScreen(
                                 colors.glassBorder,
                                 RoundedCornerShape(percent = 50),
                             )
+                            .clickable(enabled = book.dbId != 0L, onClick = onToggleLibrary)
                             .height(44.dp)
                             .padding(horizontal = 14.dp),
                         contentAlignment = Alignment.Center,
@@ -565,11 +566,11 @@ fun BookDetailScreen(
                             Icon(
                                 KagiriIcons.Bookmark,
                                 contentDescription = null,
-                                tint = colors.cyan,
+                                tint = if (book.isInLibrary) colors.cyan else colors.onSurfaceVariant,
                                 modifier = Modifier.size(15.dp),
                             )
                             Text(
-                                strings.inLibrary,
+                                if (book.isInLibrary) strings.inLibrary else strings.addToLibrary,
                                 color = colors.onSurface,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -661,7 +662,11 @@ fun BookDetailScreen(
                                     book.chapters.filter { !it.isRead }
                                         .forEach(onDownloadChapter)
                                 },
-                                strings.removeFromLibrary to onRemoveFromLibrary,
+                                (if (book.isInLibrary) {
+                                    strings.removeFromLibrary
+                                } else {
+                                    strings.addToLibrary
+                                }) to onToggleLibrary,
                             ).forEach { (label, action) ->
                                 Text(
                                     label,

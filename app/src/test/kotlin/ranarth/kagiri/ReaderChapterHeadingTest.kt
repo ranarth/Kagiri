@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import ranarth.kagiri.ui.SampleChapterUi
 import ranarth.kagiri.ui.screens.readerChapterHeading
+import ranarth.kagiri.ui.screens.novelParagraphsWithoutDuplicateHeading
 import ranarth.kagiri.ui.screens.readerChapterSelectionItems
 
 class ReaderChapterHeadingTest {
@@ -11,6 +12,37 @@ class ReaderChapterHeadingTest {
     fun duplicateChapterNumberCollapses() {
         assertEquals("Chapter 1", readerChapterHeading("Ch. 1 · Chapter 1"))
         assertEquals("Chapter 15", readerChapterHeading("Ch. 15 · Chapter 15"))
+    }
+
+    @Test
+    fun epubSpineNumberDoesNotDuplicateNamedChapter() {
+        assertEquals(
+            "Chapter 1: Maomao",
+            readerChapterHeading("Ch. 2 · Chapter 1: Maomao"),
+        )
+        assertEquals(
+            "Chapter 1: Maomao",
+            chapterDisplayTitle(SampleChapterUi("Ch. 2", "Chapter 1: Maomao", "")),
+        )
+        assertEquals("Ch. 15 · The Fall", chapterDisplayTitle(SampleChapterUi("Ch. 15", "The Fall", "")))
+    }
+
+    @Test
+    fun duplicateFirstParagraphRemovedWithoutLosingBody() {
+        assertEquals(
+            listOf(1 to "The story starts."),
+            novelParagraphsWithoutDuplicateHeading(
+                listOf("Chapter 1: Maomao", "The story starts."),
+                "Ch. 2 · Chapter 1: Maomao",
+            ),
+        )
+        assertEquals(
+            listOf(0 to "Chapter 1: Maomao appears in the story."),
+            novelParagraphsWithoutDuplicateHeading(
+                listOf("Chapter 1: Maomao appears in the story."),
+                "Ch. 2 · Chapter 1: Maomao",
+            ),
+        )
     }
 
     @Test

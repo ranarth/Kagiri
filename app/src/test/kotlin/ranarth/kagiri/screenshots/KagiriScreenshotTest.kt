@@ -1,20 +1,27 @@
 package ranarth.kagiri.screenshots
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import org.junit.Rule
@@ -36,7 +43,15 @@ import ranarth.kagiri.ui.navigation.KagiriTab
 import ranarth.kagiri.ui.screens.BookDetailScreen
 import ranarth.kagiri.ui.screens.DashboardScreen
 import ranarth.kagiri.ui.screens.FinderScreen
+import ranarth.kagiri.data.SourceCatalogEntry
+import ranarth.kagiri.ui.components.KagiriIcons
+import ranarth.kagiri.ui.screens.FilterPill
 import ranarth.kagiri.ui.screens.LibraryScreen
+import ranarth.kagiri.ui.screens.ManageExtensionsScreen
+import ranarth.kagiri.ui.screens.MangaReaderScreen
+import ranarth.kagiri.ui.SampleChapterUi
+import ranarth.kagiri.ui.screens.NovelReaderScreen
+import ranarth.kagiri.ui.screens.scrollLazyListToExactBottom
 import ranarth.kagiri.CiFailureAnnotationRule
 import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.ui.screens.SettingsScreen
@@ -394,6 +409,260 @@ class KagiriScreenshotTest {
             "save button should clear the bottom inset: save=$save"
         }
         captureScreenRoboImage("reading_goal_overlay_dark.png")
+    }
+
+
+    @Test
+    fun chipContentIsVerticallyCenteredDark() {
+        capture("chip_alignment_dark", KagiriThemeMode.FROSTED_DARK) {
+            Box(Modifier.fillMaxSize().padding(16.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterPill(
+                        label = "Reading",
+                        selected = true,
+                        icon = KagiriIcons.BookOpen,
+                        trailingIcon = KagiriIcons.ChevronDown,
+                        height = 36.dp,
+                        testTag = "readingChip",
+                    ) {}
+                    FilterPill(
+                        label = "Tracker",
+                        selected = false,
+                        icon = KagiriIcons.Bookmark,
+                        height = 36.dp,
+                        testTag = "trackerChip",
+                    ) {}
+                    FilterPill(
+                        label = "Newest",
+                        selected = false,
+                        trailingIcon = KagiriIcons.ChevronDown,
+                        height = 36.dp,
+                        testTag = "newestChip",
+                    ) {}
+                }
+            }
+        }
+        listOf("readingChip" to "Reading", "trackerChip" to "Tracker", "newestChip" to "Newest")
+            .forEach { (tag, label) ->
+                val pill = composeRule.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+                val text = composeRule.onNodeWithText(label, useUnmergedTree = true)
+                    .fetchSemanticsNode().boundsInRoot
+                assert(kotlin.math.abs(pill.center.y - text.center.y) <= 4f) {
+                    "$label should be vertically centered: pill=$pill text=$text"
+                }
+            }
+    }
+
+    @Test
+    fun manageExtensionsDark() = manageExtensions(
+        "manage_extensions_dark",
+        KagiriThemeMode.FROSTED_DARK,
+        openFilters = false,
+    )
+
+    @Test
+    fun manageExtensionsLight() = manageExtensions(
+        "manage_extensions_light",
+        KagiriThemeMode.FROSTED_LIGHT,
+        openFilters = false,
+    )
+
+    @Test
+    fun manageExtensionsFiltersDark() = manageExtensions(
+        "manage_extensions_filters_dark",
+        KagiriThemeMode.FROSTED_DARK,
+        openFilters = true,
+    )
+
+    private fun manageExtensions(
+        name: String,
+        themeMode: KagiriThemeMode,
+        openFilters: Boolean,
+    ) {
+        val catalog = listOf(
+            SourceCatalogEntry("komiku", "Komiku", "id", "1.2.0", "", "", "manga"),
+            SourceCatalogEntry("novelbin", "NovelBin", "en", "1.0.0", "", "", "novel"),
+            SourceCatalogEntry("asurascans", "AsuraScans", "en", "1.0.0", "", "", "manga"),
+            SourceCatalogEntry("royalroad", "Royal Road", "en", "1.0.0", "", "", "novel"),
+        )
+        composeRule.setContent {
+            KagiriTheme(themeMode = themeMode, glassBlurMode = GlassBlurMode.ON) {
+                CompositionLocalProvider(LocalKagiriStrings provides EnglishStrings) {
+                    KagiriAmbientBackdrop {
+                        KagiriContentHazeSource(modifier = Modifier.fillMaxSize()) {
+                            ManageExtensionsScreen(
+                                installedSourceIds = setOf("komiku", "novelbin"),
+                                onFetchCatalog = { Result.success(catalog) },
+                                onInstallSource = { Result.success(Unit) },
+                                onRemoveSource = { Result.success(Unit) },
+                                onBack = {},
+                                installedSourceVersions = mapOf(
+                                    "komiku" to "1.1.0",
+                                    "novelbin" to "1.0.0",
+                                ),
+                                disabledSourceIds = setOf("novelbin"),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Installed").assertExists()
+        composeRule.onNodeWithText("Repository").assertExists()
+        if (openFilters) {
+            composeRule.onNodeWithContentDescription("Filters").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Apply").assertExists()
+        }
+        captureScreenRoboImage("$name.png")
+    }
+
+    @Test
+    fun novelReaderDockHasNoTocDark() {
+        composeRule.setContent {
+            KagiriTheme(themeMode = KagiriThemeMode.FROSTED_DARK, glassBlurMode = GlassBlurMode.ON) {
+                CompositionLocalProvider(LocalKagiriStrings provides EnglishStrings) {
+                    KagiriAmbientBackdrop {
+                        NovelReaderScreen(
+                            chapterTitle = "Ch. 2 · Chapter 1: Maomao",
+                            bookTitle = "Fixture Novel",
+                            paragraphs = listOf(
+                                "Chapter 1: Maomao",
+                                "The story starts here.",
+                            ),
+                            tocEntries = listOf("Chapter 1: Maomao", "Chapter 2: The Fall"),
+                            onTocEntry = {},
+                            onBack = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("TOC").assertDoesNotExist()
+        composeRule.onNodeWithText("TTS").assertExists()
+        composeRule.onNodeWithText("Translation").assertExists()
+        composeRule.onNodeWithText("Style").assertExists()
+        composeRule.onNodeWithText("Settings").assertExists()
+        composeRule.onNodeWithContentDescription("Chapter list")
+            .performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Chapters").assertExists()
+        captureScreenRoboImage("novel_reader_no_toc_dark.png")
+    }
+
+    @Test
+    fun mangaFloatingNavigationBottomRightDark() {
+        composeRule.setContent {
+            KagiriTheme(themeMode = KagiriThemeMode.FROSTED_DARK, glassBlurMode = GlassBlurMode.ON) {
+                CompositionLocalProvider(LocalKagiriStrings provides EnglishStrings) {
+                    KagiriAmbientBackdrop {
+                        MangaReaderScreen(
+                            chapterTitle = "Ch. 1",
+                            bookTitle = "Fixture Manga",
+                            pageUrls = emptyList(),
+                            onBack = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val pill = composeRule.onNodeWithTag("mangaFloatingNavigation")
+            .fetchSemanticsNode().boundsInRoot
+        assert(pill.right > 390f * 2f - 64f) {
+            "floating navigation should hug the right edge: pill=$pill"
+        }
+        captureScreenRoboImage("manga_floating_navigation_dark.png")
+    }
+
+
+    @Test
+    fun novelEndOverscrollAdvancesChapter() {
+        var selected = -1
+        composeRule.setContent {
+            KagiriTheme(themeMode = KagiriThemeMode.FROSTED_DARK, glassBlurMode = GlassBlurMode.ON) {
+                CompositionLocalProvider(LocalKagiriStrings provides EnglishStrings) {
+                    KagiriAmbientBackdrop {
+                        NovelReaderScreen(
+                            chapterTitle = "Chapter 1",
+                            bookTitle = "Fixture Novel",
+                            paragraphs = listOf("Short chapter."),
+                            tocEntries = listOf("Chapter 1", "Chapter 2"),
+                            onTocEntry = { selected = it },
+                            onBack = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("novelReaderList").performTouchInput {
+            swipeUp(durationMillis = 400)
+        }
+        composeRule.waitForIdle()
+        assert(selected == 1) { "end overscroll should open next chapter, selected=$selected" }
+    }
+
+    @Test
+    fun mangaWebtoonEndOverscrollAdvancesChapter() {
+        var selected = -1
+        val chapters = listOf(
+            SampleChapterUi(number = "Ch. 1", title = "Chapter 1", releaseDate = "", dbId = 1L),
+            SampleChapterUi(number = "Ch. 2", title = "Chapter 2", releaseDate = "", dbId = 2L),
+        )
+        composeRule.setContent {
+            KagiriTheme(themeMode = KagiriThemeMode.FROSTED_DARK, glassBlurMode = GlassBlurMode.ON) {
+                CompositionLocalProvider(LocalKagiriStrings provides EnglishStrings) {
+                    KagiriAmbientBackdrop {
+                        MangaReaderScreen(
+                            chapterTitle = "Chapter 1",
+                            bookTitle = "Fixture Manga",
+                            pageUrls = listOf("https://example.invalid/page-1.jpg"),
+                            chapterId = 1L,
+                            chapters = chapters,
+                            onSelectChapter = { selected = it },
+                            onBack = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("mangaWebtoonReaderList").performTouchInput {
+            swipeUp(durationMillis = 400)
+        }
+        composeRule.waitForIdle()
+        assert(selected == 1) { "webtoon end overscroll should open next chapter, selected=$selected" }
+    }
+
+    @Test
+    fun floatingDownHelperReachesExactBottomInOneCall() {
+        composeRule.setContent {
+            val state = androidx.compose.foundation.lazy.rememberLazyListState()
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                scrollLazyListToExactBottom(state, 39)
+            }
+            KagiriTheme(themeMode = KagiriThemeMode.FROSTED_DARK, glassBlurMode = GlassBlurMode.ON) {
+                androidx.compose.foundation.lazy.LazyColumn(
+                    state = state,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(40) { index ->
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(16.dp),
+                        ) {
+                            androidx.compose.material3.Text("Item $index")
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Item 39").assertExists()
     }
 
     @Test
