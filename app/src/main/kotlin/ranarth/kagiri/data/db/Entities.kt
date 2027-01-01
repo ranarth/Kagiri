@@ -106,6 +106,8 @@ data class DownloadQueueEntity(
     val progress: Int = 0,
     val totalItems: Int = 0,
     val errorMessage: String? = null,
+    val retryCount: Int = 0,
+    val lastAttemptAt: Long = 0L,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
 ) {
@@ -115,6 +117,7 @@ data class DownloadQueueEntity(
         const val PAUSED = "PAUSED"
         const val COMPLETED = "COMPLETED"
         const val FAILED = "FAILED"
+        const val CANCELLED = "CANCELLED"
     }
 }
 
@@ -177,6 +180,7 @@ data class GlossaryEntryEntity(
     val targetLang: String,
     val type: String = "TERM",
     val note: String? = null,
+    val caseSensitive: Boolean = false,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
 )

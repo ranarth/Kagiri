@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -52,9 +54,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,13 +67,21 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import ranarth.kagiri.data.ReadingStats
 import ranarth.kagiri.data.SourceCatalogEntry
+import coil3.compose.AsyncImage
+import ranarth.kagiri.sourceapi.PagedResult
+import ranarth.kagiri.sourceapi.SourceBook
+import ranarth.kagiri.ui.LocalKagiriStrings
 import ranarth.kagiri.ui.SampleBookUi
 import ranarth.kagiri.ui.SampleChapterUi
 import ranarth.kagiri.ui.components.KagiriGlassSurface
 import ranarth.kagiri.ui.components.KagiriIcons
+import ranarth.kagiri.ui.components.KagiriLogo
 import ranarth.kagiri.ui.components.KagiriPrimaryButton
 import ranarth.kagiri.ui.theme.KagiriDimens
 import ranarth.kagiri.ui.theme.LocalKagiriColors
@@ -86,6 +98,7 @@ fun DashboardScreen(
     onContinueBook: (SampleBookUi) -> Unit,
 ) {
     val colors = LocalKagiriColors.current
+    val strings = LocalKagiriStrings.current
     var showGoalSheet by remember { mutableStateOf(false) }
     val history = remember(books) {
         books.filter { it.lastReadAt > 0L }.sortedByDescending { it.lastReadAt }
@@ -99,7 +112,7 @@ fun DashboardScreen(
         }.sortedByDescending { it.second.releaseDateMillis ?: 0L }.take(30)
     }
     val updateGroups = remember(updates) {
-        updates.groupBy { (book, chapter) -> book.source to dayGroupLabel(chapter.releaseDateMillis ?: 0L) }
+        updates.groupBy { (book, chapter) -> book.source to dayGroupLabel(chapter.releaseDateMillis ?: 0L, strings.today, strings.yesterday) }
     }
 
     LazyColumn(
@@ -110,7 +123,7 @@ fun DashboardScreen(
             start = KagiriDimens.PageMargin,
             end = KagiriDimens.PageMargin,
             top = 12.dp,
-            bottom = 152.dp,
+            bottom = 120.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
@@ -119,27 +132,19 @@ fun DashboardScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(Brush.linearGradient(listOf(colors.indigo, colors.cyan))),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("K", color = Color(0xFF0A0E1B), fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
-                }
+                KagiriLogo(size = 34.dp)
                 Text("Kagiri", color = colors.onSurface, fontSize = 19.sp, fontWeight = FontWeight.Bold)
             }
         }
 
         item {
-            Text("Reading Activity", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(strings.readingActivity, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             ReadingActivityCard(stats = stats, onClick = { showGoalSheet = true })
         }
 
         item {
-            Text("Continue Reading", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(strings.continueReading, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             if (continueBook == null) {
                 KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
@@ -149,9 +154,9 @@ fun DashboardScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(KagiriIcons.BookOpen, contentDescription = null, tint = colors.cyan, modifier = Modifier.size(36.dp))
-                        Text("No books yet", color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                        Text(strings.noBooksYet, color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                         Text(
-                            "Find a title in Finder or import local books from Library.",
+                            strings.noBooksYetHint,
                             color = colors.onSurfaceVariant,
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center,
@@ -175,12 +180,13 @@ fun DashboardScreen(
                         BookCoverStub(
                             title = continueBook.title,
                             isLightNovel = continueBook.isLightNovel,
+                            coverUrl = continueBook.coverUrl,
                             modifier = Modifier.width(56.dp).height(80.dp),
                         )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(continueBook.title, color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                text = if (chapter != null) "${chapter.number} \u00b7 $percent% complete" else "$percent% complete",
+                                text = if (chapter != null) "${chapter.number} \u00b7 $percent% ${strings.percentComplete}" else "$percent% ${strings.percentComplete}",
                                 color = colors.onSurfaceVariant,
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -207,9 +213,9 @@ fun DashboardScreen(
                                 .background(Brush.horizontalGradient(listOf(colors.secondaryContainer, colors.primary)))
                                 .border(0.75.dp, colors.activeBorder, CircleShape)
                                 .clickable { onContinueBook(continueBook) }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
                         ) {
-                            Text("Resume \u2192", color = Color(0xFFF5F7FF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("${strings.resume} \u2192", color = Color(0xFFF5F7FF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -217,10 +223,10 @@ fun DashboardScreen(
         }
 
         item {
-            Text("Recent History", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(strings.recentHistory, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             if (history.isEmpty()) {
-                Text("Books you open will appear here.", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                Text(strings.booksAppearHere, color = colors.onSurfaceVariant, fontSize = 12.sp)
             } else {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(history.take(10), key = { "history-${it.id}" }) { book ->
@@ -234,6 +240,7 @@ fun DashboardScreen(
                             BookCoverStub(
                                 title = book.title,
                                 isLightNovel = book.isLightNovel,
+                                coverUrl = book.coverUrl,
                                 modifier = Modifier.fillMaxWidth().height(162.dp),
                             )
                             Text(book.title, color = colors.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -263,12 +270,12 @@ fun DashboardScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Updates", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Icon(KagiriIcons.Refresh, contentDescription = "Updates", tint = colors.cyan, modifier = Modifier.size(18.dp))
+                Text(strings.updates, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Icon(KagiriIcons.Refresh, contentDescription = strings.updates, tint = colors.cyan, modifier = Modifier.size(18.dp))
             }
             if (updateGroups.isEmpty()) {
                 Spacer(Modifier.height(8.dp))
-                Text("New chapters from your library will appear here.", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                Text(strings.newChaptersAppearHere, color = colors.onSurfaceVariant, fontSize = 12.sp)
             }
         }
         updateGroups.forEach { (groupKey, entries) ->
@@ -294,7 +301,7 @@ fun DashboardScreen(
                                     .border(0.75.dp, colors.activeBorder, CircleShape)
                                     .padding(horizontal = 8.dp, vertical = 2.dp),
                             ) {
-                                Text("${entries.size} new", color = colors.cyan, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                Text("${entries.size} ${strings.newLabel}", color = colors.cyan, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             }
                             Spacer(Modifier.weight(1f))
                             Text(dayLabel, color = colors.onSurfaceVariant, fontSize = 11.sp)
@@ -310,12 +317,13 @@ fun DashboardScreen(
                                 BookCoverStub(
                                     title = book.title,
                                     isLightNovel = book.isLightNovel,
+                                coverUrl = book.coverUrl,
                                     modifier = Modifier.width(42.dp).height(60.dp),
                                 )
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(book.title, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
-                                        "${chapter.number} \u00b7 ${relativeTimeLabel(chapter.releaseDateMillis ?: 0L)}",
+                                        "${chapter.number} \u00b7 ${relativeTimeLabel(chapter.releaseDateMillis ?: 0L, strings.justNow)}",
                                         color = colors.onSurfaceVariant,
                                         fontSize = 11.sp,
                                     )
@@ -354,6 +362,7 @@ fun DashboardScreen(
 @Composable
 private fun ReadingActivityCard(stats: ReadingStats, onClick: () -> Unit) {
     val colors = LocalKagiriColors.current
+    val strings = LocalKagiriStrings.current
     val diff = stats.todayMinutes - stats.yesterdayMinutes
     val week = (stats.weekMinutes + List(7) { 0 }).take(7)
     val maxMinutes = (week.maxOrNull() ?: 0).coerceAtLeast(stats.goalMinutes).coerceAtLeast(1)
@@ -396,17 +405,17 @@ private fun ReadingActivityCard(stats: ReadingStats, onClick: () -> Unit) {
                     }
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("${stats.todayMinutes} min", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("Goal: ${stats.goalMinutes}m", color = colors.onSurfaceVariant, fontSize = 10.sp)
+                    Text("${stats.todayMinutes} ${strings.minShort}", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("${strings.goalLabel}: ${stats.goalMinutes}m", color = colors.onSurfaceVariant, fontSize = 10.sp)
                 }
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Target: ${stats.goalMinutes}m", color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("${strings.targetLabel}: ${stats.goalMinutes}m", color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     text = when {
-                        diff > 0 -> "+${diff}m vs yesterday"
-                        diff < 0 -> "${diff}m vs yesterday"
-                        else -> "Same as yesterday"
+                        diff > 0 -> "+${diff}m ${strings.vsYesterday}"
+                        diff < 0 -> "${diff}m ${strings.vsYesterday}"
+                        else -> strings.sameAsYesterday
                     },
                     color = if (diff < 0) colors.warning else colors.success,
                     fontSize = 12.sp,
@@ -414,9 +423,9 @@ private fun ReadingActivityCard(stats: ReadingStats, onClick: () -> Unit) {
                 )
                 Text(
                     text = when (stats.chaptersReadToday) {
-                        0 -> "No chapters read today"
-                        1 -> "1 chapter read today"
-                        else -> "${stats.chaptersReadToday} chapters read today"
+                        0 -> strings.noChaptersToday
+                        1 -> "1 ${strings.chapterReadToday}"
+                        else -> "${stats.chaptersReadToday} ${strings.chaptersReadToday}"
                     },
                     color = colors.onSurfaceVariant,
                     fontSize = 11.sp,
@@ -470,8 +479,9 @@ private fun ReadingGoalSheet(
     onSave: (Int, Boolean) -> Unit,
 ) {
     val colors = LocalKagiriColors.current
-    var goal by remember { mutableIntStateOf(initialGoal.coerceIn(5, 240)) }
-    var reminder by remember { mutableStateOf(reminderEnabled) }
+    val strings = LocalKagiriStrings.current
+    var goal by remember(initialGoal) { mutableIntStateOf(initialGoal.coerceIn(5, 240)) }
+    var reminder by remember(reminderEnabled) { mutableStateOf(reminderEnabled) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -485,9 +495,9 @@ private fun ReadingGoalSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("DAILY READING GOAL", color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(strings.dailyReadingGoal, color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             Text(
-                "Set your daily reading target to keep your streak and progress ring on track",
+                strings.dailyGoalHint,
                 color = colors.onSurfaceVariant,
                 fontSize = 12.sp,
             )
@@ -497,19 +507,19 @@ private fun ReadingGoalSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    GoalStepButton(icon = KagiriIcons.Minus, description = "Decrease goal") {
+                    GoalStepButton(icon = KagiriIcons.Minus, description = strings.decreaseGoal) {
                         goal = (goal - 5).coerceAtLeast(5)
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("$goal min", color = colors.onSurface, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                        Text("per day \u00b7 ~${goal * 7} min / week", color = colors.cyan, fontSize = 11.sp)
+                        Text("$goal ${strings.minShort}", color = colors.onSurface, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                        Text("${strings.perDay} \u00b7 ~${goal * 7} ${strings.minShort} / ${strings.perWeek}", color = colors.cyan, fontSize = 11.sp)
                     }
-                    GoalStepButton(icon = KagiriIcons.Plus, description = "Increase goal") {
+                    GoalStepButton(icon = KagiriIcons.Plus, description = strings.increaseGoal) {
                         goal = (goal + 5).coerceAtMost(240)
                     }
                 }
             }
-            Text("Quick presets", color = colors.onSurfaceVariant, fontSize = 12.sp)
+            Text(strings.quickPresets, color = colors.onSurfaceVariant, fontSize = 12.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(15, 30, 45, 60).forEach { preset ->
                     FilterPill(label = "${preset}m", selected = goal == preset, onClick = { goal = preset })
@@ -527,9 +537,9 @@ private fun ReadingGoalSheet(
                         Icon(KagiriIcons.Bell, contentDescription = null, tint = colors.cyan, modifier = Modifier.size(18.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Daily reminder", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text(strings.dailyReminder, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "%02d:%02d \u00b7 Evening nudge".format(reminderHour, reminderMinute),
+                            ("%02d:%02d \u00b7 " + strings.eveningNudge).format(reminderHour, reminderMinute),
                             color = colors.onSurfaceVariant,
                             fontSize = 11.sp,
                         )
@@ -548,7 +558,7 @@ private fun ReadingGoalSheet(
                         .padding(vertical = 14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Close", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(strings.close, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Box(
                     modifier = Modifier
@@ -560,7 +570,7 @@ private fun ReadingGoalSheet(
                         .padding(vertical = 14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Save goal", color = Color(0xFFF5F7FF), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(strings.saveGoal, color = Color(0xFFF5F7FF), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -592,11 +602,11 @@ private fun continueChapterOf(book: SampleBookUi): SampleChapterUi? =
         ?: book.chapters.firstOrNull { !it.isRead }
         ?: book.chapters.lastOrNull()
 
-private fun relativeTimeLabel(millis: Long): String {
+private fun relativeTimeLabel(millis: Long, justNow: String): String {
     if (millis <= 0L) return ""
     val minutes = (System.currentTimeMillis() - millis) / 60_000L
     return when {
-        minutes < 1L -> "just now"
+        minutes < 1L -> justNow
         minutes < 60L -> "${minutes}m ago"
         minutes < 60L * 24L -> "${minutes / 60L}h ago"
         minutes < 60L * 24L * 7L -> "${minutes / (60L * 24L)}d ago"
@@ -604,7 +614,7 @@ private fun relativeTimeLabel(millis: Long): String {
     }
 }
 
-private fun dayGroupLabel(millis: Long): String {
+private fun dayGroupLabel(millis: Long, todayLabel: String, yesterdayLabel: String): String {
     if (millis <= 0L) return ""
     val startOfDay = { time: Long ->
         Calendar.getInstance().apply {
@@ -618,30 +628,40 @@ private fun dayGroupLabel(millis: Long): String {
     val today = startOfDay(System.currentTimeMillis())
     val day = startOfDay(millis)
     return when (day) {
-        today -> "Today"
-        today - 86_400_000L -> "Yesterday"
+        today -> todayLabel
+        today - 86_400_000L -> yesterdayLabel
         else -> SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(millis))
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     books: List<SampleBookUi>,
     columns: Int = 3,
     viewMode: String = "grid",
+    sortMode: String = "recent",
     onOpenBook: (String) -> Unit,
     onImportBooks: (List<Uri>) -> Unit,
+    onRemoveBooks: (List<Long>) -> Unit = {},
 ) {
     val colors = LocalKagiriColors.current
+    val strings = LocalKagiriStrings.current
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("All") }
+    var sourceFilter by remember { mutableStateOf<String?>(null) }
+    var genreFilter by remember { mutableStateOf<String?>(null) }
+    var sortOverride by remember { mutableStateOf<String?>(null) }
+    var overlay by remember { mutableStateOf<String?>(null) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val effectiveSort = sortOverride ?: sortMode
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
         if (uris.isNotEmpty()) onImportBooks(uris)
     }
 
-    val filtered = remember(books, query, filter) {
+    val filtered = remember(books, query, filter, effectiveSort, sourceFilter, genreFilter) {
         books.filter { book ->
             val matchesQuery = query.isBlank() ||
                 book.title.contains(query, ignoreCase = true) ||
@@ -651,7 +671,16 @@ fun LibraryScreen(
                 "Completed" -> book.isCompleted
                 else -> true
             }
-            matchesQuery && matchesFilter
+            val matchesSource = sourceFilter == null || book.source == sourceFilter
+            val matchesGenre = genreFilter == null ||
+                book.genres.any { it.equals(genreFilter, ignoreCase = true) }
+            matchesQuery && matchesFilter && matchesSource && matchesGenre
+        }.let { list ->
+            when (effectiveSort) {
+                "title" -> list.sortedBy { it.title.lowercase() }
+                "source" -> list.sortedBy { it.source.lowercase() }
+                else -> list.sortedByDescending { it.lastReadAt }
+            }
         }
     }
 
@@ -662,13 +691,13 @@ fun LibraryScreen(
             .padding(horizontal = KagiriDimens.PageMargin),
     ) {
         Spacer(Modifier.height(12.dp))
-        Text("Library", color = colors.onSurface, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Text(strings.library, color = colors.onSurface, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
 
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Search library", color = colors.onSurfaceVariant) },
+            placeholder = { Text(strings.searchLibrary, color = colors.onSurfaceVariant) },
             leadingIcon = { Icon(KagiriIcons.Search, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
@@ -696,20 +725,79 @@ fun LibraryScreen(
                     else -> books.size
                 }
                 FilterPill(
-                    label = "$item ($count)",
+                    label = "${when (item) {
+                        "Reading" -> strings.reading
+                        "Completed" -> strings.completed
+                        else -> strings.all
+                    }} ($count)",
                     selected = filter == item,
                     onClick = { filter = item },
                 )
             }
             item {
                 FilterPill(
-                    label = "Import local books",
+                    label = strings.importLocalBooks,
                     selected = false,
                     onClick = { importLauncher.launch(arrayOf("*/*")) },
                 )
             }
         }
 
+        Spacer(Modifier.height(10.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                FilterPill(
+                    label = strings.source + (sourceFilter?.let { ": $it" } ?: ""),
+                    selected = sourceFilter != null,
+                    onClick = { overlay = "source" },
+                )
+            }
+            item {
+                FilterPill(
+                    label = strings.genres + (genreFilter?.let { ": $it" } ?: ""),
+                    selected = genreFilter != null,
+                    onClick = { overlay = "genre" },
+                )
+            }
+            item {
+                FilterPill(
+                    label = "${strings.sort}: " + when (effectiveSort) {
+                        "title" -> strings.sortTitle
+                        "source" -> strings.source
+                        else -> strings.sortRecent
+                    },
+                    selected = sortOverride != null,
+                    onClick = { overlay = "sort" },
+                )
+            }
+        }
+        if (selectedIds.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "${selectedIds.size} ${strings.selected}",
+                    color = colors.cyan,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterPill(label = strings.remove, selected = false, onClick = {
+                        onRemoveBooks(
+                            books.filter { it.id in selectedIds && it.dbId != 0L }
+                                .map { it.dbId },
+                        )
+                        selectedIds = emptySet()
+                    })
+                    FilterPill(label = strings.clear, selected = false, onClick = {
+                        selectedIds = emptySet()
+                    })
+                }
+            }
+        }
         Spacer(Modifier.height(14.dp))
 
         if (filtered.isEmpty()) {
@@ -726,18 +814,14 @@ fun LibraryScreen(
                         modifier = Modifier.size(40.dp),
                     )
                     Text(
-                        if (books.isEmpty()) "Your library is empty" else "No matching books",
+                        if (books.isEmpty()) strings.libraryEmpty else strings.noMatchingBooks,
                         color = colors.onSurface,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
                     )
                     Text(
-                        if (books.isEmpty()) {
-                            "Add a title from Finder or import local books to start reading."
-                        } else {
-                            "Try a different search or filter."
-                        },
+                        if (books.isEmpty()) strings.libraryEmptyHint else strings.noMatchingHint,
                         color = colors.onSurfaceVariant,
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center,
@@ -747,13 +831,26 @@ fun LibraryScreen(
         } else if (viewMode == "list") {
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 152.dp),
+                contentPadding = PaddingValues(bottom = 120.dp),
             ) {
                 items(filtered, key = { it.id }) { book ->
                     KagiriGlassSurface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onOpenBook(book.id) },
+                            .combinedClickable(
+                                onClick = {
+                                    if (selectedIds.isNotEmpty()) {
+                                        selectedIds = if (book.id in selectedIds) {
+                                            selectedIds - book.id
+                                        } else {
+                                            selectedIds + book.id
+                                        }
+                                    } else {
+                                        onOpenBook(book.id)
+                                    }
+                                },
+                                onLongClick = { selectedIds = selectedIds + book.id },
+                            ),
                         contentPadding = PaddingValues(12.dp),
                     ) {
                         Row(
@@ -763,6 +860,7 @@ fun LibraryScreen(
                             BookCoverStub(
                                 title = book.title,
                                 isLightNovel = book.isLightNovel,
+                                coverUrl = book.coverUrl,
                                 modifier = Modifier.width(46.dp).height(64.dp),
                             )
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -779,19 +877,33 @@ fun LibraryScreen(
                 columns = GridCells.Fixed(columns.coerceIn(2, 4)),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 152.dp),
+                contentPadding = PaddingValues(bottom = 120.dp),
             ) {
                 items(filtered, key = { it.id }) { book ->
                     KagiriGlassSurface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onOpenBook(book.id) },
+                            .combinedClickable(
+                                onClick = {
+                                    if (selectedIds.isNotEmpty()) {
+                                        selectedIds = if (book.id in selectedIds) {
+                                            selectedIds - book.id
+                                        } else {
+                                            selectedIds + book.id
+                                        }
+                                    } else {
+                                        onOpenBook(book.id)
+                                    }
+                                },
+                                onLongClick = { selectedIds = selectedIds + book.id },
+                            ),
                         contentPadding = PaddingValues(10.dp),
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             BookCoverStub(
                                 title = book.title,
                                 isLightNovel = book.isLightNovel,
+                                coverUrl = book.coverUrl,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(if (columns >= 4) 116.dp else if (columns == 3) 140.dp else 172.dp),
@@ -801,6 +913,98 @@ fun LibraryScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (overlay != null) {
+        ModalBottomSheet(
+            onDismissRequest = { overlay = null },
+            sheetState = rememberModalBottomSheetState(),
+            containerColor = colors.backgroundDeep,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = KagiriDimens.PageMargin, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    when (overlay) {
+                        "source" -> strings.source
+                        "genre" -> strings.genres
+                        else -> strings.sort
+                    },
+                    color = colors.onSurface,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                val options: List<Pair<String, Boolean>> = when (overlay) {
+                    "source" -> listOf("All sources" to (sourceFilter == null)) +
+                        books.map { it.source }.distinct().sorted()
+                            .map { it to (sourceFilter == it) }
+                    "genre" -> listOf("All genres" to (genreFilter == null)) +
+                        books.flatMap { it.genres }.distinct().sorted()
+                            .map { it to (genreFilter == it) }
+                    else -> listOf(
+                        "Recent" to (effectiveSort == "recent"),
+                        "Title" to (effectiveSort == "title"),
+                        "Source" to (effectiveSort == "source"),
+                    )
+                }
+                if (options.size <= 1 && overlay != "sort") {
+                    Text(
+                        strings.nothingToFilter,
+                        color = colors.onSurfaceVariant,
+                        fontSize = 13.sp,
+                    )
+                }
+                options.forEach { (label, selected) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                if (selected) colors.secondaryContainer.copy(alpha = 0.6f)
+                                else Color.Transparent,
+                            )
+                            .clickable {
+                                when (overlay) {
+                                    "source" -> sourceFilter =
+                                        if (label == "All sources") null else label
+                                    "genre" -> genreFilter =
+                                        if (label == "All genres") null else label
+                                    else -> sortOverride = label.lowercase()
+                                }
+                                overlay = null
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            when (label) {
+                                "All sources" -> strings.allSources
+                                "All genres" -> strings.allGenres
+                                "Recent" -> strings.sortRecent
+                                "Title" -> strings.sortTitle
+                                "Source" -> strings.source
+                                else -> label
+                            },
+                            color = colors.onSurface,
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (selected) {
+                            Icon(
+                                KagiriIcons.Check,
+                                contentDescription = null,
+                                tint = colors.cyan,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
             }
         }
     }
@@ -838,8 +1042,21 @@ fun FinderScreen(
     onTogglePin: (String) -> Unit,
     onOpenExtensions: () -> Unit,
     onOpenBook: (String) -> Unit,
+    onBrowseSource: (SourceCatalogEntry) -> Unit = {},
+    onGlobalSearch: (suspend (SourceCatalogEntry, String) -> Result<PagedResult<SourceBook>>)? = null,
+    onOpenSourceBook: (suspend (SourceCatalogEntry, SourceBook) -> Result<Long>)? = null,
+    onBookOpened: (Long) -> Unit = {},
 ) {
     val colors = LocalKagiriColors.current
+    val strings = LocalKagiriStrings.current
+    val scope = rememberCoroutineScope()
+    var globalQuery by remember { mutableStateOf<String?>(null) }
+    var globalSearching by remember { mutableStateOf(false) }
+    var globalResults by remember {
+        mutableStateOf<List<Pair<SourceCatalogEntry, List<SourceBook>>>>(emptyList())
+    }
+    var globalErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var openingKey by remember { mutableStateOf<String?>(null) }
     var lang by remember { mutableStateOf("All") }
     var type by remember { mutableStateOf("All") }
     var query by remember { mutableStateOf("") }
@@ -858,6 +1075,36 @@ fun FinderScreen(
             (selectedSourceId == null || entry.id == selectedSourceId) &&
             (query.isBlank() || entry.name.contains(query, ignoreCase = true))
     }
+    val globalTargets = installedCatalog.filter { entry ->
+        (lang == "All" || sourceLanguageLabel(entry.language) == lang) &&
+            (type == "All" || sourceContentTypeLabel(entry.contentType) == type)
+    }
+
+    fun runGlobalSearch() {
+        val search = onGlobalSearch ?: return
+        val submitted = query.trim()
+        if (submitted.isBlank() || globalSearching) return
+        globalQuery = submitted
+        globalSearching = true
+        globalResults = emptyList()
+        globalErrors = emptyMap()
+        scope.launch {
+            val outcomes = coroutineScope {
+                globalTargets.map { entry ->
+                    async { entry to search(entry, submitted) }
+                }.awaitAll()
+            }
+            globalResults = outcomes.mapNotNull { (entry, result) ->
+                result.getOrNull()?.let { entry to it.items }
+            }
+            globalErrors = outcomes.mapNotNull { (entry, result) ->
+                result.exceptionOrNull()?.let {
+                    entry.id to (it.message ?: "${strings.couldNotLoad} ${entry.name}")
+                }
+            }.toMap()
+            globalSearching = false
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -867,22 +1114,24 @@ fun FinderScreen(
             start = KagiriDimens.PageMargin,
             end = KagiriDimens.PageMargin,
             top = 12.dp,
-            bottom = 152.dp,
+            bottom = 120.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            Text("Finder", color = colors.onSurface, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text(strings.finder, color = colors.onSurface, fontSize = 24.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Find manga, novels, or sources...", color = colors.onSurfaceVariant) },
+                placeholder = { Text(strings.findHint, color = colors.onSurfaceVariant) },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { runGlobalSearch() }),
                 leadingIcon = { Icon(KagiriIcons.Search, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
                 trailingIcon = {
                     Icon(
                         KagiriIcons.Link,
-                        contentDescription = "Manage Extensions",
+                        contentDescription = strings.manageExtensions,
                         tint = colors.onSurfaceVariant,
                         modifier = Modifier
                             .size(18.dp)
@@ -929,7 +1178,11 @@ fun FinderScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            label,
+                            when (label) {
+                                "All" -> strings.all
+                                "Novel" -> strings.novel
+                                else -> strings.manga
+                            },
                             color = if (selected) Color(0xFFF5F7FF) else colors.onSurfaceVariant,
                             fontSize = 13.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
@@ -939,13 +1192,169 @@ fun FinderScreen(
             }
         }
 
+        if (onGlobalSearch != null && installedCatalog.isNotEmpty()) {
+            item {
+                if (globalQuery == null) {
+                    KagiriPrimaryButton(
+                        text = strings.searchAllSources,
+                        onClick = { runGlobalSearch() },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = query.isNotBlank() && !globalSearching,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(strings.globalSearchHint, color = colors.onSurfaceVariant, fontSize = 11.sp)
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.globalSearch, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "\u201c${globalQuery.orEmpty()}\u201d \u00b7 ${globalTargets.size} ${strings.source}",
+                                color = colors.onSurfaceVariant,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        FilterPill(
+                            label = strings.clearSearch,
+                            selected = false,
+                            onClick = {
+                                globalQuery = null
+                                globalResults = emptyList()
+                                globalErrors = emptyMap()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (globalQuery != null) {
+            if (globalSearching) {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Spacer(Modifier.height(24.dp))
+                        CircularProgressIndicator(color = colors.cyan)
+                        Text(strings.searchingSources, color = colors.onSurfaceVariant, fontSize = 12.sp)
+                    }
+                }
+            } else if (globalResults.all { it.second.isEmpty() } && globalErrors.isEmpty()) {
+                item {
+                    Text(strings.noGlobalResults, color = colors.onSurfaceVariant, fontSize = 13.sp)
+                }
+            }
+            globalResults.filter { it.second.isNotEmpty() }.forEach { (entry, found) ->
+                item(key = "global-head-${entry.id}") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(entry.name, color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "${found.size} ${strings.results}",
+                            color = colors.cyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            strings.browse,
+                            color = colors.cyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clickable { onBrowseSource(entry) }
+                                .padding(6.dp),
+                        )
+                    }
+                }
+                items(found.chunked(3), key = { row ->
+                    "global-${entry.id}-" + row.joinToString { it.url }
+                }) { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        row.forEach { book ->
+                            val key = "${entry.id}:${book.url}"
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(enabled = openingKey == null) {
+                                        val open = onOpenSourceBook
+                                        if (open == null) {
+                                            onBrowseSource(entry)
+                                        } else {
+                                            openingKey = key
+                                            scope.launch {
+                                                open(entry, book)
+                                                    .onSuccess { onBookOpened(it) }
+                                                    .onFailure { failure ->
+                                                        globalErrors = globalErrors +
+                                                            (entry.id to (failure.message
+                                                                ?: "${strings.couldNotLoad} ${book.title}"))
+                                                    }
+                                                openingKey = null
+                                            }
+                                        }
+                                    },
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                BookCoverStub(
+                                    title = book.title,
+                                    isLightNovel = book.mediaType.name == "LIGHT_NOVEL" ||
+                                        entry.contentType.contains("novel", ignoreCase = true),
+                                    coverUrl = book.coverUrl,
+                                    modifier = Modifier.fillMaxWidth().height(150.dp),
+                                )
+                                Text(
+                                    book.title,
+                                    color = colors.onSurface,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!book.author.isNullOrBlank()) {
+                                    Text(
+                                        book.author.orEmpty(),
+                                        color = colors.onSurfaceVariant,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (openingKey == key) {
+                                    Text(strings.loading, color = colors.cyan, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+            globalErrors.forEach { (sourceId, message) ->
+                item(key = "global-error-$sourceId") {
+                    val name = installedCatalog.firstOrNull { it.id == sourceId }?.name ?: sourceId
+                    Text("$name: $message", color = colors.danger, fontSize = 12.sp)
+                }
+            }
+        } else {
         if (installedCatalog.isNotEmpty()) {
             item {
-                Text("Pinned Sources", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(strings.pinnedSources, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(10.dp))
                 if (pinned.isEmpty()) {
                     Text(
-                        "Long-press a source in the directory to pin it here.",
+                        strings.pinnedHint,
                         color = colors.onSurfaceVariant,
                         fontSize = 12.sp,
                     )
@@ -955,9 +1364,7 @@ fun FinderScreen(
                             Column(
                                 modifier = Modifier
                                     .width(62.dp)
-                                    .clickable {
-                                        selectedSourceId = if (selectedSourceId == src.id) null else src.id
-                                    },
+                                    .clickable { onBrowseSource(src) },
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -992,7 +1399,7 @@ fun FinderScreen(
 
         if (spotlightBooks.isNotEmpty()) {
             item {
-                Text("Spotlight Picks", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(strings.spotlightPicks, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(10.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(spotlightBooks.take(6), key = { "spotlight-${it.id}" }) { book ->
@@ -1006,6 +1413,7 @@ fun FinderScreen(
                             BookCoverStub(
                                 title = book.title,
                                 isLightNovel = book.isLightNovel,
+                                coverUrl = book.coverUrl,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             Box(
@@ -1025,7 +1433,7 @@ fun FinderScreen(
                             ) {
                                 Text(book.title, color = Color(0xFFF5F7FF), fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(if (book.isLightNovel) "Novel" else "Manga", color = colors.cyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(if (book.isLightNovel) strings.novel else strings.manga, color = colors.cyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                     Box(
                                         modifier = Modifier
                                             .clip(CircleShape)
@@ -1048,7 +1456,7 @@ fun FinderScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Source Directory", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(strings.sourceDirectory, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
@@ -1059,7 +1467,7 @@ fun FinderScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(KagiriIcons.Extensions, contentDescription = null, tint = colors.cyan, modifier = Modifier.size(14.dp))
-                        Text("Extensions", color = colors.cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(strings.extensions, color = colors.cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -1071,7 +1479,7 @@ fun FinderScreen(
                 if (extraLangs.isNotEmpty()) {
                     item {
                         FilterPill(
-                            label = if (showMoreLangs) "Less" else "More \u25be",
+                            label = if (showMoreLangs) strings.less else "${strings.more} \u25be",
                             selected = lang in extraLangs,
                             onClick = { showMoreLangs = !showMoreLangs },
                         )
@@ -1086,7 +1494,7 @@ fun FinderScreen(
             if (selectedSourceId != null) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Showing pinned source only. Tap it again to clear.",
+                    strings.showingPinnedOnly,
                     color = colors.cyan,
                     fontSize = 11.sp,
                 )
@@ -1102,20 +1510,20 @@ fun FinderScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(KagiriIcons.Compass, contentDescription = null, tint = colors.cyan, modifier = Modifier.size(40.dp))
-                        Text("No sources installed", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                        Text(strings.noSourcesInstalled, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                         Text(
-                            "Install a source from Extensions to start browsing manga and novels.",
+                            strings.noSourcesHint,
                             color = colors.onSurfaceVariant,
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center,
                         )
-                        KagiriPrimaryButton(text = "Extensions", onClick = onOpenExtensions)
+                        KagiriPrimaryButton(text = strings.extensions, onClick = onOpenExtensions)
                     }
                 }
             }
         } else if (sources.isEmpty()) {
             item {
-                Text("No installed sources match these filters.", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                Text(strings.noSourcesMatch, color = colors.onSurfaceVariant, fontSize = 12.sp)
             }
         }
 
@@ -1130,9 +1538,7 @@ fun FinderScreen(
                         modifier = Modifier
                             .weight(1f)
                             .combinedClickable(
-                                onClick = {
-                                    selectedSourceId = if (selectedSourceId == src.id) null else src.id
-                                },
+                                onClick = { onBrowseSource(src) },
                                 onLongClick = { onTogglePin(src.id) },
                             ),
                         contentPadding = PaddingValues(14.dp),
@@ -1164,19 +1570,20 @@ fun FinderScreen(
                             }
                             Text(src.name, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "${sourceContentTypeLabel(src.contentType)} \u00b7 $saved saved",
+                                "${sourceContentTypeLabel(src.contentType)} \u00b7 $saved ${strings.saved}",
                                 color = colors.onSurfaceVariant,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                             )
                             if (src.id in pinnedSourceIds) {
-                                Text("Pinned", color = colors.cyan, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                Text(strings.pinned, color = colors.cyan, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
                 }
                 if (row.size == 1) Spacer(Modifier.weight(1f))
             }
+        }
         }
     }
 }
@@ -1206,6 +1613,7 @@ fun SettingsScreen(
     onOpenAbout: () -> Unit,
 ) {
     val colors = LocalKagiriColors.current
+    val strings = LocalKagiriStrings.current
 
     LazyColumn(
         modifier = Modifier
@@ -1215,57 +1623,57 @@ fun SettingsScreen(
             start = KagiriDimens.PageMargin,
             end = KagiriDimens.PageMargin,
             top = 12.dp,
-            bottom = 152.dp,
+            bottom = 120.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item {
-            Text("Settings", color = colors.onSurface, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Text("Reading, appearance and data", color = colors.onSurfaceVariant, fontSize = 12.sp)
+            Text(strings.settings, color = colors.onSurface, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text(strings.settingsSubtitle, color = colors.onSurfaceVariant, fontSize = 12.sp)
         }
 
         item {
-            SettingsGroupHeader("App", "Look, library and updates")
+            SettingsGroupHeader(strings.appGroup, strings.appGroupSubtitle)
             Spacer(Modifier.height(10.dp))
             KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
                 Column {
-                    SettingsNavRow("Appearance", appearanceSubtitle, KagiriIcons.Sparkles, onOpenAppearance)
+                    SettingsNavRow(strings.appearance, appearanceSubtitle, KagiriIcons.Sparkles, onOpenAppearance)
                     SettingsDivider()
-                    SettingsNavRow("Library", librarySubtitle, KagiriIcons.Library, onOpenLibrarySettings)
+                    SettingsNavRow(strings.library, librarySubtitle, KagiriIcons.Library, onOpenLibrarySettings)
                     SettingsDivider()
-                    SettingsNavRow("Updates", updatesSubtitle, KagiriIcons.Refresh, onOpenUpdates)
+                    SettingsNavRow(strings.updates, updatesSubtitle, KagiriIcons.Refresh, onOpenUpdates)
                     SettingsDivider()
-                    SettingsNavRow("Downloads", "Queue and history", KagiriIcons.Download, onOpenDownloads)
+                    SettingsNavRow(strings.downloads, strings.queueAndHistory, KagiriIcons.Download, onOpenDownloads)
                 }
             }
         }
 
         item {
-            SettingsGroupHeader("Reading", "Reader, tracker and translation")
+            SettingsGroupHeader(strings.readingGroup, strings.readingGroupSubtitle)
             Spacer(Modifier.height(10.dp))
             KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
                 Column {
-                    SettingsNavRow("Reader", readerSubtitle, KagiriIcons.BookOpen, onOpenReader)
+                    SettingsNavRow(strings.reader, readerSubtitle, KagiriIcons.BookOpen, onOpenReader)
                     SettingsDivider()
-                    SettingsNavRow("Tracker", trackerSubtitle, KagiriIcons.Tracker, onOpenTracker)
+                    SettingsNavRow(strings.tracker, trackerSubtitle, KagiriIcons.Tracker, onOpenTracker)
                     SettingsDivider()
-                    SettingsNavRow("Translation", translationSubtitle, KagiriIcons.Translate, onOpenTranslation)
+                    SettingsNavRow(strings.translation, translationSubtitle, KagiriIcons.Translate, onOpenTranslation)
                     SettingsDivider()
-                    SettingsNavRow("Glossary", glossarySubtitle, KagiriIcons.Library, onOpenGlossary)
+                    SettingsNavRow(strings.glossary, glossarySubtitle, KagiriIcons.Library, onOpenGlossary)
                 }
             }
         }
 
         item {
-            SettingsGroupHeader("System", "Network, storage and about")
+            SettingsGroupHeader(strings.systemGroup, strings.systemGroupSubtitle)
             Spacer(Modifier.height(10.dp))
             KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
                 Column {
-                    SettingsNavRow("Network", networkSubtitle, KagiriIcons.Globe, onOpenNetwork)
+                    SettingsNavRow(strings.network, networkSubtitle, KagiriIcons.Globe, onOpenNetwork)
                     SettingsDivider()
-                    SettingsNavRow("Data and storage", storageSubtitle, KagiriIcons.Database, onOpenDataStorage)
+                    SettingsNavRow(strings.dataAndStorage, storageSubtitle, KagiriIcons.Database, onOpenDataStorage)
                     SettingsDivider()
-                    SettingsNavRow("About", aboutSubtitle, KagiriIcons.Info, onOpenAbout)
+                    SettingsNavRow(strings.about, aboutSubtitle, KagiriIcons.Info, onOpenAbout)
                 }
             }
         }
@@ -1293,8 +1701,8 @@ private fun SettingsNavRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -1362,6 +1770,7 @@ fun BookCoverStub(
     title: String,
     isLightNovel: Boolean,
     modifier: Modifier = Modifier,
+    coverUrl: String? = null,
 ) {
     val colors = LocalKagiriColors.current
     val shape = RoundedCornerShape(14.dp)
@@ -1380,6 +1789,14 @@ fun BookCoverStub(
             .border(0.75.dp, colors.glassBorder, shape),
         contentAlignment = Alignment.Center,
     ) {
+        if (!coverUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = coverUrl,
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
         Icon(
             KagiriIcons.BookOpen,
             contentDescription = title,
@@ -1404,6 +1821,7 @@ fun BookCoverStub(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ManageExtensionsScreen(
     installedSourceIds: Set<String>,
@@ -1411,16 +1829,24 @@ fun ManageExtensionsScreen(
     onInstallSource: suspend (SourceCatalogEntry) -> Result<Unit>,
     onRemoveSource: suspend (String) -> Result<Unit>,
     onBack: () -> Unit,
+    installedSourceVersions: Map<String, String> = emptyMap(),
+    extensionRepositories: List<String> = emptyList(),
+    onAddRepository: (String) -> Result<String> = {
+        Result.failure(IllegalStateException("Repositories are not available"))
+    },
+    onRemoveRepository: (String) -> Unit = {},
+    onSideloadSource: (suspend (Uri) -> Result<SourceCatalogEntry>)? = null,
 ) {
     val colors = LocalKagiriColors.current
+    val strings = LocalKagiriStrings.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var lang by remember { mutableStateOf("All") }
+    var typeFilter by remember { mutableStateOf("All") }
+    var statusFilter by remember { mutableStateOf("All") }
+    var showFilters by remember { mutableStateOf(false) }
     var catalog by remember { mutableStateOf<List<SourceCatalogEntry>?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
-    var actionError by remember { mutableStateOf<String?>(null) }
-    var busyIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-
     fun loadCatalog() {
         loadError = null
         scope.launch {
@@ -1433,10 +1859,42 @@ fun ManageExtensionsScreen(
         }
     }
 
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var actionMessage by remember { mutableStateOf<String?>(null) }
+    var busyIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var repositories by remember(extensionRepositories) {
+        mutableStateOf(extensionRepositories)
+    }
+    var repositoryUrl by remember { mutableStateOf("") }
+    var checkingUpdates by remember { mutableStateOf(false) }
+    val sideloadLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        val sideload = onSideloadSource
+        if (uri != null && sideload != null) {
+            actionError = null
+            actionMessage = null
+            scope.launch {
+                sideload(uri)
+                    .onSuccess { entry ->
+                        actionMessage = "Installed ${entry.name} from file."
+                        loadCatalog()
+                    }
+                    .onFailure { error ->
+                        actionError = error.message ?: "Could not install the .lua file."
+                    }
+            }
+        }
+    }
+
+
     LaunchedEffect(Unit) { loadCatalog() }
 
     val visible = (catalog ?: emptyList()).filter { entry ->
         (lang == "All" || sourceLanguageLabel(entry.language) == lang) &&
+            (typeFilter == "All" || sourceContentTypeLabel(entry.contentType) == typeFilter) &&
+            (statusFilter == "All" ||
+                (statusFilter == "Installed") == (entry.id in installedSourceIds)) &&
             (query.isBlank() || entry.name.contains(query, ignoreCase = true))
     }
 
@@ -1466,18 +1924,18 @@ fun ManageExtensionsScreen(
                         .clickable(onClick = onBack),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(KagiriIcons.ArrowBack, contentDescription = "Back", tint = colors.onSurface, modifier = Modifier.size(20.dp))
+                    Icon(KagiriIcons.ArrowBack, contentDescription = strings.back, tint = colors.onSurface, modifier = Modifier.size(20.dp))
                 }
                 Column {
-                    Text("Manage Extensions", color = colors.onSurface, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                    Text("Repository and plugins", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                    Text(strings.manageExtensions, color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text(strings.repositoryAndPlugins, color = colors.onSurfaceVariant, fontSize = 12.sp)
                 }
             }
             Spacer(Modifier.height(14.dp))
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Search extensions", color = colors.onSurfaceVariant) },
+                placeholder = { Text(strings.searchExtensions, color = colors.onSurfaceVariant) },
                 leadingIcon = { Icon(KagiriIcons.Search, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
@@ -1496,13 +1954,18 @@ fun ManageExtensionsScreen(
                 listOf("All", "ID", "EN").forEach { code ->
                     FilterPill(label = code, selected = lang == code, onClick = { lang = code })
                 }
+                FilterPill(
+                    label = strings.filters,
+                    selected = typeFilter != "All" || statusFilter != "All",
+                    onClick = { showFilters = true },
+                )
             }
             Spacer(Modifier.height(6.dp))
             Text(
                 text = if (catalog == null) {
-                    "Installed (${installedSourceIds.size})"
+                    "${strings.installed} (${installedSourceIds.size})"
                 } else {
-                    "Installed (${installedSourceIds.size}) \u00b7 Repository (${catalog?.size ?: 0})"
+                    "${strings.installed} (${installedSourceIds.size}) \u00b7 ${strings.repository} (${catalog?.size ?: 0})"
                 },
                 color = colors.onSurfaceVariant,
                 fontSize = 12.sp,
@@ -1510,6 +1973,120 @@ fun ManageExtensionsScreen(
             if (actionError != null) {
                 Spacer(Modifier.height(6.dp))
                 Text(actionError.orEmpty(), color = colors.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (actionMessage != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(actionMessage.orEmpty(), color = colors.success, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterPill(
+                    label = if (checkingUpdates) "Checking..." else "Check updates",
+                    selected = false,
+                    onClick = {
+                        if (!checkingUpdates) {
+                            checkingUpdates = true
+                            actionError = null
+                            actionMessage = null
+                            scope.launch {
+                                onFetchCatalog()
+                                    .onSuccess { fresh ->
+                                        catalog = fresh
+                                        loadError = null
+                                        val updates = fresh.count { entry ->
+                                            val installedVersion =
+                                                installedSourceVersions[entry.id]
+                                            entry.id in installedSourceIds &&
+                                                !installedVersion.isNullOrBlank() &&
+                                                entry.version.isNotBlank() &&
+                                                entry.version != installedVersion
+                                        }
+                                        actionMessage = if (updates == 0) {
+                                            "All installed extensions are up to date."
+                                        } else {
+                                            "$updates extension update(s) available."
+                                        }
+                                    }
+                                    .onFailure { error ->
+                                        actionError = error.message
+                                            ?: "Could not check for extension updates."
+                                    }
+                                checkingUpdates = false
+                            }
+                        }
+                    },
+                )
+                if (onSideloadSource != null) {
+                    FilterPill(label = "Sideload .lua", selected = false) {
+                        sideloadLauncher.launch(arrayOf("*/*"))
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "Extension repositories",
+                color = colors.onSurface,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                "Add a repository index.yaml URL, or a base URL containing one.",
+                color = colors.onSurfaceVariant,
+                fontSize = 11.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = repositoryUrl,
+                onValueChange = { repositoryUrl = it },
+                placeholder = { Text("https://example.com/sources", color = colors.onSurfaceVariant) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.cyan.copy(alpha = 0.6f),
+                    unfocusedBorderColor = colors.glassBorder,
+                    focusedTextColor = colors.onSurface,
+                    unfocusedTextColor = colors.onSurface,
+                    focusedContainerColor = colors.glassSurface,
+                    unfocusedContainerColor = colors.glassSurface,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            FilterPill(label = "Add repository", selected = true) {
+                actionError = null
+                actionMessage = null
+                onAddRepository(repositoryUrl)
+                    .onSuccess { added ->
+                        if (added !in repositories) repositories = repositories + added
+                        repositoryUrl = ""
+                        actionMessage = "Repository added."
+                        loadCatalog()
+                    }
+                    .onFailure { error ->
+                        actionError = error.message ?: "Could not add the repository."
+                    }
+            }
+            repositories.forEach { repository ->
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        repository,
+                        color = colors.onSurfaceVariant,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilterPill(label = strings.remove, selected = false) {
+                        onRemoveRepository(repository)
+                        repositories = repositories - repository
+                        loadCatalog()
+                    }
+                }
             }
         }
 
@@ -1523,7 +2100,7 @@ fun ManageExtensionsScreen(
                     ) {
                         Spacer(Modifier.height(24.dp))
                         CircularProgressIndicator(color = colors.cyan)
-                        Text("Loading extensions...", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                        Text(strings.loadingExtensions, color = colors.onSurfaceVariant, fontSize = 12.sp)
                     }
                 }
             }
@@ -1536,7 +2113,7 @@ fun ManageExtensionsScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                "Could not load extensions",
+                                strings.couldNotLoadExtensions,
                                 color = colors.onSurface,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -1548,7 +2125,7 @@ fun ManageExtensionsScreen(
                                 fontSize = 12.sp,
                                 textAlign = TextAlign.Center,
                             )
-                            KagiriPrimaryButton(text = "Retry", onClick = { loadCatalog() })
+                            KagiriPrimaryButton(text = strings.retry, onClick = { loadCatalog() })
                         }
                     }
                 }
@@ -1557,9 +2134,9 @@ fun ManageExtensionsScreen(
                 item {
                     Text(
                         text = if ((catalog ?: emptyList()).isEmpty()) {
-                            "No extensions available yet."
+                            strings.noExtensionsAvailable
                         } else {
-                            "No extensions match your search."
+                            strings.noExtensionsMatch
                         },
                         color = colors.onSurfaceVariant,
                         fontSize = 12.sp,
@@ -1570,6 +2147,11 @@ fun ManageExtensionsScreen(
 
         items(visible, key = { it.id }) { src ->
             val installed = src.id in installedSourceIds
+            val installedVersion = installedSourceVersions[src.id]
+            val updateAvailable = installed &&
+                !installedVersion.isNullOrBlank() &&
+                src.version.isNotBlank() &&
+                src.version != installedVersion
             val busy = src.id in busyIds
             KagiriGlassSurface(
                 modifier = Modifier.fillMaxWidth(),
@@ -1603,27 +2185,324 @@ fun ManageExtensionsScreen(
                     }
                     FilterPill(
                         label = when {
-                            busy -> "Working..."
-                            installed -> "Remove"
-                            else -> "Install"
+                            busy -> strings.working
+                            updateAvailable -> "Update"
+                            installed -> strings.remove
+                            else -> strings.install
                         },
-                        selected = !installed && !busy,
+                        selected = (!installed || updateAvailable) && !busy,
                         onClick = {
                             if (!busy) {
                                 busyIds = busyIds + src.id
                                 actionError = null
+                                actionMessage = null
                                 scope.launch {
-                                    val result = if (installed) onRemoveSource(src.id) else onInstallSource(src)
-                                    result.onFailure { error ->
-                                        actionError = error.message
-                                            ?: if (installed) "Could not remove ${src.name}." else "Could not install ${src.name}."
+                                    val result = if (installed && !updateAvailable) {
+                                        onRemoveSource(src.id)
+                                    } else {
+                                        onInstallSource(src)
                                     }
+                                    result
+                                        .onSuccess {
+                                            if (updateAvailable) {
+                                                actionMessage =
+                                                    "Updated ${src.name} to ${src.version}."
+                                                loadCatalog()
+                                            }
+                                        }
+                                        .onFailure { error ->
+                                            actionError = error.message
+                                                ?: if (installed && !updateAvailable) {
+                                                    "Could not remove ${src.name}."
+                                                } else {
+                                                    "Could not install ${src.name}."
+                                                }
+                                        }
                                     busyIds = busyIds - src.id
                                 }
                             }
                         },
                     )
                 }
+            }
+        }
+    }
+
+    if (showFilters) {
+        ModalBottomSheet(
+            onDismissRequest = { showFilters = false },
+            sheetState = rememberModalBottomSheetState(),
+            containerColor = colors.backgroundDeep,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = KagiriDimens.PageMargin, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(strings.filters, color = colors.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(strings.typeLabel, color = colors.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("All", "Manga", "Novel").forEach { label ->
+                        FilterPill(label = label, selected = typeFilter == label, onClick = { typeFilter = label })
+                    }
+                }
+                Text(strings.languageLabel, color = colors.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("All", "ID", "EN", "JP").forEach { code ->
+                        FilterPill(label = code, selected = lang == code, onClick = { lang = code })
+                    }
+                }
+                Text(strings.statusLabel, color = colors.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("All", "Installed", "Not installed").forEach { label ->
+                        FilterPill(label = label, selected = statusFilter == label, onClick = { statusFilter = label })
+                    }
+                }
+                KagiriPrimaryButton(
+                    text = strings.done,
+                    onClick = { showFilters = false },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(20.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun SourceBrowseScreen(
+    entry: SourceCatalogEntry,
+    onBrowse: suspend (Int) -> Result<PagedResult<SourceBook>>,
+    onSearch: suspend (String, Int) -> Result<PagedResult<SourceBook>>,
+    onOpenSourceBook: suspend (SourceBook) -> Result<Long>,
+    onBookOpened: (Long) -> Unit,
+    onBack: () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    val strings = LocalKagiriStrings.current
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var books by remember { mutableStateOf<List<SourceBook>>(emptyList()) }
+    var page by remember { mutableIntStateOf(1) }
+    var hasNext by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var openingUrl by remember { mutableStateOf<String?>(null) }
+
+    fun load(targetPage: Int, searchQuery: String) {
+        loading = true
+        error = null
+        scope.launch {
+            val result = if (searchQuery.isBlank()) {
+                onBrowse(targetPage)
+            } else {
+                onSearch(searchQuery, targetPage)
+            }
+            result.onSuccess { paged ->
+                books = if (targetPage == 1) {
+                    paged.items
+                } else {
+                    (books + paged.items).distinctBy { it.url }
+                }
+                page = targetPage
+                hasNext = paged.hasNextPage
+            }.onFailure { failure ->
+                error = failure.message ?: "${strings.couldNotLoad} ${entry.name}"
+            }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(entry.id) { load(1, "") }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(
+            start = KagiriDimens.PageMargin,
+            end = KagiriDimens.PageMargin,
+            top = 12.dp,
+            bottom = 40.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(colors.glassSurface)
+                        .border(0.75.dp, colors.glassBorder, CircleShape)
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        KagiriIcons.ArrowBack,
+                        contentDescription = strings.back,
+                        tint = colors.onSurface,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Column {
+                    Text(
+                        entry.name,
+                        color = colors.onSurface,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        listOf(
+                            sourceLanguageLabel(entry.language),
+                            sourceContentTypeLabel(entry.contentType),
+                            sourceVersionLabel(entry.version),
+                        ).filter { it.isNotBlank() }.joinToString(" \u00b7 "),
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = {
+                    Text(
+                        "${strings.search} ${entry.name}...",
+                        color = colors.onSurfaceVariant,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        KagiriIcons.Search,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = {
+                    Text(
+                        strings.search,
+                        color = colors.cyan,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clickable { load(1, query.trim()) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.cyan.copy(alpha = 0.6f),
+                    unfocusedBorderColor = colors.glassBorder,
+                    focusedTextColor = colors.onSurface,
+                    unfocusedTextColor = colors.onSurface,
+                    focusedContainerColor = colors.glassSurface,
+                    unfocusedContainerColor = colors.glassSurface,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (error != null) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    error.orEmpty(),
+                    color = colors.danger,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(8.dp))
+                KagiriPrimaryButton(
+                    text = strings.retry,
+                    onClick = { load(1, query.trim()) },
+                )
+            }
+        }
+
+        if (loading && books.isEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Spacer(Modifier.height(24.dp))
+                    CircularProgressIndicator(color = colors.cyan)
+                    Text(strings.loading, color = colors.onSurfaceVariant, fontSize = 12.sp)
+                }
+            }
+        } else if (!loading && books.isEmpty() && error == null) {
+            item {
+                Text(
+                    "${strings.noTitlesReturned} ${entry.name}.",
+                    color = colors.onSurfaceVariant,
+                    fontSize = 13.sp,
+                )
+            }
+        }
+
+        items(books.chunked(3), key = { row -> row.joinToString { it.url } }) { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                row.forEach { book ->
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(enabled = openingUrl == null) {
+                                openingUrl = book.url
+                                scope.launch {
+                                    onOpenSourceBook(book)
+                                        .onSuccess { bookId -> onBookOpened(bookId) }
+                                        .onFailure { failure ->
+                                            error = failure.message
+                                                ?: "${strings.couldNotLoad} ${book.title}"
+                                        }
+                                    openingUrl = null
+                                }
+                            },
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        BookCoverStub(
+                            title = book.title,
+                            isLightNovel = entry.contentType.contains("novel", ignoreCase = true),
+                            coverUrl = book.coverUrl,
+                            modifier = Modifier.fillMaxWidth().height(150.dp),
+                        )
+                        Text(
+                            book.title,
+                            color = colors.onSurface,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (openingUrl == book.url) {
+                            Text(
+                                strings.loading,
+                                color = colors.cyan,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                }
+                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+
+        if (hasNext && !loading) {
+            item {
+                KagiriPrimaryButton(
+                    text = strings.loadMore,
+                    onClick = { load(page + 1, query.trim()) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

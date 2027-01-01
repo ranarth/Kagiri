@@ -29,6 +29,7 @@ import ranarth.kagiri.ui.components.KagiriBlurSource
 import ranarth.kagiri.ui.components.KagiriGlassSurface
 import ranarth.kagiri.ui.components.KagiriIcons
 import ranarth.kagiri.ui.theme.KagiriDimens
+import ranarth.kagiri.ui.LocalKagiriStrings
 import ranarth.kagiri.ui.theme.LocalKagiriColors
 
 enum class KagiriTab(val label: String, val icon: ImageVector) {
@@ -55,6 +56,7 @@ sealed interface KagiriRoute {
     data object SettingsTracker : KagiriRoute
     data object Downloads : KagiriRoute
     data object ManageExtensions : KagiriRoute
+    data class SourceBrowse(val sourceId: String) : KagiriRoute
 }
 
 @Composable
@@ -64,7 +66,8 @@ fun KagiriBottomNav(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalKagiriColors.current
-    val shape = RoundedCornerShape(28.dp)
+    val strings = LocalKagiriStrings.current
+    val shape = RoundedCornerShape(24.dp)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -74,10 +77,12 @@ fun KagiriBottomNav(
         KagiriGlassSurface(
             modifier = Modifier.fillMaxWidth(),
             shape = shape,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
             blurSource = KagiriBlurSource.CONTENT,
-            blurRadius = 32.dp,
-            tintAlpha = 0.62f,
+            blurRadius = 16.dp,
+            tintAlpha = 0.45f,
+            frostingAlphaFactor = 0.25f,
+            borderWidth = 1.dp,
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -87,10 +92,16 @@ fun KagiriBottomNav(
                 KagiriTab.entries.forEach { tab ->
                     val selected = tab == activeTab
                     val tint = if (selected) colors.cyan else colors.onSurfaceVariant
+                    val label = when (tab) {
+                        KagiriTab.DASHBOARD -> strings.home
+                        KagiriTab.LIBRARY -> strings.library
+                        KagiriTab.FINDER -> strings.finder
+                        KagiriTab.SETTINGS -> strings.settings
+                    }
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(18.dp))
                             .background(
                                 if (selected) {
                                     Brush.horizontalGradient(
@@ -106,23 +117,23 @@ fun KagiriBottomNav(
                             .border(
                                 width = 0.75.dp,
                                 color = if (selected) colors.activeBorder else Color.Transparent,
-                                shape = RoundedCornerShape(20.dp),
+                                shape = RoundedCornerShape(18.dp),
                             )
                             .clickable { onSelectTab(tab) }
-                            .padding(vertical = 8.dp),
+                            .padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Icon(
                             imageVector = tab.icon,
-                            contentDescription = tab.label,
+                            contentDescription = label,
                             tint = tint,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                         Text(
-                            text = tab.label,
+                            text = label,
                             color = tint,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                         )

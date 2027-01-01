@@ -130,9 +130,161 @@ class KagiriSettingsStore(context: Context) {
         get() = prefs.getInt(KEY_GOAL_REMINDER_MINUTE, 0)
         set(value) = prefs.edit().putInt(KEY_GOAL_REMINDER_MINUTE, value.coerceIn(0, 59)).apply()
 
+    var cloudflareBypass: Boolean
+        get() = prefs.getBoolean(KEY_CLOUDFLARE_BYPASS, false)
+        set(value) = prefs.edit().putBoolean(KEY_CLOUDFLARE_BYPASS, value).apply()
+
+    var coverBackfill: Boolean
+        get() = prefs.getBoolean(KEY_COVER_BACKFILL, false)
+        set(value) = prefs.edit().putBoolean(KEY_COVER_BACKFILL, value).apply()
+
+    var trackerSyncMode: String
+        get() = prefs.getString(KEY_TRACKER_SYNC, "after_reading") ?: ""
+        set(value) = prefs.edit().putString(KEY_TRACKER_SYNC, value).apply()
+
+    var translationEnabled: Boolean
+        get() = prefs.getBoolean(KEY_TRANSLATION_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_TRANSLATION_ENABLED, value).apply()
+
+    var translationFallbackProvider: String
+        get() = prefs.getString(KEY_TRANSLATION_FALLBACK, "off") ?: ""
+        set(value) = prefs.edit().putString(KEY_TRANSLATION_FALLBACK, value).apply()
+
+    var translationEndpoint: String
+        get() = prefs.getString(KEY_TRANSLATION_ENDPOINT, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_TRANSLATION_ENDPOINT, value).apply()
+
+    var translationModel: String
+        get() = prefs.getString(KEY_TRANSLATION_MODEL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_TRANSLATION_MODEL, value).apply()
+
+    var translationFallbackModels: String
+        get() = prefs.getString(KEY_TRANSLATION_FALLBACK_MODELS, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_TRANSLATION_FALLBACK_MODELS, value).apply()
+
+    var translationResponsePath: String
+        get() = prefs.getString(KEY_TRANSLATION_RESPONSE_PATH, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_TRANSLATION_RESPONSE_PATH, value).apply()
+
+    var deepThinkingLevel: String
+        get() = prefs.getString(KEY_DEEP_THINKING_LEVEL, "off") ?: ""
+        set(value) = prefs.edit().putString(KEY_DEEP_THINKING_LEVEL, value).apply()
+
+    var translationTuningJson: String
+        get() = prefs.getString(KEY_TRANSLATION_TUNING_JSON, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_TRANSLATION_TUNING_JSON, value).apply()
+
+    var translationPrompt: String
+        get() = prefs.getString(KEY_TRANSLATION_PROMPT, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_TRANSLATION_PROMPT, value).apply()
+
+    var promptEnglishNames: Boolean
+        get() = prefs.getBoolean(KEY_PROMPT_ENGLISH_NAMES, true)
+        set(value) = prefs.edit().putBoolean(KEY_PROMPT_ENGLISH_NAMES, value).apply()
+
+    var translationTimeoutSeconds: Int
+        get() = prefs.getInt(KEY_TRANSLATION_TIMEOUT, 180)
+        set(value) = prefs.edit().putInt(KEY_TRANSLATION_TIMEOUT, value).apply()
+
+    var translationRetryAttempts: Int
+        get() = prefs.getInt(KEY_TRANSLATION_RETRIES, 6)
+        set(value) = prefs.edit().putInt(KEY_TRANSLATION_RETRIES, value).apply()
+
+    var translationCharsPerRequest: Int
+        get() = prefs.getInt(KEY_TRANSLATION_CHARS, 0)
+        set(value) = prefs.edit().putInt(KEY_TRANSLATION_CHARS, value).apply()
+
+    var translationParallelRequests: Int
+        get() = prefs.getInt(KEY_TRANSLATION_PARALLEL, 2)
+        set(value) = prefs.edit().putInt(KEY_TRANSLATION_PARALLEL, value).apply()
+
+    var limitTemplate: String
+        get() = prefs.getString(KEY_LIMIT_TEMPLATE, "Default") ?: ""
+        set(value) = prefs.edit().putString(KEY_LIMIT_TEMPLATE, value).apply()
+
+    var readingTranslationMode: String
+        get() = prefs.getString(KEY_READING_TRANSLATION_MODE, "off") ?: ""
+        set(value) = prefs.edit().putString(KEY_READING_TRANSLATION_MODE, value).apply()
+
+    var mangaTranslationMode: String
+        get() = prefs.getString(KEY_MANGA_TRANSLATION_MODE, "per_page") ?: ""
+        set(value) = prefs.edit().putString(KEY_MANGA_TRANSLATION_MODE, value).apply()
+
+    var pagesAhead: Int
+        get() = prefs.getInt(KEY_PAGES_AHEAD, 4)
+        set(value) = prefs.edit().putInt(KEY_PAGES_AHEAD, value).apply()
+
+    var updatesNotify: Boolean
+        get() = prefs.getBoolean(KEY_UPDATES_NOTIFY, true)
+        set(value) = prefs.edit().putBoolean(KEY_UPDATES_NOTIFY, value).apply()
+
+    var librarySort: String
+        get() = prefs.getString(KEY_LIBRARY_SORT, "recent") ?: ""
+        set(value) = prefs.edit().putString(KEY_LIBRARY_SORT, value).apply()
+
+    var mangaReadingMode: String
+        get() = prefs.getString(KEY_MANGA_READING_MODE, "webtoon") ?: ""
+        set(value) = prefs.edit().putString(KEY_MANGA_READING_MODE, value).apply()
+
+    var mangaMargins: String
+        get() = prefs.getString(KEY_MANGA_MARGINS, "none") ?: ""
+        set(value) = prefs.edit().putString(KEY_MANGA_MARGINS, value).apply()
+
+    var mangaPageCounter: Boolean
+        get() = prefs.getBoolean(KEY_MANGA_PAGE_COUNTER, true)
+        set(value) = prefs.edit().putBoolean(KEY_MANGA_PAGE_COUNTER, value).apply()
+
+    var mangaFloatingNav: Boolean
+        get() = prefs.getBoolean(KEY_MANGA_FLOATING_NAV, true)
+        set(value) = prefs.edit().putBoolean(KEY_MANGA_FLOATING_NAV, value).apply()
+
+    var mangaDoubleTap: String
+        get() = prefs.getString(KEY_MANGA_DOUBLE_TAP, "zoom") ?: ""
+        set(value) = prefs.edit().putString(KEY_MANGA_DOUBLE_TAP, value).apply()
+
+    var mangaImageBrightness: Int
+        get() = prefs.getInt(KEY_MANGA_BRIGHTNESS, 100)
+        set(value) = prefs.edit().putInt(KEY_MANGA_BRIGHTNESS, value).apply()
+
+    var mangaColorFilter: String
+        get() = prefs.getString(KEY_MANGA_COLOR_FILTER, "none") ?: ""
+        set(value) = prefs.edit().putString(KEY_MANGA_COLOR_FILTER, value).apply()
+
+    var mangaFullscreen: Boolean
+        get() = prefs.getBoolean(KEY_MANGA_FULLSCREEN, false)
+        set(value) = prefs.edit().putBoolean(KEY_MANGA_FULLSCREEN, value).apply()
+
+    var novelProgressBarEnabled: Boolean
+        get() = prefs.getBoolean(KEY_NOVEL_PROGRESS_BAR, false)
+        set(value) = prefs.edit().putBoolean(KEY_NOVEL_PROGRESS_BAR, value).apply()
+
+    var novelTtsSpeechRatePercent: Int
+        get() = prefs.getInt(KEY_NOVEL_TTS_RATE, 100)
+        set(value) = prefs.edit().putInt(KEY_NOVEL_TTS_RATE, value.coerceIn(50, 200)).apply()
+
+    var readerFontFamily: String
+        get() = prefs.getString(KEY_READER_FONT_FAMILY, "default") ?: "default"
+        set(value) = prefs.edit().putString(KEY_READER_FONT_FAMILY, value).apply()
+
+    var readerParagraphSpacingDp: Int
+        get() = prefs.getInt(KEY_READER_PARAGRAPH_SPACING, 16)
+        set(value) = prefs.edit().putInt(KEY_READER_PARAGRAPH_SPACING, value.coerceIn(4, 40)).apply()
+
     var pinnedSources: Set<String>
         get() = prefs.getStringSet(KEY_PINNED_SOURCES, emptySet()) ?: emptySet()
         set(value) = prefs.edit().putStringSet(KEY_PINNED_SOURCES, value).apply()
+
+    var extensionRepositories: Set<String>
+        get() = prefs.getStringSet(KEY_EXTENSION_REPOSITORIES, emptySet()) ?: emptySet()
+        set(value) = prefs.edit().putStringSet(KEY_EXTENSION_REPOSITORIES, value).apply()
+
+    var installedSourceVersions: Set<String>
+        get() = prefs.getStringSet(KEY_INSTALLED_SOURCE_VERSIONS, emptySet()) ?: emptySet()
+        set(value) = prefs.edit().putStringSet(KEY_INSTALLED_SOURCE_VERSIONS, value).apply()
+
+    var sideloadedSourceEntries: Set<String>
+        get() = prefs.getStringSet(KEY_SIDELOADED_SOURCE_ENTRIES, emptySet()) ?: emptySet()
+        set(value) = prefs.edit().putStringSet(KEY_SIDELOADED_SOURCE_ENTRIES, value).apply()
 
     private inline fun <reified T : Enum<T>> enumOrDefault(name: String?, default: T): T =
         enumValues<T>().firstOrNull { it.name == name } ?: default
@@ -168,6 +320,44 @@ class KagiriSettingsStore(context: Context) {
         const val KEY_GOAL_REMINDER = "reading_goal_reminder"
         const val KEY_GOAL_REMINDER_HOUR = "reading_goal_reminder_hour"
         const val KEY_GOAL_REMINDER_MINUTE = "reading_goal_reminder_minute"
+        const val KEY_CLOUDFLARE_BYPASS = "cloudflare_bypass"
+        const val KEY_COVER_BACKFILL = "cover_backfill"
+        const val KEY_TRACKER_SYNC = "tracker_sync_mode"
+        const val KEY_TRANSLATION_ENABLED = "translation_enabled"
+        const val KEY_TRANSLATION_FALLBACK = "translation_fallback_provider"
+        const val KEY_TRANSLATION_ENDPOINT = "translation_endpoint"
+        const val KEY_TRANSLATION_MODEL = "translation_model"
+        const val KEY_TRANSLATION_FALLBACK_MODELS = "translation_fallback_models"
+        const val KEY_TRANSLATION_RESPONSE_PATH = "translation_response_path"
+        const val KEY_DEEP_THINKING_LEVEL = "deep_thinking_level"
+        const val KEY_TRANSLATION_TUNING_JSON = "translation_tuning_json"
+        const val KEY_TRANSLATION_PROMPT = "translation_prompt"
+        const val KEY_PROMPT_ENGLISH_NAMES = "prompt_english_names"
+        const val KEY_TRANSLATION_TIMEOUT = "translation_timeout_seconds"
+        const val KEY_TRANSLATION_RETRIES = "translation_retry_attempts"
+        const val KEY_TRANSLATION_CHARS = "translation_chars_per_request"
+        const val KEY_TRANSLATION_PARALLEL = "translation_parallel_requests"
+        const val KEY_LIMIT_TEMPLATE = "limit_template"
+        const val KEY_READING_TRANSLATION_MODE = "reading_translation_mode"
+        const val KEY_MANGA_TRANSLATION_MODE = "manga_translation_mode"
+        const val KEY_PAGES_AHEAD = "pages_ahead"
+        const val KEY_UPDATES_NOTIFY = "updates_notify"
+        const val KEY_LIBRARY_SORT = "library_sort"
+        const val KEY_MANGA_READING_MODE = "manga_reading_mode"
+        const val KEY_MANGA_MARGINS = "manga_margins"
+        const val KEY_MANGA_PAGE_COUNTER = "manga_page_counter"
+        const val KEY_MANGA_FLOATING_NAV = "manga_floating_nav"
+        const val KEY_MANGA_DOUBLE_TAP = "manga_double_tap"
+        const val KEY_MANGA_BRIGHTNESS = "manga_image_brightness"
+        const val KEY_MANGA_COLOR_FILTER = "manga_color_filter"
+        const val KEY_MANGA_FULLSCREEN = "manga_fullscreen"
         const val KEY_PINNED_SOURCES = "pinned_sources"
+        const val KEY_EXTENSION_REPOSITORIES = "extension_repositories"
+        const val KEY_INSTALLED_SOURCE_VERSIONS = "installed_source_versions"
+        const val KEY_SIDELOADED_SOURCE_ENTRIES = "sideloaded_source_entries"
+        const val KEY_NOVEL_PROGRESS_BAR = "novel_progress_bar_enabled"
+        const val KEY_NOVEL_TTS_RATE = "novel_tts_speech_rate_percent"
+        const val KEY_READER_FONT_FAMILY = "reader_font_family"
+        const val KEY_READER_PARAGRAPH_SPACING = "reader_paragraph_spacing_dp"
     }
 }

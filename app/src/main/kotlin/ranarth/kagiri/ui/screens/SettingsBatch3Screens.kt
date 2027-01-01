@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,8 +54,11 @@ import android.graphics.BitmapFactory
 import java.io.File
 import ranarth.kagiri.BuildConfig
 import ranarth.kagiri.core.KagiriSettingsStore
+import ranarth.kagiri.core.scheduleUpdatesCheck
 import ranarth.kagiri.ui.components.KagiriGlassSurface
+import ranarth.kagiri.ui.components.KagiriLogo
 import ranarth.kagiri.ui.components.KagiriIcons
+import kotlinx.coroutines.launch
 import ranarth.kagiri.ui.components.KagiriPrimaryButton
 import ranarth.kagiri.ui.theme.GlassBlurMode
 import ranarth.kagiri.ui.theme.KagiriBackgroundMode
@@ -85,7 +89,7 @@ private fun Batch3Header(title: String, subtitle: String, onBack: () -> Unit) {
             Icon(KagiriIcons.ArrowBack, contentDescription = "Back", tint = colors.onSurface, modifier = Modifier.size(20.dp))
         }
         Column {
-            Text(title, color = colors.onSurface, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Text(title, color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text(subtitle, color = colors.onSurfaceVariant, fontSize = 12.sp)
         }
     }
@@ -133,6 +137,7 @@ fun AppearanceSettingsScreen(
     onGlassBlurModeChange: (GlassBlurMode) -> Unit,
     onScaleChange: () -> Unit,
     onCustomBackgroundChange: (String) -> Unit,
+    onLanguageChange: (String) -> Unit = {},
     onBack: () -> Unit,
 ) {
     val colors = LocalKagiriColors.current
@@ -210,6 +215,7 @@ fun AppearanceSettingsScreen(
                                         .clickable {
                                             language = code
                                             settingsStore.appLanguage = code
+                                            onLanguageChange(code)
                                             showLanguages = false
                                         }
                                         .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -222,7 +228,7 @@ fun AppearanceSettingsScreen(
                                 }
                             }
                             Text(
-                                "Interface strings follow this choice as translations are added.",
+                                "Interface language applies immediately.",
                                 color = colors.onSurfaceVariant,
                                 fontSize = 11.sp,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -260,8 +266,8 @@ fun AppearanceSettingsScreen(
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             items(KagiriThemeMode.entries) { mode ->
                                 ThemePreviewCard(
-                                    label = if (mode == KagiriThemeMode.FROSTED_DARK) "iOS Dark Glass" else "iOS Frosted Glass",
-                                    dark = mode == KagiriThemeMode.FROSTED_DARK,
+                                    label = when (mode) { KagiriThemeMode.FROSTED_DARK -> "iOS Dark Glass"; KagiriThemeMode.FROSTED_LIGHT -> "iOS Frosted Glass"; KagiriThemeMode.SYSTEM -> "System" },
+                                    dark = mode != KagiriThemeMode.FROSTED_LIGHT,
                                     selected = themeMode == mode,
                                     onClick = { onThemeModeChange(mode) },
                                 )
@@ -454,6 +460,7 @@ fun LibrarySettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
     val colors = LocalKagiriColors.current
     var columns by remember { mutableIntStateOf(settingsStore.libraryColumns) }
     var viewMode by remember { mutableStateOf(settingsStore.libraryViewMode) }
+    var sort by remember { mutableStateOf(settingsStore.librarySort) }
     Column(modifier = Modifier.fillMaxSize()) {
         Batch3Header("Library", "Grid and layout", onBack)
         LazyColumn(
@@ -476,6 +483,15 @@ fun LibrarySettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                             }
                         }
                         Text("Columns", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Default sort", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("recent" to "Recent", "title" to "Title", "source" to "Source").forEach { (value, label) ->
+                                FilterPill(label, sort == value) {
+                                    sort = value
+                                    settingsStore.librarySort = value
+                                }
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(2, 3, 4).forEach { value ->
                                 FilterPill("$value columns", columns == value) {
@@ -494,8 +510,10 @@ fun LibrarySettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
 @Composable
 fun UpdatesSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit) {
     val colors = LocalKagiriColors.current
+    val context = LocalContext.current
     var interval by remember { mutableIntStateOf(settingsStore.updatesIntervalHours) }
     var autoCheck by remember { mutableStateOf(settingsStore.updatesAutoCheck) }
+    var notify by remember { mutableStateOf(settingsStore.updatesNotify) }
     Column(modifier = Modifier.fillMaxSize()) {
         Batch3Header("Updates", "Library chapter checks", onBack)
         LazyColumn(
@@ -517,6 +535,7 @@ fun UpdatesSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                 onCheckedChange = {
                                     autoCheck = it
                                     settingsStore.updatesAutoCheck = it
+                                    scheduleUpdatesCheck(context)
                                 },
                             )
                         }
@@ -526,11 +545,19 @@ fun UpdatesSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                 FilterPill("Every ${hours}h", interval == hours) {
                                     interval = hours
                                     settingsStore.updatesIntervalHours = hours
+                                    scheduleUpdatesCheck(context)
                                 }
                             }
                         }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Notify on new chapters", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Send a notification when updates are found", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                            }
+                            Switch(checked = notify, onCheckedChange = { notify = it; settingsStore.updatesNotify = it })
+                        }
                         Text(
-                            "Chapter checks run once installed sources can browse. Your schedule is saved now.",
+                            "Checks run in the background for installed sources in your library.",
                             color = colors.onSurfaceVariant,
                             fontSize = 11.sp,
                         )
@@ -603,6 +630,72 @@ fun ReaderSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit)
                     }
                 }
             }
+
+            item {
+                var mangaMode by remember { mutableStateOf(settingsStore.mangaReadingMode) }
+                var margins by remember { mutableStateOf(settingsStore.mangaMargins) }
+                var pageCounter by remember { mutableStateOf(settingsStore.mangaPageCounter) }
+                var floatingNav by remember { mutableStateOf(settingsStore.mangaFloatingNav) }
+                var doubleTap by remember { mutableStateOf(settingsStore.mangaDoubleTap) }
+                var brightness by remember { mutableIntStateOf(settingsStore.mangaImageBrightness) }
+                var colorFilter by remember { mutableStateOf(settingsStore.mangaColorFilter) }
+                var fullscreen by remember { mutableStateOf(settingsStore.mangaFullscreen) }
+                SectionTitle("Manga reader", "Defaults for the manga Settings sheet")
+                Spacer(Modifier.height(10.dp))
+                KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Reading mode", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("webtoon" to "Webtoon", "paged" to "Paged").forEach { (value, label) ->
+                                FilterPill(label, mangaMode == value) { mangaMode = value; settingsStore.mangaReadingMode = value }
+                            }
+                        }
+                        Text("Double tap", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("zoom" to "Zoom", "nothing" to "Nothing").forEach { (value, label) ->
+                                FilterPill(label, doubleTap == value) { doubleTap = value; settingsStore.mangaDoubleTap = value }
+                            }
+                        }
+                        Text("Margins", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("none" to "None", "small" to "Small", "medium" to "Medium", "large" to "Large").forEach { (value, label) ->
+                                FilterPill(label, margins == value) { margins = value; settingsStore.mangaMargins = value }
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Page counter", color = colors.onSurface, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = pageCounter, onCheckedChange = { pageCounter = it; settingsStore.mangaPageCounter = it })
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Floating Navigation", color = colors.onSurface, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = floatingNav, onCheckedChange = { floatingNav = it; settingsStore.mangaFloatingNav = it })
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Image brightness", color = colors.onSurface, fontSize = 14.sp)
+                            Text("$brightness%", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                        }
+                        Slider(
+                            value = brightness.toFloat(),
+                            onValueChange = { brightness = it.toInt(); settingsStore.mangaImageBrightness = brightness },
+                            valueRange = 50f..150f,
+                            colors = SliderDefaults.colors(thumbColor = Color(0xFFF5F7FF), activeTrackColor = colors.indigo, inactiveTrackColor = colors.glassBorder),
+                        )
+                        Text("Color filter", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("none" to "None", "grayscale" to "Grayscale", "sepia" to "Sepia", "invert" to "Invert").forEach { (value, label) ->
+                                FilterPill(label, colorFilter == value) { colorFilter = value; settingsStore.mangaColorFilter = value }
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Fullscreen", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Hide system bars while the menu is closed", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                            }
+                            Switch(checked = fullscreen, onCheckedChange = { fullscreen = it; settingsStore.mangaFullscreen = it })
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -624,19 +717,27 @@ fun formatStorageSize(bytes: Long): String = when {
 }
 
 @Composable
-fun DataStorageSettingsScreen(onBack: () -> Unit) {
+fun DataStorageSettingsScreen(
+    settingsStore: KagiriSettingsStore,
+    onBack: () -> Unit,
+    onExportBackupData: (suspend () -> Result<String>)? = null,
+    onImportBackupData: (suspend (String) -> Result<String>)? = null,
+) {
     val colors = LocalKagiriColors.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var refreshTick by remember { mutableIntStateOf(0) }
     val categories = remember(refreshTick) {
         listOf(
             "Cache" to directorySize(context.cacheDir),
-            "Downloads and imports" to directorySize(File(context.filesDir, "books")),
+            "Downloads and imports" to directorySize(File(context.filesDir, "imports")) + directorySize(File(context.filesDir, "downloads")),
             "Source plugins" to directorySize(File(context.filesDir, "sources")),
+            "Kagiri Vision models" to directorySize(File(context.filesDir, "models")),
             "Backgrounds" to directorySize(File(context.filesDir, "backgrounds")),
             "Other app data" to (directorySize(context.filesDir) -
-                directorySize(File(context.filesDir, "books")) -
+                directorySize(File(context.filesDir, "imports")) - directorySize(File(context.filesDir, "downloads")) -
                 directorySize(File(context.filesDir, "sources")) -
+                directorySize(File(context.filesDir, "models")) -
                 directorySize(File(context.filesDir, "backgrounds"))).coerceAtLeast(0L),
         )
     }
@@ -689,6 +790,88 @@ fun DataStorageSettingsScreen(onBack: () -> Unit) {
                     color = colors.onSurfaceVariant,
                     fontSize = 11.sp,
                 )
+                Spacer(Modifier.height(20.dp))
+                SectionTitle("Backup", "Export or restore library, glossary and settings")
+                Spacer(Modifier.height(10.dp))
+                var backupMessage by remember { mutableStateOf<String?>(null) }
+                val exportLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.CreateDocument("application/json"),
+                ) { uri: Uri? ->
+                    if (uri != null) {
+                        scope.launch {
+                            backupMessage = runCatching {
+                                val settingsJson = org.json.JSONObject()
+                                settingsJson.put("theme", settingsStore.themeMode.name)
+                                settingsJson.put("background", settingsStore.backgroundMode.name)
+                                settingsJson.put("glassBlur", settingsStore.glassBlurMode.name)
+                                settingsJson.put("language", settingsStore.appLanguage)
+                                settingsJson.put("textScale", settingsStore.textScalePercent)
+                                settingsJson.put("uiScale", settingsStore.uiScalePercent)
+                                settingsJson.put("libraryColumns", settingsStore.libraryColumns)
+                                settingsJson.put("libraryView", settingsStore.libraryViewMode)
+                                settingsJson.put("librarySort", settingsStore.librarySort)
+                                settingsJson.put("readingGoal", settingsStore.readingGoalMinutes)
+                                settingsJson.put("dohProvider", settingsStore.dohProvider.name)
+                                settingsJson.put("customDohUrl", settingsStore.customDohUrl)
+                                settingsJson.put("translationProvider", settingsStore.translationProvider)
+                                settingsJson.put("translationSource", settingsStore.translationSourceLang)
+                                settingsJson.put("translationTarget", settingsStore.translationTargetLang)
+                                val json = onExportBackupData?.invoke()
+                                    ?.getOrThrow()
+                                    ?.let { org.json.JSONObject(it) }
+                                    ?: settingsJson
+                                if (json !== settingsJson) json.put("settings", settingsJson)
+                                context.contentResolver.openOutputStream(uri)?.use { out ->
+                                    out.write(json.toString(2).toByteArray())
+                                } ?: error("Could not write backup")
+                                "Backup exported."
+                            }.getOrElse { "Export failed: ${it.message}" }
+                        }
+                    }
+                }
+                val importLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocument(),
+                ) { uri: Uri? ->
+                    if (uri != null) {
+                        scope.launch {
+                            backupMessage = runCatching {
+                                val text = context.contentResolver.openInputStream(uri)
+                                    ?.bufferedReader()?.readText() ?: error("Could not read backup")
+                                val root = org.json.JSONObject(text)
+                                val dataMessage = if (root.optString("format") == "kagiri-backup") {
+                                    onImportBackupData?.invoke(text)?.getOrThrow()
+                                        ?: error("Backup restore is not available")
+                                } else {
+                                    null
+                                }
+                                val json = root.optJSONObject("settings") ?: root
+                                json.optString("language").takeIf { it.isNotBlank() }?.let { settingsStore.appLanguage = it }
+                                if (json.has("textScale")) settingsStore.textScalePercent = json.optInt("textScale", 100)
+                                if (json.has("uiScale")) settingsStore.uiScalePercent = json.optInt("uiScale", 100)
+                                if (json.has("libraryColumns")) settingsStore.libraryColumns = json.optInt("libraryColumns", 3)
+                                json.optString("libraryView").takeIf { it.isNotBlank() }?.let { settingsStore.libraryViewMode = it }
+                                json.optString("librarySort").takeIf { it.isNotBlank() }?.let { settingsStore.librarySort = it }
+                                if (json.has("readingGoal")) settingsStore.readingGoalMinutes = json.optInt("readingGoal", 45)
+                                if (json.has("customDohUrl")) settingsStore.customDohUrl = json.optString("customDohUrl")
+                                json.optString("translationProvider").takeIf { it.isNotBlank() }?.let { settingsStore.translationProvider = it }
+                                json.optString("translationSource").takeIf { it.isNotBlank() }?.let { settingsStore.translationSourceLang = it }
+                                json.optString("translationTarget").takeIf { it.isNotBlank() }?.let { settingsStore.translationTargetLang = it }
+                                listOfNotNull(
+                                    dataMessage,
+                                    "Settings restored. Reopen Settings to see the values.",
+                                ).joinToString(" ")
+                            }.getOrElse { "Restore failed: ${it.message}" }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    KagiriPrimaryButton(text = "Export backup", onClick = { exportLauncher.launch("kagiri-backup.json") }, modifier = Modifier.weight(1f))
+                    KagiriPrimaryButton(text = "Restore backup", onClick = { importLauncher.launch(arrayOf("application/json")) }, modifier = Modifier.weight(1f))
+                }
+                if (backupMessage != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(backupMessage.orEmpty(), color = colors.onSurfaceVariant, fontSize = 11.sp)
+                }
             }
         }
     }
@@ -711,15 +894,7 @@ fun AboutSettingsScreen(onBack: () -> Unit) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(Brush.linearGradient(listOf(colors.indigo, colors.cyan))),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("K", color = Color(0xFF0A0E1B), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
-                        }
+                        KagiriLogo(size = 72.dp)
                         Text("Kagiri", color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         Text(
                             "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
@@ -732,15 +907,51 @@ fun AboutSettingsScreen(onBack: () -> Unit) {
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center,
                         )
+                        var updateMessage by remember { mutableStateOf<String?>(null) }
+                        var checking by remember { mutableStateOf(false) }
+                        val scope = androidx.compose.runtime.rememberCoroutineScope()
                         KagiriPrimaryButton(
-                            text = "Check updates",
+                            text = if (checking) "Checking\u2026" else "Check updates",
                             onClick = {
+                                if (!checking) {
+                                    checking = true
+                                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        val message = runCatching {
+                                            val conn = java.net.URL(
+                                                "https://api.github.com/repos/ranarth/Kagiri/releases/latest",
+                                            ).openConnection() as java.net.HttpURLConnection
+                                            conn.setRequestProperty("Accept", "application/vnd.github+json")
+                                            conn.connectTimeout = 15000
+                                            conn.readTimeout = 15000
+                                            if (conn.responseCode == 404) {
+                                                "No release published yet. You are on v${BuildConfig.VERSION_NAME}."
+                                            } else {
+                                                val body = conn.inputStream.bufferedReader().readText()
+                                                val tag = org.json.JSONObject(body).optString("tag_name")
+                                                if (tag.isBlank()) "Could not read the latest release."
+                                                else "Latest release: $tag \u00b7 You are on v${BuildConfig.VERSION_NAME}."
+                                            }
+                                        }.getOrElse { "Update check failed: ${it.message}" }
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                            updateMessage = message
+                                            checking = false
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                        if (updateMessage != null) {
+                            Text(updateMessage.orEmpty(), color = colors.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center)
+                        }
+                        Text(
+                            "GitHub releases",
+                            color = colors.cyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable {
                                 runCatching {
                                     context.startActivity(
-                                        Intent(
-                                            Intent.ACTION_VIEW,
-                                            Uri.parse("https://github.com/ranarth/Kagiri/releases"),
-                                        ),
+                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/ranarth/Kagiri/releases")),
                                     )
                                 }
                             },

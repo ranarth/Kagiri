@@ -1,12 +1,18 @@
 package ranarth.kagiri.ui.screens
 
+import android.os.Bundle
 import android.os.SystemClock
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,22 +22,30 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -40,12 +54,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import ranarth.kagiri.BuildConfig
+import ranarth.kagiri.KagiriApplication
+import ranarth.kagiri.core.KagiriSettingsStore
+import ranarth.kagiri.data.KagiriRepository
 import ranarth.kagiri.ui.components.KagiriGlassSurface
 import ranarth.kagiri.ui.components.KagiriIcons
 import ranarth.kagiri.ui.components.KagiriPrimaryButton
@@ -56,6 +87,10 @@ import ranarth.kagiri.ui.theme.LocalKagiriColors
 @Composable
 fun MangaReaderScreen(
     chapterTitle: String,
+    pageUrls: List<String> = emptyList(),
+    isLoading: Boolean = false,
+    loadError: String? = null,
+    settingsStore: KagiriSettingsStore? = null,
     onBack: () -> Unit,
     onSessionEnd: (Int) -> Unit = {},
 ) {
@@ -63,19 +98,59 @@ fun MangaReaderScreen(
     val colors = LocalKagiriColors.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val totalPages = 8
+    val totalPages = pageUrls.size
+    val currentPage by remember(totalPages) {
+        derivedStateOf {
+            if (totalPages == 0) 0
+            else (listState.firstVisibleItemIndex + 1).coerceIn(1, totalPages)
+        }
+    }
+    var sliderPage by remember { mutableFloatStateOf(1f) }
+    var sliderDragging by remember { mutableStateOf(false) }
+    LaunchedEffect(currentPage, sliderDragging) {
+        if (!sliderDragging && currentPage > 0) sliderPage = currentPage.toFloat()
+    }
 
     var showOverlay by remember { mutableStateOf(true) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showTranslationSheet by remember { mutableStateOf(false) }
-    var floatingNavEnabled by remember { mutableStateOf(true) }
-    var readingMode by remember { mutableStateOf("Webtoon") }
-    var doubleTapAction by remember { mutableStateOf("Zoom") }
-    var margins by remember { mutableStateOf("None") }
-    var pageCounterEnabled by remember { mutableStateOf(true) }
-    var brightness by remember { mutableFloatStateOf(1f) }
-    var colorFilter by remember { mutableStateOf("None") }
-    var fullscreen by remember { mutableStateOf(true) }
+    var translationNotice by remember { mutableStateOf<String?>(null) }
+    var floatingNavEnabled by remember { mutableStateOf(settingsStore?.mangaFloatingNav ?: true) }
+    var readingMode by remember {
+        mutableStateOf(
+            if (settingsStore?.mangaReadingMode == "paged") "Paged" else "Webtoon",
+        )
+    }
+    var doubleTapAction by remember {
+        mutableStateOf(
+            if (settingsStore?.mangaDoubleTap == "nothing") "Nothing" else "Zoom",
+        )
+    }
+    var margins by remember {
+        mutableStateOf(
+            when (settingsStore?.mangaMargins) {
+                "small" -> "Small"
+                "medium" -> "Medium"
+                "large" -> "Large"
+                else -> "None"
+            },
+        )
+    }
+    var pageCounterEnabled by remember { mutableStateOf(settingsStore?.mangaPageCounter ?: true) }
+    var brightness by remember {
+        mutableFloatStateOf((settingsStore?.mangaImageBrightness ?: 100) / 100f)
+    }
+    var colorFilter by remember {
+        mutableStateOf(
+            when (settingsStore?.mangaColorFilter) {
+                "grayscale" -> "Grayscale"
+                "sepia" -> "Sepia"
+                "invert" -> "Invert"
+                else -> "None"
+            },
+        )
+    }
+    var fullscreen by remember { mutableStateOf(settingsStore?.mangaFullscreen ?: false) }
 
     Box(
         modifier = Modifier
@@ -84,9 +159,7 @@ fun MangaReaderScreen(
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable { showOverlay = !showOverlay },
+            modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(if (margins == "None") 0.dp else 12.dp),
             contentPadding = PaddingValues(
                 horizontal = when (margins) {
@@ -97,28 +170,61 @@ fun MangaReaderScreen(
                 },
             ),
         ) {
-            items(totalPages) { idx ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(420.dp)
-                        .background(
-                            if (idx % 2 == 0) Color(0xFF141A2E) else Color(0xFF101526),
-                        )
-                        .border(0.5.dp, colors.glassBorder),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Page ${idx + 1} / $totalPages",
-                        color = colors.onSurfaceVariant,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+            if (isLoading) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(420.dp)
+                            .clickable { showOverlay = !showOverlay },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(color = colors.cyan)
+                    }
                 }
+            } else if (loadError != null) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(420.dp)
+                            .padding(24.dp)
+                            .clickable { showOverlay = !showOverlay },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(loadError, color = colors.danger, fontSize = 14.sp)
+                    }
+                }
+            } else if (pageUrls.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(420.dp)
+                            .padding(24.dp)
+                            .clickable { showOverlay = !showOverlay },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "No pages returned for this chapter.",
+                            color = colors.onSurfaceVariant,
+                            fontSize = 14.sp,
+                        )
+                    }
+                }
+            }
+            itemsIndexed(pageUrls, key = { index, url -> "$index:$url" }) { _, pageUrl ->
+                MangaZoomablePage(
+                    pageUrl = pageUrl,
+                    colorFilter = colorFilter,
+                    brightness = brightness,
+                    doubleTapZoomEnabled = doubleTapAction == "Zoom",
+                    onTap = { showOverlay = !showOverlay },
+                )
             }
         }
 
-        if (floatingNavEnabled) {
+        if (floatingNavEnabled && totalPages > 0) {
             Column(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
@@ -157,18 +263,18 @@ fun MangaReaderScreen(
             }
         }
 
-        if (pageCounterEnabled) {
+        if (pageCounterEnabled && totalPages > 0) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .navigationBarsPadding()
-                    .padding(start = 16.dp, bottom = if (showOverlay) 100.dp else 18.dp)
+                    .padding(start = 16.dp, bottom = if (showOverlay) 148.dp else 18.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color(0x990A0E1B))
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Text(
-                    text = "${(listState.firstVisibleItemIndex + 1).coerceAtMost(totalPages)} / $totalPages",
+                    text = "$currentPage / $totalPages",
                     color = Color(0xFFF5F7FF),
                     fontSize = 11.sp,
                 )
@@ -221,122 +327,150 @@ fun MangaReaderScreen(
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            KagiriGlassSurface(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(horizontal = 24.dp, vertical = 16.dp),
-                shape = RoundedCornerShape(24.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (BuildConfig.HAS_KAGIRI_VISION) {
-                        Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { showTranslationSheet = true; showSettingsSheet = false }
-                                .padding(horizontal = 20.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                if (totalPages > 1) {
+                    KagiriGlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Icon(KagiriIcons.Translate, contentDescription = "Translation", tint = colors.cyan, modifier = Modifier.size(20.dp))
-                            Text("Translation", color = colors.onSurface, fontSize = 11.sp)
+                            Text(
+                                text = "Page ${sliderPage.toInt().coerceIn(1, totalPages)} / $totalPages",
+                                color = colors.onSurfaceVariant,
+                                fontSize = 11.sp,
+                            )
+                            Slider(
+                                value = sliderPage,
+                                onValueChange = {
+                                    sliderDragging = true
+                                    sliderPage = it
+                                },
+                                onValueChangeFinished = {
+                                    sliderDragging = false
+                                    val target = (sliderPage.toInt() - 1).coerceIn(0, totalPages - 1)
+                                    scope.launch { listState.scrollToItem(target, 0) }
+                                },
+                                valueRange = 1f..totalPages.toFloat(),
+                                steps = (totalPages - 2).coerceAtLeast(0),
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
-                    Column(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { showSettingsSheet = true; showTranslationSheet = false }
-                            .padding(horizontal = 20.dp, vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                }
+                KagiriGlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(KagiriIcons.Settings, contentDescription = "Settings", tint = colors.onSurface, modifier = Modifier.size(20.dp))
-                        Text("Settings", color = colors.onSurface, fontSize = 11.sp)
+                        if (BuildConfig.HAS_KAGIRI_VISION) {
+                            ReaderDockItem(
+                                label = "Translation",
+                                selected = showTranslationSheet,
+                                onClick = { showTranslationSheet = true; showSettingsSheet = false },
+                            )
+                        }
+                        ReaderDockItem(
+                            label = "Settings",
+                            selected = showSettingsSheet,
+                            onClick = { showSettingsSheet = true; showTranslationSheet = false },
+                        )
                     }
                 }
             }
         }
 
         if (showSettingsSheet) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0x88000000))
-                    .clickable { showSettingsSheet = false },
-                contentAlignment = Alignment.BottomCenter,
-            ) {
-                KagiriGlassSurface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp)
-                        .clickable(enabled = false) {},
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Reader Settings", color = colors.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        SettingChoiceRow("Reading mode", listOf("Paged", "Webtoon"), readingMode) { readingMode = it }
-                        SettingChoiceRow("Double tap", listOf("Zoom", "Nothing"), doubleTapAction) { doubleTapAction = it }
-                        SettingChoiceRow("Margins", listOf("None", "Small", "Medium", "Large"), margins) { margins = it }
-                        SettingToggleRow("Page counter", pageCounterEnabled) { pageCounterEnabled = it }
-                        SettingToggleRow("Floating Navigation", floatingNavEnabled) { floatingNavEnabled = it }
-                        SettingChoiceRow("Color filter", listOf("None", "Grayscale", "Sepia", "Invert"), colorFilter) { colorFilter = it }
-                        Column {
-                            Text("Brightness ${(brightness * 100).toInt()}%", color = colors.onSurfaceVariant, fontSize = 12.sp)
-                            Slider(value = brightness, onValueChange = { brightness = it }, valueRange = 0.2f..1f)
-                        }
-                        SettingToggleRow("Fullscreen", fullscreen) { fullscreen = it }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            KagiriSecondaryButton(
-                                text = "Reset",
-                                onClick = {
-                                    readingMode = "Webtoon"
-                                    doubleTapAction = "Zoom"
-                                    margins = "None"
-                                    pageCounterEnabled = true
-                                    floatingNavEnabled = true
-                                    brightness = 1f
-                                    colorFilter = "None"
-                                    fullscreen = true
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                            KagiriPrimaryButton(
-                                text = "Save",
-                                onClick = { showSettingsSheet = false },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
+            ReaderSheet(title = "Settings", onClose = { showSettingsSheet = false }) {
+                SettingChoiceRow("Reading mode", listOf("Paged", "Webtoon"), readingMode) { readingMode = it }
+                SettingChoiceRow("Double tap", listOf("Zoom", "Nothing"), doubleTapAction) { doubleTapAction = it }
+                SettingChoiceRow("Margins", listOf("None", "Small", "Medium", "Large"), margins) { margins = it }
+                SettingToggleRow("Page counter", pageCounterEnabled) { pageCounterEnabled = it }
+                SettingToggleRow("Floating Navigation", floatingNavEnabled) { floatingNavEnabled = it }
+                SettingChoiceRow("Color filter", listOf("None", "Grayscale", "Sepia", "Invert"), colorFilter) { colorFilter = it }
+                Column {
+                    Text("Brightness ${(brightness * 100).toInt()}%", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                    Slider(value = brightness, onValueChange = { brightness = it }, valueRange = 0.2f..1f)
+                }
+                SettingToggleRow("Fullscreen", fullscreen) { fullscreen = it }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    KagiriSecondaryButton(
+                        text = "Reset",
+                        onClick = {
+                            readingMode = "Webtoon"
+                            doubleTapAction = "Zoom"
+                            margins = "None"
+                            pageCounterEnabled = true
+                            floatingNavEnabled = true
+                            brightness = 1f
+                            colorFilter = "None"
+                            fullscreen = false
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    KagiriPrimaryButton(
+                        text = "Save",
+                        onClick = {
+                            settingsStore?.let { store ->
+                                store.mangaReadingMode =
+                                    if (readingMode == "Paged") "paged" else "webtoon"
+                                store.mangaDoubleTap =
+                                    if (doubleTapAction == "Nothing") "nothing" else "zoom"
+                                store.mangaMargins = margins.lowercase()
+                                store.mangaPageCounter = pageCounterEnabled
+                                store.mangaFloatingNav = floatingNavEnabled
+                                store.mangaImageBrightness =
+                                    (brightness * 100).toInt().coerceIn(20, 100)
+                                store.mangaColorFilter = colorFilter.lowercase()
+                                store.mangaFullscreen = fullscreen
+                            }
+                            showSettingsSheet = false
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
 
         if (showTranslationSheet) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0x88000000))
-                    .clickable { showTranslationSheet = false },
-                contentAlignment = Alignment.BottomCenter,
-            ) {
-                KagiriGlassSurface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp)
-                        .clickable(enabled = false) {},
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Kagiri Vision Translation", color = colors.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        Text("Provider: Google Translate (gtx) · Pages ahead: 2", color = colors.onSurfaceVariant, fontSize = 13.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            KagiriSecondaryButton(text = "Retranslate Page", onClick = { showTranslationSheet = false }, modifier = Modifier.weight(1f))
-                            KagiriPrimaryButton(text = "Close", onClick = { showTranslationSheet = false }, modifier = Modifier.weight(1f))
-                        }
-                    }
+            ReaderSheet(title = "Translation", onClose = { showTranslationSheet = false }) {
+                Text(
+                    "Provider: ${settingsStore?.translationProvider ?: "google"} · Pages ahead: ${settingsStore?.pagesAhead ?: 4}",
+                    color = colors.onSurfaceVariant,
+                    fontSize = 13.sp,
+                )
+                translationNotice?.let { notice ->
+                    Text(notice, color = colors.danger, fontSize = 13.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    KagiriSecondaryButton(
+                        text = "Retranslate Page",
+                        onClick = {
+                            translationNotice =
+                                "Kagiri Vision page translation is not available in this build yet."
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    KagiriPrimaryButton(
+                        text = "Close",
+                        onClick = { showTranslationSheet = false },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
@@ -344,42 +478,437 @@ fun MangaReaderScreen(
 }
 
 @Composable
+private fun MangaZoomablePage(
+    pageUrl: String,
+    colorFilter: String,
+    brightness: Float,
+    doubleTapZoomEnabled: Boolean,
+    onTap: () -> Unit,
+) {
+    var scale by remember(pageUrl) { mutableFloatStateOf(1f) }
+    var offset by remember(pageUrl) { mutableStateOf(Offset.Zero) }
+    var pageSize by remember(pageUrl) { mutableStateOf(IntSize.Zero) }
+    val currentDoubleTapZoom by rememberUpdatedState(doubleTapZoomEnabled)
+    val currentOnTap by rememberUpdatedState(onTap)
+
+    fun clampedOffset(candidate: Offset, forScale: Float): Offset {
+        if (forScale <= 1f || pageSize == IntSize.Zero) return Offset.Zero
+        val maxX = pageSize.width * (forScale - 1f) / 2f
+        val maxY = pageSize.height * (forScale - 1f) / 2f
+        return Offset(
+            candidate.x.coerceIn(-maxX, maxX),
+            candidate.y.coerceIn(-maxY, maxY),
+        )
+    }
+
+    val transformState = rememberTransformableState { zoomChange, offsetChange, _ ->
+        val newScale = (scale * zoomChange).coerceIn(1f, 4f)
+        scale = newScale
+        offset = clampedOffset(offset + offsetChange, newScale)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(0.dp))
+            .onSizeChanged { pageSize = it }
+            .transformable(state = transformState, canPan = { scale > 1f })
+            .pointerInput(pageUrl) {
+                detectTapGestures(
+                    onTap = { currentOnTap() },
+                    onDoubleTap = {
+                        if (currentDoubleTapZoom) {
+                            if (scale > 1.05f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                scale = 2.5f
+                            }
+                        }
+                    },
+                )
+            },
+    ) {
+        AsyncImage(
+            model = pageUrl,
+            contentDescription = null,
+            contentScale = ContentScale.FillWidth,
+            colorFilter = when (colorFilter) {
+                "Grayscale" -> ColorFilter.colorMatrix(
+                    ColorMatrix().apply { setToSaturation(0f) },
+                )
+                "Sepia" -> ColorFilter.colorMatrix(
+                    ColorMatrix(
+                        floatArrayOf(
+                            0.393f, 0.769f, 0.189f, 0f, 0f,
+                            0.349f, 0.686f, 0.168f, 0f, 0f,
+                            0.272f, 0.534f, 0.131f, 0f, 0f,
+                            0f, 0f, 0f, 1f, 0f,
+                        ),
+                    ),
+                )
+                "Invert" -> ColorFilter.colorMatrix(
+                    ColorMatrix(
+                        floatArrayOf(
+                            -1f, 0f, 0f, 0f, 255f,
+                            0f, -1f, 0f, 0f, 255f,
+                            0f, 0f, -1f, 0f, 255f,
+                            0f, 0f, 0f, 1f, 0f,
+                        ),
+                    ),
+                )
+                else -> null
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                },
+        )
+        if (brightness < 1f) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(Color.Black.copy(alpha = 1f - brightness)),
+            )
+        }
+    }
+}
+
+private enum class NovelSheet { TOC, TTS, TRANSLATION, AA, SETTINGS }
+
+@Composable
 fun NovelReaderScreen(
     chapterTitle: String,
+    paragraphs: List<String> = emptyList(),
+    isLoading: Boolean = false,
+    loadError: String? = null,
     fontSizeSp: Int = 17,
     lineHeightPercent: Int = 155,
+    settingsStore: KagiriSettingsStore? = null,
+    tocEntries: List<String> = emptyList(),
+    onTocEntry: ((Int) -> Unit)? = null,
+    onTranslate: (suspend (String) -> Result<String>)? = null,
     onBack: () -> Unit,
     onSessionEnd: (Int) -> Unit = {},
 ) {
     ReadingSessionTimer(onSessionEnd)
     val colors = LocalKagiriColors.current
+    val context = LocalContext.current
+    val store = remember(settingsStore, context) {
+        settingsStore ?: KagiriSettingsStore(context.applicationContext)
+    }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
     var showOverlay by remember { mutableStateOf(true) }
-    var progressBarEnabled by remember { mutableStateOf(false) }
+    var activeSheet by remember { mutableStateOf<NovelSheet?>(null) }
+    var progressBarEnabled by remember(store) { mutableStateOf(store.novelProgressBarEnabled) }
+    var readerFontSize by remember(store, fontSizeSp) {
+        mutableIntStateOf(store.readerFontSizeSp.takeIf { settingsStore != null } ?: fontSizeSp)
+    }
+    var readerLineHeight by remember(store, lineHeightPercent) {
+        mutableIntStateOf(
+            store.readerLineHeightPercent.takeIf { settingsStore != null } ?: lineHeightPercent,
+        )
+    }
+    var paragraphSpacing by remember(store) { mutableIntStateOf(store.readerParagraphSpacingDp) }
+    var fontFamilyName by remember(store) { mutableStateOf(store.readerFontFamily) }
+    val readerFontFamily = when (fontFamilyName) {
+        "serif" -> FontFamily.Serif
+        "sans" -> FontFamily.SansSerif
+        "mono" -> FontFamily.Monospace
+        else -> FontFamily.Default
+    }
+
+    var translationMode by remember(store) { mutableStateOf(store.readingTranslationMode) }
+    var translatedParagraphs by remember(paragraphs) {
+        mutableStateOf<Map<Int, String>>(emptyMap())
+    }
+    var translating by remember { mutableStateOf(false) }
+    var translatedCount by remember { mutableIntStateOf(0) }
+    var translationError by remember { mutableStateOf<String?>(null) }
+    var translationJob by remember { mutableStateOf<Job?>(null) }
+
+    fun translateChapter() {
+        if (translating || paragraphs.isEmpty()) return
+        translationError = null
+        translating = true
+        translatedCount = translatedParagraphs.size
+        translationJob = scope.launch {
+            try {
+                val translateFn: (suspend (String) -> Result<String>)? = onTranslate
+                    ?: (context.applicationContext as? KagiriApplication)?.database?.let { db ->
+                        val repository = KagiriRepository(context.applicationContext, store, db)
+                        val fn: suspend (String) -> Result<String> = { repository.translate(it) }
+                        fn
+                    }
+                if (translateFn == null) {
+                    translationError = "Translation is not available yet. Try again in a moment."
+                    return@launch
+                }
+                for ((index, paragraph) in paragraphs.withIndex()) {
+                    if (translatedParagraphs.containsKey(index)) continue
+                    val result = translateFn(paragraph)
+                    result.fold(
+                        onSuccess = { translated ->
+                            translatedParagraphs = translatedParagraphs + (index to translated)
+                            translatedCount = translatedParagraphs.size
+                        },
+                        onFailure = { error ->
+                            if (error is CancellationException) throw error
+                            translationError = error.message ?: "Translation failed."
+                            return@launch
+                        },
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } finally {
+                translating = false
+                translationJob = null
+            }
+        }
+    }
+
+    var tts by remember { mutableStateOf<TextToSpeech?>(null) }
+    var ttsReady by remember { mutableStateOf(false) }
+    var ttsError by remember { mutableStateOf<String?>(null) }
+    var ttsSpeaking by remember { mutableStateOf(false) }
+    var ttsPaused by remember { mutableStateOf(false) }
+    var speakingIndex by remember { mutableIntStateOf(-1) }
+    var lastUtteranceId by remember { mutableStateOf<String?>(null) }
+    var speechRatePercent by remember(store) {
+        mutableIntStateOf(store.novelTtsSpeechRatePercent)
+    }
+
+    DisposableEffect(context, store) {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context.applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val sourceLang = store.translationSourceLang
+                val locale = if (sourceLang.isNotBlank() && sourceLang != "auto") {
+                    Locale.forLanguageTag(sourceLang)
+                } else {
+                    Locale.getDefault()
+                }
+                val languageResult = engine?.setLanguage(locale)
+                if (languageResult == TextToSpeech.LANG_MISSING_DATA ||
+                    languageResult == TextToSpeech.LANG_NOT_SUPPORTED
+                ) {
+                    engine?.setLanguage(Locale.getDefault())
+                    ttsError = "TTS voice for ${locale.displayLanguage} is not available; " +
+                        "using the device default voice."
+                }
+                engine?.setSpeechRate(store.novelTtsSpeechRatePercent / 100f)
+                engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        speakingIndex = utteranceId
+                            ?.removePrefix("p")?.substringBefore("_")?.toIntOrNull() ?: speakingIndex
+                        ttsSpeaking = true
+                        ttsPaused = false
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        if (utteranceId != null && utteranceId == lastUtteranceId) {
+                            ttsSpeaking = false
+                            ttsPaused = false
+                            speakingIndex = -1
+                        }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        ttsError = "Text to speech stopped with an error."
+                        ttsSpeaking = false
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        ttsError = "Text to speech stopped with an error."
+                        ttsSpeaking = false
+                    }
+                })
+                ttsReady = true
+            } else {
+                ttsError = "Text to speech is not available on this device."
+            }
+        }
+        tts = engine
+        onDispose {
+            engine?.stop()
+            engine?.shutdown()
+            tts = null
+            ttsReady = false
+        }
+    }
+
+    fun speakFrom(startIndex: Int) {
+        val engine = tts
+        if (engine == null || !ttsReady) {
+            ttsError = "Text to speech is still starting. Try again in a moment."
+            return
+        }
+        if (paragraphs.isEmpty()) {
+            ttsError = "No text returned for this chapter."
+            return
+        }
+        ttsError = null
+        engine.stop()
+        engine.setSpeechRate(speechRatePercent / 100f)
+        val first = startIndex.coerceIn(0, paragraphs.lastIndex)
+        var queued = false
+        for (index in first..paragraphs.lastIndex) {
+            val displayText = if (translationMode == "replace") {
+                translatedParagraphs[index] ?: paragraphs[index]
+            } else {
+                paragraphs[index]
+            }
+            splitForSpeech(displayText).forEachIndexed { chunkIndex, chunk ->
+                lastUtteranceId = "p${index}_$chunkIndex"
+                val result = engine.speak(
+                    chunk,
+                    if (queued) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH,
+                    Bundle(),
+                    "p${index}_$chunkIndex",
+                )
+                if (result == TextToSpeech.SUCCESS) queued = true
+            }
+        }
+        if (queued) {
+            speakingIndex = first
+            ttsSpeaking = true
+            ttsPaused = false
+        } else {
+            ttsError = "Text to speech could not start."
+        }
+    }
+
+    LaunchedEffect(speakingIndex, ttsSpeaking) {
+        if (ttsSpeaking && speakingIndex >= 0) {
+            listState.animateScrollToItem(speakingIndex + 1, 0)
+        }
+    }
+
+    val progressFraction by remember(paragraphs.size) {
+        derivedStateOf {
+            if (paragraphs.isEmpty()) 0f
+            else {
+                val visible = (listState.firstVisibleItemIndex - 1).coerceAtLeast(0)
+                (visible.toFloat() / paragraphs.size).coerceIn(0f, 1f)
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.backgroundDeep)
-            .clickable { showOverlay = !showOverlay },
+            .background(colors.backgroundDeep),
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(horizontal = 24.dp),
-            contentPadding = PaddingValues(top = 76.dp, bottom = 128.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = 24.dp)
+                .clickable { showOverlay = !showOverlay },
+            contentPadding = PaddingValues(top = 76.dp, bottom = 160.dp),
+            verticalArrangement = Arrangement.spacedBy(paragraphSpacing.dp),
         ) {
             item {
                 Text(chapterTitle, color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             }
-            items(6) {
-                Text(
-                    text = "Rain tapped steadily against the domed skylights of the observatory while the radio dial drifted quietly between frequencies. Every line recorded in the logbook hinted at another clear dawn waiting beyond the clouds.",
-                    color = colors.onSurface.copy(alpha = 0.88f),
-                    fontSize = fontSizeSp.sp,
-                    lineHeight = (fontSizeSp * lineHeightPercent / 100f).sp,
-                )
+            if (isLoading) {
+                item {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(color = colors.cyan)
+                    }
+                }
+            } else if (loadError != null) {
+                item {
+                    Text(loadError, color = colors.danger, fontSize = 14.sp)
+                }
+            } else if (paragraphs.isEmpty()) {
+                item {
+                    Text(
+                        "No text returned for this chapter.",
+                        color = colors.onSurfaceVariant,
+                        fontSize = 14.sp,
+                    )
+                }
+            }
+            itemsIndexed(paragraphs) { index, paragraph ->
+                val translated = translatedParagraphs[index]
+                val isSpeaking = ttsSpeaking && speakingIndex == index
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (isSpeaking) colors.secondaryContainer.copy(alpha = 0.45f)
+                            else Color.Transparent,
+                        )
+                        .padding(horizontal = if (isSpeaking) 10.dp else 0.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    when (translationMode) {
+                        "replace" -> Text(
+                            text = translated ?: paragraph,
+                            color = colors.onSurface.copy(alpha = 0.88f),
+                            fontSize = readerFontSize.sp,
+                            lineHeight = (readerFontSize * readerLineHeight / 100f).sp,
+                            fontFamily = readerFontFamily,
+                        )
+                        "translation_first" -> {
+                            if (translated != null) {
+                                Text(
+                                    text = translated,
+                                    color = colors.onSurface.copy(alpha = 0.92f),
+                                    fontSize = readerFontSize.sp,
+                                    lineHeight = (readerFontSize * readerLineHeight / 100f).sp,
+                                    fontFamily = readerFontFamily,
+                                )
+                            }
+                            Text(
+                                text = paragraph,
+                                color = colors.onSurfaceVariant.copy(alpha = 0.75f),
+                                fontSize = (readerFontSize - 1).coerceAtLeast(12).sp,
+                                lineHeight = (readerFontSize * readerLineHeight / 100f).sp,
+                                fontFamily = readerFontFamily,
+                            )
+                        }
+                        "original_first" -> {
+                            Text(
+                                text = paragraph,
+                                color = colors.onSurface.copy(alpha = 0.88f),
+                                fontSize = readerFontSize.sp,
+                                lineHeight = (readerFontSize * readerLineHeight / 100f).sp,
+                                fontFamily = readerFontFamily,
+                            )
+                            if (translated != null) {
+                                Text(
+                                    text = translated,
+                                    color = colors.cyan.copy(alpha = 0.9f),
+                                    fontSize = (readerFontSize - 1).coerceAtLeast(12).sp,
+                                    lineHeight = (readerFontSize * readerLineHeight / 100f).sp,
+                                    fontFamily = readerFontFamily,
+                                )
+                            }
+                        }
+                        else -> Text(
+                            text = paragraph,
+                            color = colors.onSurface.copy(alpha = 0.88f),
+                            fontSize = readerFontSize.sp,
+                            lineHeight = (readerFontSize * readerLineHeight / 100f).sp,
+                            fontFamily = readerFontFamily,
+                        )
+                    }
+                }
             }
         }
 
@@ -435,7 +964,17 @@ fun NovelReaderScreen(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     ) {
                         Column {
-                            Text("Chapter progress", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("Chapter progress", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                                Text(
+                                    "${(progressFraction * 100).toInt()}%",
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 11.sp,
+                                )
+                            }
                             Spacer(Modifier.height(4.dp))
                             Box(
                                 modifier = Modifier
@@ -443,7 +982,15 @@ fun NovelReaderScreen(
                                     .height(4.dp)
                                     .clip(CircleShape)
                                     .background(colors.glassBorder),
-                            )
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(progressFraction)
+                                        .height(4.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.cyan),
+                                )
+                            }
                         }
                     }
                 }
@@ -456,18 +1003,444 @@ fun NovelReaderScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
-                        listOf("TOC", "TTS", "Translate", "Aa Style").forEach { label ->
-                            Text(label, color = colors.onSurface, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        ReaderDockItem("TOC", activeSheet == NovelSheet.TOC) {
+                            activeSheet = NovelSheet.TOC
                         }
-                        Text(
-                            text = if (progressBarEnabled) "Bar: On" else "Settings",
-                            color = colors.cyan,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clickable { progressBarEnabled = !progressBarEnabled },
-                        )
+                        ReaderDockItem("TTS", activeSheet == NovelSheet.TTS || ttsSpeaking) {
+                            activeSheet = NovelSheet.TTS
+                        }
+                        ReaderDockItem("Translation", activeSheet == NovelSheet.TRANSLATION) {
+                            activeSheet = NovelSheet.TRANSLATION
+                        }
+                        ReaderDockItem("Aa Style", activeSheet == NovelSheet.AA) {
+                            activeSheet = NovelSheet.AA
+                        }
+                        ReaderDockItem("Settings", activeSheet == NovelSheet.SETTINGS) {
+                            activeSheet = NovelSheet.SETTINGS
+                        }
                     }
                 }
+            }
+        }
+
+        when (activeSheet) {
+            NovelSheet.TOC -> ReaderSheet(
+                title = "Table of Contents",
+                onClose = { activeSheet = null },
+            ) {
+                if (tocEntries.isNotEmpty()) {
+                    tocEntries.forEachIndexed { index, entry ->
+                        val isCurrent = entry == chapterTitle
+                        Text(
+                            text = entry,
+                            color = if (isCurrent) colors.cyan else colors.onSurface,
+                            fontSize = 14.sp,
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onTocEntry?.invoke(index)
+                                    activeSheet = null
+                                }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                        )
+                    }
+                } else {
+                    Text(
+                        chapterTitle,
+                        color = colors.cyan,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "The book chapter list is not available in the reader yet.",
+                        color = colors.onSurfaceVariant,
+                        fontSize = 13.sp,
+                    )
+                }
+                if (paragraphs.size > 1) {
+                    var jumpTarget by remember(paragraphs.size) {
+                        mutableFloatStateOf(
+                            (listState.firstVisibleItemIndex).coerceIn(1, paragraphs.size).toFloat(),
+                        )
+                    }
+                    Text(
+                        "Jump to paragraph ${jumpTarget.toInt()} / ${paragraphs.size}",
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp,
+                    )
+                    Slider(
+                        value = jumpTarget,
+                        onValueChange = { jumpTarget = it },
+                        valueRange = 1f..paragraphs.size.toFloat(),
+                        steps = (paragraphs.size - 2).coerceAtLeast(0),
+                    )
+                    KagiriPrimaryButton(
+                        text = "Go",
+                        onClick = {
+                            val target = jumpTarget.toInt().coerceIn(1, paragraphs.size)
+                            scope.launch { listState.scrollToItem(target, 0) }
+                            activeSheet = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            NovelSheet.TTS -> ReaderSheet(title = "TTS", onClose = { activeSheet = null }) {
+                Text(
+                    when {
+                        ttsError != null -> ttsError.orEmpty()
+                        !ttsReady -> "Starting text to speech..."
+                        ttsSpeaking && speakingIndex >= 0 ->
+                            "Reading paragraph ${speakingIndex + 1} / ${paragraphs.size}"
+                        ttsPaused -> "Paused at paragraph ${(speakingIndex + 1).coerceAtLeast(1)} / ${paragraphs.size}"
+                        else -> "Reads this chapter aloud from the paragraph on screen."
+                    },
+                    color = if (ttsError != null) colors.danger else colors.onSurfaceVariant,
+                    fontSize = 13.sp,
+                )
+                Column {
+                    Text(
+                        "Speech rate $speechRatePercent%",
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp,
+                    )
+                    Slider(
+                        value = speechRatePercent.toFloat(),
+                        onValueChange = {
+                            speechRatePercent = it.toInt()
+                            store.novelTtsSpeechRatePercent = speechRatePercent
+                            tts?.setSpeechRate(speechRatePercent / 100f)
+                        },
+                        valueRange = 50f..200f,
+                        steps = 14,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (ttsSpeaking) {
+                        KagiriPrimaryButton(
+                            text = "Pause",
+                            onClick = {
+                                tts?.stop()
+                                ttsSpeaking = false
+                                ttsPaused = true
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        KagiriPrimaryButton(
+                            text = if (ttsPaused) "Resume" else "Play",
+                            onClick = {
+                                val start = if (ttsPaused && speakingIndex >= 0) {
+                                    speakingIndex
+                                } else {
+                                    (listState.firstVisibleItemIndex - 1)
+                                        .coerceIn(0, (paragraphs.size - 1).coerceAtLeast(0))
+                                }
+                                speakFrom(start)
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    KagiriSecondaryButton(
+                        text = "Stop",
+                        onClick = {
+                            tts?.stop()
+                            ttsSpeaking = false
+                            ttsPaused = false
+                            speakingIndex = -1
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            NovelSheet.TRANSLATION -> ReaderSheet(
+                title = "Translation",
+                onClose = { activeSheet = null },
+            ) {
+                Text(
+                    "Provider: ${store.translationProvider} · " +
+                        "${store.translationSourceLang} → ${store.translationTargetLang}",
+                    color = colors.onSurfaceVariant,
+                    fontSize = 13.sp,
+                )
+                SettingChoiceRow(
+                    title = "Display",
+                    options = listOf("Off", "Replace", "Bilingual"),
+                    selected = when (translationMode) {
+                        "replace" -> "Replace"
+                        "translation_first", "original_first" -> "Bilingual"
+                        else -> "Off"
+                    },
+                ) { choice ->
+                    translationMode = when (choice) {
+                        "Replace" -> "replace"
+                        "Bilingual" -> if (translationMode == "original_first") {
+                            "original_first"
+                        } else {
+                            "translation_first"
+                        }
+                        else -> "off"
+                    }
+                    store.readingTranslationMode = translationMode
+                }
+                if (translationMode == "translation_first" || translationMode == "original_first") {
+                    SettingChoiceRow(
+                        title = "Order",
+                        options = listOf("Translation first", "Original first"),
+                        selected = if (translationMode == "original_first") {
+                            "Original first"
+                        } else {
+                            "Translation first"
+                        },
+                    ) { choice ->
+                        translationMode = if (choice == "Original first") {
+                            "original_first"
+                        } else {
+                            "translation_first"
+                        }
+                        store.readingTranslationMode = translationMode
+                    }
+                }
+                if (translating) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(color = colors.cyan, modifier = Modifier.size(18.dp))
+                        Text(
+                            "Translating $translatedCount / ${paragraphs.size}",
+                            color = colors.onSurfaceVariant,
+                            fontSize = 13.sp,
+                        )
+                    }
+                } else if (translatedParagraphs.isNotEmpty()) {
+                    Text(
+                        "Translated ${translatedParagraphs.size} / ${paragraphs.size} paragraphs.",
+                        color = colors.onSurfaceVariant,
+                        fontSize = 13.sp,
+                    )
+                }
+                translationError?.let { error ->
+                    Text(error, color = colors.danger, fontSize = 13.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (translating) {
+                        KagiriSecondaryButton(
+                            text = "Cancel",
+                            onClick = { translationJob?.cancel() },
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        KagiriPrimaryButton(
+                            text = if (translatedParagraphs.isEmpty()) {
+                                "Translate chapter"
+                            } else {
+                                "Translate remaining"
+                            },
+                            onClick = { translateChapter() },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    KagiriSecondaryButton(
+                        text = "Close",
+                        onClick = { activeSheet = null },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            NovelSheet.AA -> ReaderSheet(title = "Aa Style", onClose = { activeSheet = null }) {
+                Text(
+                    text = paragraphs.firstOrNull()?.take(160) ?: chapterTitle,
+                    color = colors.onSurface.copy(alpha = 0.88f),
+                    fontSize = readerFontSize.sp,
+                    lineHeight = (readerFontSize * readerLineHeight / 100f).sp,
+                    fontFamily = readerFontFamily,
+                )
+                Column {
+                    Text("Font size $readerFontSize", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                    Slider(
+                        value = readerFontSize.toFloat(),
+                        onValueChange = {
+                            readerFontSize = it.toInt()
+                            store.readerFontSizeSp = readerFontSize
+                        },
+                        valueRange = 13f..24f,
+                        steps = 10,
+                    )
+                }
+                Column {
+                    Text(
+                        "Line height $readerLineHeight%",
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp,
+                    )
+                    Slider(
+                        value = readerLineHeight.toFloat(),
+                        onValueChange = {
+                            readerLineHeight = it.toInt()
+                            store.readerLineHeightPercent = readerLineHeight
+                        },
+                        valueRange = 120f..200f,
+                        steps = 15,
+                    )
+                }
+                Column {
+                    Text(
+                        "Paragraph spacing $paragraphSpacing",
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp,
+                    )
+                    Slider(
+                        value = paragraphSpacing.toFloat(),
+                        onValueChange = {
+                            paragraphSpacing = it.toInt()
+                            store.readerParagraphSpacingDp = paragraphSpacing
+                        },
+                        valueRange = 4f..40f,
+                        steps = 17,
+                    )
+                }
+                SettingChoiceRow(
+                    title = "Font",
+                    options = listOf("Default", "Serif", "Sans", "Mono"),
+                    selected = when (fontFamilyName) {
+                        "serif" -> "Serif"
+                        "sans" -> "Sans"
+                        "mono" -> "Mono"
+                        else -> "Default"
+                    },
+                ) { choice ->
+                    fontFamilyName = when (choice) {
+                        "Serif" -> "serif"
+                        "Sans" -> "sans"
+                        "Mono" -> "mono"
+                        else -> "default"
+                    }
+                    store.readerFontFamily = fontFamilyName
+                }
+            }
+            NovelSheet.SETTINGS -> ReaderSheet(
+                title = "Settings",
+                onClose = { activeSheet = null },
+            ) {
+                SettingToggleRow("Progress bar", progressBarEnabled) { enabled ->
+                    progressBarEnabled = enabled
+                    store.novelProgressBarEnabled = enabled
+                }
+                Text(
+                    "The progress bar is off by default and only shows in the reader overlay.",
+                    color = colors.onSurfaceVariant,
+                    fontSize = 12.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    KagiriSecondaryButton(
+                        text = "Reset style",
+                        onClick = {
+                            readerFontSize = 17
+                            readerLineHeight = 155
+                            paragraphSpacing = 16
+                            fontFamilyName = "default"
+                            progressBarEnabled = false
+                            store.readerFontSizeSp = readerFontSize
+                            store.readerLineHeightPercent = readerLineHeight
+                            store.readerParagraphSpacingDp = paragraphSpacing
+                            store.readerFontFamily = fontFamilyName
+                            store.novelProgressBarEnabled = false
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    KagiriPrimaryButton(
+                        text = "Close",
+                        onClick = { activeSheet = null },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            null -> Unit
+        }
+    }
+}
+
+private fun splitForSpeech(text: String): List<String> {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return emptyList()
+    val sentences = trimmed.split(Regex("(?<=[.!?…])\\s+"))
+    val chunks = mutableListOf<String>()
+    var current = StringBuilder()
+    for (sentence in sentences) {
+        if (sentence.length > 1000) {
+            if (current.isNotEmpty()) {
+                chunks += current.toString()
+                current = StringBuilder()
+            }
+            chunks += sentence.chunked(1000)
+            continue
+        }
+        if (current.length + sentence.length + 1 > 1000 && current.isNotEmpty()) {
+            chunks += current.toString()
+            current = StringBuilder()
+        }
+        if (current.isNotEmpty()) current.append(' ')
+        current.append(sentence)
+    }
+    if (current.isNotEmpty()) chunks += current.toString()
+    return chunks
+}
+
+@Composable
+private fun ReaderDockItem(label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = LocalKagiriColors.current
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                if (selected) colors.secondaryContainer.copy(alpha = 0.55f)
+                else Color.Transparent,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            label,
+            color = if (selected) colors.cyan else colors.onSurface,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+private fun ReaderSheet(
+    title: String,
+    onClose: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0x88000000))
+            .clickable(onClick = onClose),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        KagiriGlassSurface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .clickable(enabled = false) {},
+        ) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(title, color = colors.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                content()
             }
         }
     }

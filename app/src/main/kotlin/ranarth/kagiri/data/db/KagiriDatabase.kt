@@ -16,8 +16,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         HistoryEntity::class,
         GlossaryEntryEntity::class,
         ReadingActivityEntity::class,
+        TranslationLogEntity::class,
+        TranslationPartialCacheEntity::class,
+        TranslationFinalCacheEntity::class,
+        ChapterUpdateEntity::class,
     ],
-    version = 2,
+    version = 4,
     exportSchema = false,
 )
 abstract class KagiriDatabase : RoomDatabase() {
@@ -28,6 +32,10 @@ abstract class KagiriDatabase : RoomDatabase() {
     abstract fun historyDao(): HistoryDao
     abstract fun glossaryDao(): GlossaryDao
     abstract fun readingActivityDao(): ReadingActivityDao
+    abstract fun translationLogDao(): TranslationLogDao
+    abstract fun translationCacheDao(): TranslationCacheDao
+    abstract fun downloadControlDao(): DownloadControlDao
+    abstract fun chapterUpdateDao(): ChapterUpdateDao
 
     companion object {
         const val DATABASE_NAME = "kagiri.db"
@@ -42,11 +50,113 @@ abstract class KagiriDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `glossary_entries` ADD COLUMN `caseSensitive` INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `download_queue` ADD COLUMN `retryCount` INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE `download_queue` ADD COLUMN `lastAttemptAt` INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `translation_logs` " +
+                        "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `provider` TEXT NOT NULL, " +
+                        "`sourceLang` TEXT NOT NULL, `targetLang` TEXT NOT NULL, `bookId` INTEGER, " +
+                        "`chapterId` INTEGER, `sourcePreview` TEXT NOT NULL, " +
+                        "`translatedPreview` TEXT NOT NULL, `sourceChars` INTEGER NOT NULL, " +
+                        "`translatedChars` INTEGER NOT NULL, `durationMs` INTEGER NOT NULL, " +
+                        "`success` INTEGER NOT NULL, `fromCache` INTEGER NOT NULL, " +
+                        "`errorMessage` TEXT, `createdAt` INTEGER NOT NULL)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_translation_logs_createdAt` " +
+                        "ON `translation_logs` (`createdAt`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_translation_logs_bookId` " +
+                        "ON `translation_logs` (`bookId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_translation_logs_success` " +
+                        "ON `translation_logs` (`success`)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `translation_partial_cache` " +
+                        "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `cacheKey` TEXT NOT NULL, " +
+                        "`bookId` INTEGER, `chapterId` INTEGER, `unitKey` TEXT NOT NULL, " +
+                        "`chunkIndex` INTEGER NOT NULL, `chunkCount` INTEGER NOT NULL, " +
+                        "`provider` TEXT NOT NULL, `sourceLang` TEXT NOT NULL, " +
+                        "`targetLang` TEXT NOT NULL, `sourceHash` TEXT NOT NULL, " +
+                        "`translatedText` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                        "`expiresAt` INTEGER NOT NULL)",
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_translation_partial_cache_cacheKey` " +
+                        "ON `translation_partial_cache` (`cacheKey`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_translation_partial_cache_expiresAt` " +
+                        "ON `translation_partial_cache` (`expiresAt`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_translation_partial_cache_bookId_chapterId` " +
+                        "ON `translation_partial_cache` (`bookId`, `chapterId`)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `translation_final_cache` " +
+                        "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `cacheKey` TEXT NOT NULL, " +
+                        "`bookId` INTEGER, `chapterId` INTEGER, `unitKey` TEXT NOT NULL, " +
+                        "`provider` TEXT NOT NULL, `sourceLang` TEXT NOT NULL, " +
+                        "`targetLang` TEXT NOT NULL, `sourceHash` TEXT NOT NULL, " +
+                        "`translatedText` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                        "`updatedAt` INTEGER NOT NULL)",
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_translation_final_cache_cacheKey` " +
+                        "ON `translation_final_cache` (`cacheKey`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_translation_final_cache_bookId_chapterId` " +
+                        "ON `translation_final_cache` (`bookId`, `chapterId`)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `chapter_updates` " +
+                        "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `bookId` INTEGER NOT NULL, " +
+                        "`chapterExternalId` TEXT NOT NULL, `chapterTitle` TEXT NOT NULL, " +
+                        "`chapterNumber` REAL, `discoveredAt` INTEGER NOT NULL, " +
+                        "`isSeen` INTEGER NOT NULL, " +
+                        "FOREIGN KEY(`bookId`) REFERENCES `books`(`id`) " +
+                        "ON UPDATE NO ACTION ON DELETE CASCADE)",
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "`index_chapter_updates_bookId_chapterExternalId` " +
+                        "ON `chapter_updates` (`bookId`, `chapterExternalId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_chapter_updates_discoveredAt` " +
+                        "ON `chapter_updates` (`discoveredAt`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_chapter_updates_isSeen` " +
+                        "ON `chapter_updates` (`isSeen`)",
+                )
+            }
+        }
+
         fun create(context: Context): KagiriDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 KagiriDatabase::class.java,
                 DATABASE_NAME,
-            ).addMigrations(MIGRATION_1_2).build()
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
     }
 }

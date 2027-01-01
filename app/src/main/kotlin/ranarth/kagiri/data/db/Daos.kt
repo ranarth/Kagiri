@@ -124,6 +124,9 @@ interface GlossaryDao {
     @Query("SELECT * FROM glossary_entries WHERE bookId IS NULL ORDER BY sourceTerm ASC")
     fun observeGlobal(): Flow<List<GlossaryEntryEntity>>
 
+    @Query("SELECT * FROM glossary_entries ORDER BY sourceTerm ASC")
+    fun observeAll(): Flow<List<GlossaryEntryEntity>>
+
     @Query("SELECT * FROM glossary_entries WHERE bookId = :bookId ORDER BY sourceTerm ASC")
     fun observeForBook(bookId: Long): Flow<List<GlossaryEntryEntity>>
 

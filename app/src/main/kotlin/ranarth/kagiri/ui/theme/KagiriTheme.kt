@@ -1,5 +1,6 @@
 package ranarth.kagiri.ui.theme
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -54,7 +55,8 @@ fun KagiriTheme(
     glassBlurMode: GlassBlurMode = GlassBlurMode.AUTO,
     content: @Composable () -> Unit,
 ) {
-    val kagiriColors = if (themeMode == KagiriThemeMode.FROSTED_DARK) {
+    val systemDark = isSystemInDarkTheme()
+    val kagiriColors = if (themeMode == KagiriThemeMode.FROSTED_DARK || (themeMode == KagiriThemeMode.SYSTEM && systemDark)) {
         KagiriDarkColors
     } else {
         KagiriLightColors

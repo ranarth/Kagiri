@@ -13,6 +13,42 @@ import androidx.core.content.ContextCompat
 object DownloadNotifier {
     private const val CHANNEL_ID = "kagiri_downloads"
 
+    fun notifyProgress(context: Context, title: String, percent: Int) {
+        notify(context, title, "Downloading $percent%", ongoing = percent < 100)
+    }
+
+    fun notifyComplete(context: Context, title: String) {
+        notify(context, title, "Download complete", ongoing = false)
+    }
+
+    fun notifyFailed(context: Context, title: String, reason: String) {
+        notify(context, title, "Download failed: $reason", ongoing = false)
+    }
+
+    private fun notify(context: Context, title: String, text: String, ongoing: Boolean) {
+        val appContext = context.applicationContext
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "Downloads", NotificationManager.IMPORTANCE_DEFAULT),
+        )
+        val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(ongoing)
+            .setAutoCancel(!ongoing)
+            .build()
+        NotificationManagerCompat.from(appContext).notify(title.hashCode(), notification)
+    }
+
     fun notifyQueued(context: Context, title: String) {
         val appContext = context.applicationContext
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&

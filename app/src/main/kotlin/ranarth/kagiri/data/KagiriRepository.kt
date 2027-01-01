@@ -14,9 +14,14 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import ranarth.kagiri.core.DownloadController
 import ranarth.kagiri.core.DownloadNotifier
+import ranarth.kagiri.core.ImportMetadata
+import ranarth.kagiri.core.ImportMetadataParser
 import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.data.db.BookEntity
 import ranarth.kagiri.data.db.ChapterEntity
@@ -27,6 +32,13 @@ import ranarth.kagiri.data.db.KagiriDatabase
 import ranarth.kagiri.data.db.LibraryEntryEntity
 import ranarth.kagiri.data.db.ReadingActivityEntity
 import ranarth.kagiri.network.KagiriHttpClient
+import ranarth.kagiri.sourceapi.ChapterContent
+import ranarth.kagiri.sourceapi.MediaType
+import ranarth.kagiri.sourceapi.PagedResult
+import ranarth.kagiri.sourceapi.SourceBook
+import ranarth.kagiri.sourceapi.SourceChapter
+import ranarth.kagiri.sourceapi.SourceInfo
+import ranarth.kagiri.sources.LuaSourceRuntime
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -94,12 +106,47 @@ class KagiriRepository(
     val glossaryGlobal: Flow<List<GlossaryEntryEntity>> =
         database.glossaryDao().observeGlobal()
 
+    val glossaryAll: Flow<List<GlossaryEntryEntity>> =
+        database.glossaryDao().observeAll()
+
     val downloads: Flow<List<DownloadQueueEntity>> =
         database.downloadQueueDao().observeQueue()
+
+    val translationCache = TranslationCacheStore(appContext, database)
+    val translationLogs = TranslationLogStore(database)
+    val backupManager = KagiriBackupManager(database)
+    val downloadControl = DownloadController(appContext, database)
+
+    val chapterUpdates = database.chapterUpdateDao().observeAll()
+    val unseenChapterUpdateCount = database.chapterUpdateDao().observeUnseenCount()
 
     private val _installedSourceIds =
         MutableStateFlow(settingsStore.installedSources.toSet())
     val installedSourceIds: StateFlow<Set<String>> = _installedSourceIds.asStateFlow()
+
+    fun extensionRepositories(): List<String> =
+        settingsStore.extensionRepositories.sorted()
+
+    fun installedSourceVersions(): Map<String, String> =
+        settingsStore.installedSourceVersions.mapNotNull { encoded ->
+            val separator = encoded.indexOf('=')
+            if (separator <= 0) {
+                null
+            } else {
+                encoded.substring(0, separator) to encoded.substring(separator + 1)
+            }
+        }.toMap()
+
+    fun sourceUpdatesAvailable(catalog: List<SourceCatalogEntry>): List<SourceCatalogEntry> {
+        val installedVersions = installedSourceVersions()
+        return catalog.filter { entry ->
+            val installedVersion = installedVersions[entry.id]
+            entry.id in _installedSourceIds.value &&
+                !installedVersion.isNullOrBlank() &&
+                entry.version.isNotBlank() &&
+                entry.version != installedVersion
+        }
+    }
 
     val readingStats: Flow<ReadingStats> =
         database.readingActivityDao().observeAll().map { rows ->
@@ -122,14 +169,32 @@ class KagiriRepository(
             val externalId = sha256Hex(uri.toString())
             val existing = database.bookDao().getBySourceKey("local", externalId)
             if (existing != null) {
-                ensureLocalChapterAndEntry(existing)
+                val existingFile = File(existing.url)
+                val metadata = if (existingFile.isFile) {
+                    runCatching { ImportMetadataParser.parse(existingFile) }.getOrNull()
+                } else {
+                    null
+                }
+                val refreshed = if (metadata != null) {
+                    existing.copy(
+                        title = metadata.title.ifBlank { existing.title },
+                        author = metadata.author ?: existing.author,
+                        mediaType = if (ImportMetadataParser.isNovelKind(metadata.kind)) {
+                            "NOVEL"
+                        } else {
+                            "MANGA"
+                        },
+                        updatedAt = System.currentTimeMillis(),
+                    ).also { database.bookDao().upsert(it) }
+                } else {
+                    existing
+                }
+                ensureLocalChapterAndEntry(refreshed, metadata)
                 return@withContext Result.success(existing.id)
             }
             val displayName = queryDisplayName(uri)
                 ?: uri.lastPathSegment?.substringAfterLast('/')
                 ?: "Imported book"
-            val extension = displayName.substringAfterLast('.', "").lowercase()
-            val title = displayName.substringBeforeLast('.').ifBlank { displayName }
             val importsDir = File(appContext.filesDir, "imports").apply { mkdirs() }
             val target = uniqueFile(importsDir, displayName)
             val input = appContext.contentResolver.openInputStream(uri)
@@ -137,21 +202,28 @@ class KagiriRepository(
             input.use { stream ->
                 target.outputStream().use { output -> stream.copyTo(output) }
             }
+            val metadata = runCatching { ImportMetadataParser.parse(target) }
+                .getOrElse { ImportMetadataParser.parseFileName(displayName) }
             val now = System.currentTimeMillis()
             val bookId = database.bookDao().upsert(
                 BookEntity(
                     sourceId = "local",
                     externalId = externalId,
-                    title = title,
+                    title = metadata.title.ifBlank { displayName },
+                    author = metadata.author,
                     status = "LOCAL",
-                    mediaType = if (extension == "epub" || extension == "txt") "NOVEL" else "MANGA",
+                    mediaType = if (ImportMetadataParser.isNovelKind(metadata.kind)) {
+                        "NOVEL"
+                    } else {
+                        "MANGA"
+                    },
                     url = target.absolutePath,
                     updatedAt = now,
                 ),
             )
             val book = database.bookDao().getById(bookId)
                 ?: throw IOException("Imported book could not be saved")
-            ensureLocalChapterAndEntry(book)
+            ensureLocalChapterAndEntry(book, metadata)
             Result.success(bookId)
         } catch (e: CancellationException) {
             throw e
@@ -225,6 +297,124 @@ class KagiriRepository(
         DownloadNotifier.notifyQueued(appContext, title)
     }
 
+    suspend fun processDownloadQueue(catalog: List<SourceCatalogEntry>) {
+        val pending = database.downloadQueueDao()
+            .getByStatus(DownloadQueueEntity.DownloadStatus.PENDING)
+        for (item in pending) {
+            if (downloadControl.isPausedOrCancelled(item.id)) continue
+            val book = database.bookDao().getById(item.bookId) ?: continue
+            val chapter = database.chapterDao().getById(item.chapterId) ?: continue
+            val entry = catalog.firstOrNull { it.id == book.sourceId }
+            val title = "${book.title} - ${chapter.title}"
+            if (entry == null) {
+                markDownloadFailed(item, title, "Source is not installed")
+                continue
+            }
+            database.downloadControlDao().updateState(
+                id = item.id,
+                status = DownloadQueueEntity.DownloadStatus.DOWNLOADING,
+                progress = item.progress,
+                errorMessage = null,
+                retryCount = item.retryCount,
+                updatedAt = System.currentTimeMillis(),
+            )
+            try {
+                val content = loadChapterContent(entry, chapter.url).getOrThrow()
+                val dir = File(
+                    appContext.filesDir,
+                    "downloads/${book.id}/${chapter.id}",
+                ).apply { mkdirs() }
+                when (content) {
+                    is ChapterContent.MangaPages -> {
+                        content.pages.forEachIndexed { index, page ->
+                            if (downloadControl.isPausedOrCancelled(item.id)) {
+                                throw DownloadInterruptedException()
+                            }
+                            val extension = page.imageUrl
+                                .substringBefore('?')
+                                .substringAfterLast('.', "jpg")
+                                .takeIf { it.length in 2..5 } ?: "jpg"
+                            val target = File(
+                                dir,
+                                "page-%03d.%s".format(index + 1, extension),
+                            )
+                            if (!target.exists() || target.length() == 0L) {
+                                applyDownloadDelay()
+                                target.writeBytes(httpGetBytes(page.imageUrl))
+                            }
+                            val percent = if (content.pages.isEmpty()) {
+                                100
+                            } else {
+                                (index + 1) * 100 / content.pages.size
+                            }
+                            if (downloadControl.isPausedOrCancelled(item.id)) {
+                                throw DownloadInterruptedException()
+                            }
+                            database.downloadControlDao().updateProgressIfDownloading(
+                                item.id,
+                                percent,
+                                System.currentTimeMillis(),
+                            )
+                            DownloadNotifier.notifyProgress(appContext, title, percent)
+                        }
+                    }
+                    is ChapterContent.NovelHtml -> {
+                        if (downloadControl.isPausedOrCancelled(item.id)) {
+                            throw DownloadInterruptedException()
+                        }
+                        File(dir, "chapter.html").writeText(content.html)
+                    }
+                }
+                if (downloadControl.isPausedOrCancelled(item.id)) continue
+                database.chapterDao().markDownloaded(
+                    chapter.id,
+                    true,
+                    System.currentTimeMillis(),
+                )
+                database.downloadControlDao().updateState(
+                    id = item.id,
+                    status = DownloadQueueEntity.DownloadStatus.COMPLETED,
+                    progress = 100,
+                    errorMessage = null,
+                    retryCount = item.retryCount,
+                    updatedAt = System.currentTimeMillis(),
+                )
+                DownloadNotifier.notifyComplete(appContext, title)
+            } catch (e: DownloadInterruptedException) {
+                continue
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                markDownloadFailed(item, title, e.message ?: "Download failed")
+            }
+        }
+    }
+
+    private suspend fun markDownloadFailed(
+        item: DownloadQueueEntity,
+        title: String,
+        reason: String,
+    ) {
+        val attempts = item.retryCount + 1
+        val requeue = settingsStore.autoRetry && attempts < MAX_DOWNLOAD_ATTEMPTS
+        database.downloadControlDao().updateState(
+            id = item.id,
+            status = if (requeue) {
+                DownloadQueueEntity.DownloadStatus.PENDING
+            } else {
+                DownloadQueueEntity.DownloadStatus.FAILED
+            },
+            progress = if (requeue) item.progress else 0,
+            errorMessage = reason,
+            retryCount = attempts,
+            updatedAt = System.currentTimeMillis(),
+        )
+        if (!requeue) DownloadNotifier.notifyFailed(appContext, title, reason)
+    }
+
+    private class DownloadInterruptedException : Exception()
+
+
     suspend fun removeDownload(id: Long) {
         database.downloadQueueDao().remove(id)
     }
@@ -238,12 +428,14 @@ class KagiriRepository(
         return try {
             applyDownloadDelay()
             val entries = mutableListOf<SourceCatalogEntry>()
+            entries += sideloadedCatalogEntries()
             var firstError: Exception? = null
-            var anySuccess = false
-            for (language in listOf("id", "en")) {
+            var anySuccess = entries.isNotEmpty()
+            val indexes = listOf("id", "en").map { language ->
+                "https://raw.githubusercontent.com/ranarth/kagiri-sources/main/sources/$language/index.yaml" to language
+            } + extensionRepositories().map { repository -> repositoryIndexUrl(repository) to "" }
+            for ((indexUrl, language) in indexes) {
                 try {
-                    val indexUrl =
-                        "https://raw.githubusercontent.com/ranarth/kagiri-sources/main/sources/$language/index.yaml"
                     val yaml = httpGetText(indexUrl)
                     entries += parseSourceIndex(yaml, language, indexUrl)
                     anySuccess = true
@@ -282,6 +474,8 @@ class KagiriRepository(
                     temp.delete()
                 }
             }
+            synchronized(luaRuntimes) { luaRuntimes.remove(entry.id) }
+            recordInstalledSourceVersion(entry.id, entry.version)
             updateInstalledSources(_installedSourceIds.value + entry.id)
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -295,34 +489,613 @@ class KagiriRepository(
         withContext(Dispatchers.IO) {
             File(appContext.filesDir, "sources/${safeSourceFileName(id)}.lua").delete()
         }
+        synchronized(luaRuntimes) { luaRuntimes.remove(id) }
+        settingsStore.installedSourceVersions = settingsStore.installedSourceVersions
+            .filterNot { it.substringBefore('=') == id }
+            .toSet()
+        settingsStore.sideloadedSourceEntries = settingsStore.sideloadedSourceEntries
+            .filterNot { decodeSideloadedEntry(it)?.id == id }
+            .toSet()
         updateInstalledSources(_installedSourceIds.value - id)
     }
 
-    suspend fun translate(text: String): Result<String> {
-        if (text.isBlank()) return Result.success(text)
-        val provider = settingsStore.translationProvider.trim().lowercase()
-        return try {
-            when (provider) {
-                "google", "google_translate", "gtx", "" -> Result.success(translateWithGtx(text))
-                else -> {
-                    val hasKey = settingsStore.translationApiKeys
-                        .lineSequence().any { it.isNotBlank() }
-                    Result.failure(
-                        IllegalStateException(
-                            if (hasKey) {
-                                "Translation provider '$provider' is not supported yet"
+    fun addExtensionRepository(url: String): Result<String> {
+        val normalized = url.trim().trimEnd('/')
+        if (!normalized.startsWith("https://") && !normalized.startsWith("http://")) {
+            return Result.failure(IOException("Repository URL must start with https://"))
+        }
+        settingsStore.extensionRepositories =
+            settingsStore.extensionRepositories + normalized
+        return Result.success(normalized)
+    }
+
+    fun removeExtensionRepository(url: String) {
+        settingsStore.extensionRepositories =
+            settingsStore.extensionRepositories - url.trim().trimEnd('/')
+    }
+
+    suspend fun sideloadSource(uri: Uri): Result<SourceCatalogEntry> =
+        withContext(Dispatchers.IO) {
+            try {
+                val displayName = queryDisplayName(uri)
+                    ?: uri.lastPathSegment?.substringAfterLast('/')
+                    ?: throw IOException("Could not read the selected file name")
+                if (!displayName.endsWith(".lua", ignoreCase = true)) {
+                    throw IOException("Select a .lua source plugin file")
+                }
+                val bytes = appContext.contentResolver.openInputStream(uri)?.use {
+                    it.readBytes()
+                } ?: throw IOException("Could not open the selected file")
+                if (bytes.isEmpty()) throw IOException("The selected .lua file is empty")
+                if (bytes.size > MAX_SIDELOAD_BYTES) {
+                    throw IOException("The selected .lua file is too large")
+                }
+                val script = bytes.toString(Charsets.UTF_8)
+                val fallbackId = displayName.substringBeforeLast('.')
+                val entry = parseLuaSourceInfo(script, fallbackId)
+                val dir = File(appContext.filesDir, "sources").apply { mkdirs() }
+                val target = File(dir, "${safeSourceFileName(entry.id)}.lua")
+                val temp = File(dir, "${safeSourceFileName(entry.id)}.lua.tmp")
+                temp.writeBytes(bytes)
+                if (target.exists()) target.delete()
+                if (!temp.renameTo(target)) {
+                    temp.copyTo(target, overwrite = true)
+                    temp.delete()
+                }
+                synchronized(luaRuntimes) { luaRuntimes.remove(entry.id) }
+                settingsStore.sideloadedSourceEntries =
+                    settingsStore.sideloadedSourceEntries
+                        .filterNot { decodeSideloadedEntry(it)?.id == entry.id }
+                        .toSet() + encodeSideloadedEntry(entry)
+                recordInstalledSourceVersion(entry.id, entry.version)
+                updateInstalledSources(_installedSourceIds.value + entry.id)
+                Result.success(entry)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    private fun repositoryIndexUrl(repository: String): String =
+        if (repository.endsWith(".yaml", ignoreCase = true) ||
+            repository.endsWith(".yml", ignoreCase = true)
+        ) {
+            repository
+        } else {
+            "$repository/index.yaml"
+        }
+
+    private fun recordInstalledSourceVersion(id: String, version: String) {
+        val kept = settingsStore.installedSourceVersions
+            .filterNot { it.substringBefore('=') == id }
+        settingsStore.installedSourceVersions = if (version.isBlank()) {
+            kept.toSet()
+        } else {
+            kept.toSet() + "$id=$version"
+        }
+    }
+
+    private fun sideloadedCatalogEntries(): List<SourceCatalogEntry> =
+        settingsStore.sideloadedSourceEntries
+            .mapNotNull { decodeSideloadedEntry(it) }
+            .filter { entry ->
+                entry.id in _installedSourceIds.value &&
+                    File(
+                        appContext.filesDir,
+                        "sources/${safeSourceFileName(entry.id)}.lua",
+                    ).isFile
+            }
+            .sortedBy { it.name.lowercase() }
+
+    private fun encodeSideloadedEntry(entry: SourceCatalogEntry): String =
+        listOf(
+            entry.id,
+            entry.name,
+            entry.language,
+            entry.version,
+            entry.contentType,
+        ).joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') }
+
+    private fun decodeSideloadedEntry(encoded: String): SourceCatalogEntry? {
+        val fields = encoded.split('\t')
+        if (fields.size < 5 || fields[0].isBlank()) return null
+        return SourceCatalogEntry(
+            id = fields[0],
+            name = fields[1].ifBlank { fields[0] },
+            language = fields[2],
+            version = fields[3],
+            url = "",
+            icon = "",
+            contentType = fields[4],
+        )
+    }
+
+    private fun parseLuaSourceInfo(script: String, fallbackId: String): SourceCatalogEntry {
+        fun field(name: String): String? =
+            Regex("\\b" + name + "\\s*=\\s*[\"']([^\"']*)[\"']")
+                .find(script)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+        val mediaTypes = Regex("media_types\\s*=\\s*\\{([^}]*)}")
+            .find(script)?.groupValues?.get(1).orEmpty()
+        val id = field("id") ?: fallbackId
+        return SourceCatalogEntry(
+            id = id,
+            name = field("name") ?: id,
+            language = field("lang") ?: field("language") ?: "",
+            version = field("version") ?: "",
+            url = "",
+            icon = "",
+            contentType = if (mediaTypes.contains("NOVEL", ignoreCase = true)) {
+                "novel"
+            } else {
+                "manga"
+            },
+        )
+    }
+
+    private val luaRuntimes = mutableMapOf<String, LuaSourceRuntime>()
+
+    private fun luaRuntime(entry: SourceCatalogEntry): LuaSourceRuntime {
+        val file = File(appContext.filesDir, "sources/${safeSourceFileName(entry.id)}.lua")
+        if (!file.exists()) {
+            throw IllegalStateException("Source ${entry.name} is not installed")
+        }
+        return synchronized(luaRuntimes) {
+            luaRuntimes.getOrPut(entry.id) {
+                LuaSourceRuntime(
+                    scriptFile = file,
+                    clientProvider = { KagiriHttpClient.fromSettings(settingsStore) },
+                    fallbackInfo = SourceInfo(
+                        id = entry.id,
+                        name = entry.name,
+                        lang = entry.language,
+                        baseUrl = "",
+                        version = entry.version,
+                        mediaTypes = setOf(
+                            if (entry.contentType.contains("novel", ignoreCase = true)) {
+                                MediaType.LIGHT_NOVEL
                             } else {
-                                "Translation provider '$provider' needs an API key in Settings"
+                                MediaType.MANGA
                             },
                         ),
+                    ),
+                )
+            }
+        }
+    }
+
+    suspend fun browseSource(
+        entry: SourceCatalogEntry,
+        page: Int = 1,
+    ): Result<PagedResult<SourceBook>> = runCatching {
+        applyDownloadDelay()
+        luaRuntime(entry).popular(page)
+    }.recoverCatching { error ->
+        if (error is CancellationException) throw error
+        throw IOException(error.message ?: "Could not browse ${entry.name}", error)
+    }
+
+    suspend fun searchSource(
+        entry: SourceCatalogEntry,
+        query: String,
+        page: Int = 1,
+    ): Result<PagedResult<SourceBook>> = runCatching {
+        applyDownloadDelay()
+        luaRuntime(entry).search(query, page)
+    }.recoverCatching { error ->
+        if (error is CancellationException) throw error
+        throw IOException(error.message ?: "Search failed on ${entry.name}", error)
+    }
+
+    suspend fun openSourceBook(
+        entry: SourceCatalogEntry,
+        book: SourceBook,
+    ): Result<Long> = try {
+        applyDownloadDelay()
+        val runtime = luaRuntime(entry)
+        val detail = runCatching { runtime.getBookDetail(book.url) }.getOrNull()
+        val chapters = runtime.getChapters(book.url)
+        val now = System.currentTimeMillis()
+        val existing = database.bookDao().getBySourceKey(entry.id, book.url)
+        val bookId = database.bookDao().upsert(
+            BookEntity(
+                id = existing?.id ?: 0L,
+                sourceId = entry.id,
+                externalId = book.url,
+                title = detail?.title?.takeIf { it.isNotBlank() && it != book.url }
+                    ?: book.title,
+                author = detail?.author ?: book.author,
+                artist = detail?.artist,
+                description = detail?.description ?: book.description,
+                coverUrl = detail?.coverUrl ?: book.coverUrl,
+                status = (detail?.status ?: book.status).name,
+                genres = (detail?.genres ?: book.genres).joinToString(", "),
+                mediaType = if (book.mediaType == MediaType.LIGHT_NOVEL) "NOVEL" else "MANGA",
+                url = book.url,
+                updatedAt = now,
+            ),
+        )
+        val savedId = if (bookId > 0L) bookId else existing?.id
+            ?: throw IOException("Book could not be saved")
+        if (database.libraryDao().getByBookId(savedId) == null) {
+            database.libraryDao().upsert(
+                LibraryEntryEntity(bookId = savedId, addedAt = now, lastOpenedAt = now),
+            )
+        }
+        val existingChapters = database.chapterDao().getByBookId(savedId)
+            .associateBy { it.externalId }
+        database.chapterDao().upsertAll(
+            chapters.map { chapter ->
+                val old = existingChapters[chapter.url]
+                ChapterEntity(
+                    id = old?.id ?: 0L,
+                    bookId = savedId,
+                    externalId = chapter.url,
+                    title = chapter.title,
+                    chapterNumber = chapter.number,
+                    volume = chapter.volume,
+                    releaseDate = chapter.releaseDate,
+                    author = chapter.author,
+                    url = chapter.url,
+                    isRead = old?.isRead ?: false,
+                    lastPageRead = old?.lastPageRead ?: 0,
+                    totalPages = old?.totalPages ?: 0,
+                    isDownloaded = old?.isDownloaded ?: false,
+                    updatedAt = now,
+                )
+            },
+        )
+        Result.success(savedId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(IOException(e.message ?: "Could not open book", e))
+    }
+
+    suspend fun loadChapterContent(
+        entry: SourceCatalogEntry,
+        chapterUrl: String,
+    ): Result<ChapterContent> = runCatching {
+        applyDownloadDelay()
+        luaRuntime(entry).getChapterContent(chapterUrl)
+    }.recoverCatching { error ->
+        if (error is CancellationException) throw error
+        throw IOException(error.message ?: "Could not load chapter", error)
+    }
+
+    suspend fun fetchSourceChapters(
+        entry: SourceCatalogEntry,
+        bookUrl: String,
+    ): Result<List<SourceChapter>> = runCatching {
+        applyDownloadDelay()
+        luaRuntime(entry).getChapters(bookUrl)
+    }.recoverCatching { error ->
+        if (error is CancellationException) throw error
+        throw IOException(error.message ?: "Could not load chapters from ${entry.name}", error)
+    }
+
+    suspend fun removeFromLibrary(bookId: Long) {
+        database.libraryDao().remove(bookId)
+    }
+
+    suspend fun markChapterRead(chapterId: Long, isRead: Boolean) {
+        database.chapterDao().markRead(chapterId, isRead, System.currentTimeMillis())
+    }
+
+
+    suspend fun translate(
+        text: String,
+        bookId: Long? = null,
+        chapterId: Long? = null,
+        unitKey: String = "",
+        forceRetranslate: Boolean = false,
+    ): Result<String> {
+        if (text.isBlank()) return Result.success(text)
+        if (!settingsStore.translationEnabled) {
+            return Result.failure(IllegalStateException("Translation is turned off in Settings"))
+        }
+        val startedAt = System.currentTimeMillis()
+        val provider = settingsStore.translationProvider.trim().lowercase()
+        val terms = runCatching {
+            if (bookId != null) {
+                database.glossaryDao().getEffectiveForBook(bookId)
+            } else {
+                database.glossaryDao().getEffectiveForBook(0L)
+                    .filter { it.bookId == null }
+            }
+        }.getOrDefault(emptyList())
+            .filter { it.sourceTerm.isNotBlank() }
+            .sortedWith(
+                compareByDescending<GlossaryEntryEntity> { it.bookId != null }
+                    .thenByDescending { it.sourceTerm.length },
+            )
+        val effectiveTerms = terms
+            .groupBy { it.sourceTerm.lowercase() to it.caseSensitive }
+            .values.map { it.first() }
+            .sortedByDescending { it.sourceTerm.length }
+        val glossaryFingerprint = sha256Hex(
+            effectiveTerms.joinToString("\u0000") { term ->
+                listOf(
+                    term.sourceTerm,
+                    term.targetTerm,
+                    term.caseSensitive.toString(),
+                ).joinToString("\u0001")
+            },
+        )
+        val unit = TranslationUnit(
+            bookId = bookId,
+            chapterId = chapterId,
+            unitKey = unitKey,
+            provider = provider,
+            sourceLang = settingsStore.translationSourceLang.trim().lowercase(),
+            targetLang = settingsStore.translationTargetLang.trim().lowercase(),
+            sourceText = text,
+            glossaryFingerprint = glossaryFingerprint,
+        )
+        if (!forceRetranslate) {
+            val cached = runCatching { translationCache.getFinal(unit) }.getOrNull()
+            if (cached != null) {
+                runCatching {
+                    translationLogs.record(
+                        provider = provider,
+                        sourceLang = unit.sourceLang,
+                        targetLang = unit.targetLang,
+                        bookId = bookId,
+                        chapterId = chapterId,
+                        sourceText = text,
+                        translatedText = cached,
+                        durationMs = System.currentTimeMillis() - startedAt,
+                        success = true,
+                        fromCache = true,
                     )
                 }
+                return Result.success(cached)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
         }
+        var masked = text
+        val replacements = mutableListOf<Pair<String, String>>()
+        effectiveTerms.forEachIndexed { index, term ->
+            val token = "\uE000$index\uE001"
+            val pattern = if (term.caseSensitive) {
+                Regex(Regex.escape(term.sourceTerm))
+            } else {
+                Regex(Regex.escape(term.sourceTerm), RegexOption.IGNORE_CASE)
+            }
+            if (pattern.containsMatchIn(masked)) {
+                masked = pattern.replace(masked, token)
+                replacements += token to term.targetTerm.ifBlank { term.sourceTerm }
+            }
+        }
+        val primary = runCatching { translateWithProvider(provider, masked) }
+        val result = primary.recoverCatching { error ->
+            val fallback = settingsStore.translationFallbackProvider.trim().lowercase()
+            if (fallback.isBlank() || fallback == "off" || fallback == provider) throw error
+            translateWithProvider(fallback, masked)
+        }
+        val restored = result.map { translated ->
+            var value = translated
+            replacements.forEach { (token, replacement) ->
+                value = value.replace(token, replacement)
+            }
+            value
+        }
+        restored.onSuccess { translated ->
+            runCatching { translationCache.putFinal(unit, translated) }
+            runCatching {
+                translationLogs.record(
+                    provider = provider,
+                    sourceLang = unit.sourceLang,
+                    targetLang = unit.targetLang,
+                    bookId = bookId,
+                    chapterId = chapterId,
+                    sourceText = text,
+                    translatedText = translated,
+                    durationMs = System.currentTimeMillis() - startedAt,
+                    success = true,
+                )
+            }
+        }.onFailure { error ->
+            if (error is CancellationException) throw error
+            runCatching {
+                translationLogs.record(
+                    provider = provider,
+                    sourceLang = unit.sourceLang,
+                    targetLang = unit.targetLang,
+                    bookId = bookId,
+                    chapterId = chapterId,
+                    sourceText = text,
+                    translatedText = "",
+                    durationMs = System.currentTimeMillis() - startedAt,
+                    success = false,
+                    errorMessage = error.message,
+                )
+            }
+        }
+        return restored
+    }
+
+    private suspend fun translateWithProvider(provider: String, text: String): String =
+        when (provider) {
+            "google", "google_translate", "gtx", "" -> translateWithGtx(text)
+            "cloud", "google_cloud" -> translateWithCloud(text)
+            "advance", "google_advance" -> translateWithAdvance(text)
+            "openai", "openai_compatible", "llm" -> translateWithLlm(text)
+            else -> throw IllegalStateException("Translation provider '$provider' is not supported yet")
+        }
+
+    private suspend fun translateWithLlm(text: String): String {
+        val endpoint = settingsStore.translationEndpoint.trim()
+        val model = settingsStore.translationModel.trim()
+        if (endpoint.isBlank() || model.isBlank()) {
+            throw IllegalStateException(
+                "LLM provider needs endpoint and model in Translation settings",
+            )
+        }
+        val keys = settingsStore.translationApiKeys.lineSequence()
+            .map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        val targetLang = settingsStore.translationTargetLang.trim().ifBlank { "id" }
+        val prompt = settingsStore.translationPrompt.trim().ifBlank {
+            "Translate the following text to $targetLang. " +
+                "Reply with the translation only, preserving placeholders."
+        }
+        val messages = JSONArray()
+            .put(org.json.JSONObject().put("role", "system").put("content", prompt))
+            .put(org.json.JSONObject().put("role", "user").put("content", text))
+        val payload = org.json.JSONObject()
+            .put("model", model)
+            .put("messages", messages)
+        if (settingsStore.deepThinking &&
+            settingsStore.deepThinkingLevel.lowercase() != "off"
+        ) {
+            payload.put(
+                "reasoning_effort",
+                settingsStore.deepThinkingLevel.lowercase(),
+            )
+        }
+        var lastError: Exception? = null
+        for (key in keys.ifEmpty { listOf("") }) {
+            try {
+                val body = withContext(Dispatchers.IO) {
+                    val builder = Request.Builder()
+                        .url(endpoint)
+                        .post(
+                            payload.toString()
+                                .toRequestBody("application/json".toMediaType()),
+                        )
+                    if (key.isNotBlank()) {
+                        builder.header("Authorization", "Bearer $key")
+                    }
+                    KagiriHttpClient.fromSettings(settingsStore)
+                        .newCall(builder.build()).execute().use { response ->
+                            val raw = response.body?.string().orEmpty()
+                            if (!response.isSuccessful) {
+                                throw IOException("HTTP ${response.code} from LLM endpoint")
+                            }
+                            raw
+                        }
+                }
+                val translated = extractResponsePath(
+                    org.json.JSONObject(body),
+                    settingsStore.translationResponsePath.trim()
+                        .ifBlank { "choices[0].message.content" },
+                )
+                if (translated.isBlank()) throw IOException("LLM returned no text")
+                return translated.trim()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IOException("LLM translation failed")
+    }
+
+    private fun extractResponsePath(root: org.json.JSONObject, path: String): String {
+        var current: Any = root
+        val tokens = Regex("""([A-Za-z0-9_]+)|\[(\d+)]""").findAll(path)
+        for (token in tokens) {
+            val key = token.groupValues[1]
+            val index = token.groupValues[2]
+            current = when {
+                key.isNotEmpty() && current is org.json.JSONObject ->
+                    current.opt(key) ?: return ""
+                index.isNotEmpty() && current is JSONArray ->
+                    current.opt(index.toInt()) ?: return ""
+                else -> return ""
+            }
+        }
+        return current.toString()
+    }
+
+
+    private suspend fun translateWithAdvance(text: String): String {
+        val keys = settingsStore.translationApiKeys.lineSequence()
+            .map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (keys.isEmpty()) {
+            throw IllegalStateException(
+                "Google Translate Advance needs a key in Settings, or use Google Translate",
+            )
+        }
+        val targetLang = settingsStore.translationTargetLang.trim().ifBlank { "id" }
+        val sourceLang = settingsStore.translationSourceLang.trim()
+            .takeIf { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
+        var lastError: Exception? = null
+        for (key in keys) {
+            try {
+                val payload = JSONArray()
+                    .put(JSONArray().put(text))
+                    .put(sourceLang ?: "auto")
+                    .put(targetLang)
+                val url = "https://translate-pa.googleapis.com/v1/translateHtml"
+                    .toHttpUrl().newBuilder()
+                    .addQueryParameter("key", key)
+                    .build()
+                val body = withContext(Dispatchers.IO) {
+                    val request = Request.Builder()
+                        .url(url)
+                        .header("Content-Type", "application/json+protobuf")
+                        .post(
+                            payload.toString()
+                                .toRequestBody("application/json+protobuf".toMediaType()),
+                        )
+                        .build()
+                    KagiriHttpClient.fromSettings(settingsStore)
+                        .newCall(request).execute().use { response ->
+                            val raw = response.body?.string().orEmpty()
+                            if (!response.isSuccessful) {
+                                throw IOException("HTTP ${response.code} from Advance")
+                            }
+                            raw
+                        }
+                }
+                val translated = JSONArray(body).optJSONArray(0)?.optString(0).orEmpty()
+                if (translated.isEmpty()) throw IOException("Advance returned no text")
+                return translated
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IOException("Google Translate Advance failed")
+    }
+
+    private suspend fun translateWithCloud(text: String): String {
+        val keys = settingsStore.translationApiKeys.lineSequence()
+            .map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (keys.isEmpty()) {
+            throw IllegalStateException("Google Cloud Translation needs your API key in Settings")
+        }
+        val targetLang = settingsStore.translationTargetLang.trim().ifBlank { "id" }
+        val sourceLang = settingsStore.translationSourceLang.trim()
+        var lastError: Exception? = null
+        for (key in keys) {
+            try {
+                val url = "https://translation.googleapis.com/language/translate/v2".toHttpUrl()
+                    .newBuilder()
+                    .addQueryParameter("key", key)
+                    .addQueryParameter("q", text)
+                    .addQueryParameter("target", targetLang)
+                    .apply {
+                        if (sourceLang.isNotBlank() && !sourceLang.equals("auto", ignoreCase = true)) {
+                            addQueryParameter("source", sourceLang)
+                        }
+                    }
+                    .addQueryParameter("format", "text")
+                    .build()
+                val body = httpGetText(url.toString())
+                val translations = org.json.JSONObject(body)
+                    .optJSONObject("data")?.optJSONArray("translations")
+                val translated = translations?.optJSONObject(0)?.optString("translatedText").orEmpty()
+                if (translated.isEmpty()) throw IOException("Translation returned no text")
+                return translated
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IOException("Google Cloud Translation failed")
     }
 
     private suspend fun translateWithGtx(text: String): String {
@@ -349,7 +1122,10 @@ class KagiriRepository(
         return translated
     }
 
-    private suspend fun ensureLocalChapterAndEntry(book: BookEntity) {
+    private suspend fun ensureLocalChapterAndEntry(
+        book: BookEntity,
+        metadata: ImportMetadata? = null,
+    ) {
         val now = System.currentTimeMillis()
         if (database.libraryDao().getByBookId(book.id) == null) {
             database.libraryDao().upsert(
@@ -365,6 +1141,8 @@ class KagiriRepository(
                         bookId = book.id,
                         externalId = "local-1",
                         title = book.title,
+                        chapterNumber = metadata?.chapter?.toDouble(),
+                        volume = metadata?.volume?.toString(),
                         url = book.url,
                         updatedAt = now,
                     ),
@@ -547,5 +1325,10 @@ class KagiriRepository(
         if (relative.startsWith("http://") || relative.startsWith("https://")) return relative
         val base = indexUrl.substringBeforeLast('/') + "/"
         return base + relative.removePrefix("./").removePrefix("/")
+    }
+
+    private companion object {
+        const val MAX_DOWNLOAD_ATTEMPTS = 3
+        const val MAX_SIDELOAD_BYTES = 2_000_000
     }
 }

@@ -19,6 +19,8 @@ data class SampleBookUi(
     val lastChapterId: Long? = null,
     val progressPercent: Int = 0,
     val coverUrl: String? = null,
+    val sourceId: String = "",
+    val url: String = "",
 )
 
 @Immutable
@@ -30,6 +32,7 @@ data class SampleChapterUi(
     val dbId: Long = 0L,
     val releaseDateMillis: Long? = null,
     val progressPercent: Int = 0,
+    val url: String = "",
 )
 
 @Immutable
@@ -43,6 +46,7 @@ data class GlossaryItemUi(
     val note: String,
     val sourceLang: String = "auto",
     val targetLang: String = "id",
+    val caseSensitive: Boolean = false,
 )
 
 @Immutable

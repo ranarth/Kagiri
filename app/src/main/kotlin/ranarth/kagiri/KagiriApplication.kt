@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import ranarth.kagiri.core.AppBootstrapState
+import ranarth.kagiri.core.scheduleUpdatesCheck
 import ranarth.kagiri.data.db.KagiriDatabase
 
 class KagiriApplication : Application() {
@@ -18,6 +19,7 @@ class KagiriApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        runCatching { scheduleUpdatesCheck(this) }
         appScope.launch(Dispatchers.IO) {
             runCatching {
                 database = KagiriDatabase.create(this@KagiriApplication)

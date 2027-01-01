@@ -158,11 +158,12 @@ fun KagiriContentHazeSource(
 fun KagiriGlassSurface(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(KagiriDimens.CardRadius),
-    contentPadding: PaddingValues = PaddingValues(16.dp),
+    contentPadding: PaddingValues = PaddingValues(14.dp),
     borderWidth: Dp = 0.75.dp,
     blurSource: KagiriBlurSource = KagiriBlurSource.AMBIENT,
     blurRadius: Dp = 20.dp,
     tintAlpha: Float = 0.42f,
+    frostingAlphaFactor: Float = 0.55f,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = LocalKagiriColors.current
@@ -217,7 +218,7 @@ fun KagiriGlassSurface(
             .then(glassModifier)
             .then(
                 if (useGlass) {
-                    Modifier.background(colors.glassSurface.copy(alpha = tintAlpha * 0.55f))
+                    Modifier.background(colors.glassSurface.copy(alpha = tintAlpha * frostingAlphaFactor))
                 } else {
                     Modifier
                 },
@@ -261,7 +262,7 @@ fun KagiriPrimaryButton(
             )
             .border(1.dp, if (enabled) colors.activeBorder else colors.glassBorder, shape)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -287,7 +288,7 @@ fun KagiriSecondaryButton(
             .background(colors.glassSurface)
             .border(1.dp, colors.glassBorder, shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(

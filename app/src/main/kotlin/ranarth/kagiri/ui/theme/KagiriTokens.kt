@@ -7,6 +7,7 @@ import androidx.compose.ui.unit.dp
 enum class KagiriThemeMode(val label: String) {
     FROSTED_DARK("iOS Frosted Glass Dark"),
     FROSTED_LIGHT("iOS Frosted Glass Light"),
+    SYSTEM("System"),
 }
 
 enum class KagiriBackgroundMode(val label: String) {
@@ -21,11 +22,11 @@ enum class GlassBlurMode(val label: String) {
 }
 
 object KagiriDimens {
-    val CardRadius = 24.dp
+    val CardRadius = 16.dp
     val PillRadius = 16.dp
     val PageMargin = 16.dp
-    val NavBarHeight = 68.dp
-    val NavBarBottomPadding = 16.dp
+    val NavBarHeight = 60.dp
+    val NavBarBottomPadding = 12.dp
 }
 
 @Immutable
