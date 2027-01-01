@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ranarth.kagiri.BuildConfig
+import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.network.DohProvider
 import ranarth.kagiri.network.DohValidationResult
 import ranarth.kagiri.network.DohValidator
@@ -82,10 +83,14 @@ private fun SubScreenHeader(title: String, onBack: () -> Unit) {
 }
 
 @Composable
-fun NetworkSettingsScreen(onBack: () -> Unit) {
+fun NetworkSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit) {
     val colors = LocalKagiriColors.current
-    var selectedProvider by remember { mutableStateOf(DohProvider.SYSTEM) }
-    var customUrl by remember { mutableStateOf("") }
+    var selectedProvider by remember { mutableStateOf(settingsStore.dohProvider) }
+    var customUrl by remember { mutableStateOf(settingsStore.customDohUrl) }
+    var userAgent by remember { mutableStateOf(settingsStore.scraperUserAgent) }
+    var timeoutSeconds by remember { mutableIntStateOf(settingsStore.requestTimeoutSeconds) }
+    var autoRetry by remember { mutableStateOf(settingsStore.autoRetry) }
+    var downloadDelayMs by remember { mutableIntStateOf(settingsStore.downloadDelayMs) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
 
@@ -97,13 +102,58 @@ fun NetworkSettingsScreen(onBack: () -> Unit) {
         ) {
             item {
                 Text("Requests", color = colors.cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("How the app introduces itself to sites", color = colors.onSurfaceVariant, fontSize = 11.sp)
                 Spacer(Modifier.height(6.dp))
                 KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                    Text("User-Agent · Timeout 30s · Auto retry", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Scraper User-Agent", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text("Empty = the built-in browser identity.", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                            OutlinedTextField(
+                                value = userAgent,
+                                onValueChange = { userAgent = it; settingsStore.scraperUserAgent = it },
+                                placeholder = { Text("Default browser identity", color = colors.onSurfaceVariant) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = colors.cyan,
+                                    unfocusedBorderColor = colors.glassBorder,
+                                    focusedTextColor = colors.onSurface,
+                                    unfocusedTextColor = colors.onSurface,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Request timeout", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(15, 30, 60).forEach { seconds ->
+                                    FilterPill(
+                                        label = "${seconds}s",
+                                        selected = timeoutSeconds == seconds,
+                                        onClick = { timeoutSeconds = seconds; settingsStore.requestTimeoutSeconds = seconds },
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto retry", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text("Retry failed requests automatically", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                            }
+                            Switch(
+                                checked = autoRetry,
+                                onCheckedChange = { autoRetry = it; settingsStore.autoRetry = it },
+                            )
+                        }
+                    }
                 }
             }
 
-            // DNS Over HTTPS card placed between Requests and Delays
             item {
                 Text("DNS Over HTTPS", color = colors.cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
@@ -125,6 +175,7 @@ fun NetworkSettingsScreen(onBack: () -> Unit) {
                                     )
                                     .clickable {
                                         selectedProvider = provider
+                                        if (provider != DohProvider.CUSTOM) settingsStore.dohProvider = provider
                                         statusMessage = null
                                     }
                                     .padding(horizontal = 12.dp, vertical = 11.dp),
@@ -158,6 +209,8 @@ fun NetworkSettingsScreen(onBack: () -> Unit) {
                                 onClick = {
                                     when (DohValidator.validateCustomUrl(customUrl)) {
                                         is DohValidationResult.Valid -> {
+                                            settingsStore.customDohUrl = customUrl.trim()
+                                            settingsStore.dohProvider = DohProvider.CUSTOM
                                             isError = false
                                             statusMessage = DohValidator.MESSAGE_APPLIED
                                         }
@@ -185,9 +238,22 @@ fun NetworkSettingsScreen(onBack: () -> Unit) {
 
             item {
                 Text("Delays", color = colors.cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("Be polite to sources to avoid blocks", color = colors.onSurfaceVariant, fontSize = 11.sp)
                 Spacer(Modifier.height(6.dp))
                 KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                    Text("Source rate-limit delay: 350 ms", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Download delay", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text("Between downloading chapters, to avoid rate limiting", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(0, 500, 1000, 2000).forEach { ms ->
+                                FilterPill(
+                                    label = "$ms ms",
+                                    selected = downloadDelayMs == ms,
+                                    onClick = { downloadDelayMs = ms; settingsStore.downloadDelayMs = ms },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -245,7 +311,6 @@ fun GlossarySettingsScreen(
                 }
             }
 
-            // Bright white Global / Per-book heading on iOS Dark Glass
             Text(
                 text = if (showGlobal) "Global" else "Per-book",
                 color = colors.onSurface,

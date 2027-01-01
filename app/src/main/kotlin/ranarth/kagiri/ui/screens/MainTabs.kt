@@ -70,7 +70,7 @@ fun DashboardScreen(
             start = KagiriDimens.PageMargin,
             end = KagiriDimens.PageMargin,
             top = 12.dp,
-            bottom = 120.dp,
+            bottom = 152.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -97,6 +97,17 @@ fun DashboardScreen(
         if (books.isEmpty()) {
             item {
                 KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Reading Activity", color = colors.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("0 min", color = colors.onSurface, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                        Text("Today · No chapters read yet", color = colors.cyan, fontSize = 12.sp)
+                    }
+                }
+            }
+            item {
+                Text("Continue Reading", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -116,13 +127,23 @@ fun DashboardScreen(
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            "Find a title in Finder or import local books from Library. Your reading activity will appear here.",
+                            "Find a title in Finder or import local books from Library.",
                             color = colors.onSurfaceVariant,
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center,
                         )
                     }
                 }
+            }
+            item {
+                Text("Recent History", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                Text("Books you open will appear here.", color = colors.onSurfaceVariant, fontSize = 12.sp)
+            }
+            item {
+                Text("Updates", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                Text("New chapters from your library will appear here.", color = colors.onSurfaceVariant, fontSize = 12.sp)
             }
         }
 
@@ -165,7 +186,7 @@ fun DashboardScreen(
             }
 
             item {
-                Text("Latest Updates", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("Updates", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
 
             items(books) { book ->
@@ -312,7 +333,7 @@ fun LibraryScreen(
                 columns = GridCells.Fixed(2),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 120.dp),
+                contentPadding = PaddingValues(bottom = 152.dp),
             ) {
                 items(filtered, key = { it.id }) { book ->
                     KagiriGlassSurface(
@@ -346,14 +367,23 @@ fun FinderScreen(
 ) {
     val colors = LocalKagiriColors.current
     var lang by remember { mutableStateOf("ID") }
+    var type by remember { mutableStateOf("All") }
+    var query by remember { mutableStateOf("") }
 
-    val sources = remember(lang) {
-        when (lang) {
-            "ID" -> listOf("Komiku (komiku.org / komiku.to)", "BacaKomik", "Kiryuu", "Shinigami", "Softkomik")
-            "EN" -> listOf("AsuraScans", "Comix", "Royal Road", "NovelBin", "ScribbleHub")
-            else -> listOf("Catalog expanding after ID/EN")
-        }
-    }
+    data class SourceEntry(val name: String, val language: String, val kind: String, val detail: String)
+    val allSources = listOf(
+        SourceEntry("Komiku", "ID", "Manga", "komiku.org"),
+        SourceEntry("BacaKomik", "ID", "Manga", "Indonesian manga"),
+        SourceEntry("Kiryuu", "ID", "Manga", "Indonesian manga"),
+        SourceEntry("Shinigami", "ID", "Manga", "Indonesian manga"),
+        SourceEntry("Softkomik", "ID", "Manga", "Indonesian manga"),
+        SourceEntry("AsuraScans", "EN", "Manga", "English manga"),
+        SourceEntry("Comix", "EN", "Manga", "English manga"),
+        SourceEntry("Royal Road", "EN", "Novel", "English web novels"),
+        SourceEntry("NovelBin", "EN", "Novel", "English light novels"),
+        SourceEntry("ScribbleHub", "EN", "Novel", "English web novels"),
+    )
+    val sources = allSources.filter { it.language == lang && (type == "All" || it.kind == type) && (query.isBlank() || it.name.contains(query, ignoreCase = true)) }
 
     LazyColumn(
         modifier = Modifier
@@ -363,37 +393,90 @@ fun FinderScreen(
             start = KagiriDimens.PageMargin,
             end = KagiriDimens.PageMargin,
             top = 12.dp,
-            bottom = 120.dp,
+            bottom = 152.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
             Text("Finder", color = colors.onSurface, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Find manga, novels, or sources...", color = colors.onSurfaceVariant) },
+                leadingIcon = { Icon(KagiriIcons.Search, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.cyan.copy(alpha = 0.6f),
+                    unfocusedBorderColor = colors.glassBorder,
+                    focusedTextColor = colors.onSurface,
+                    unfocusedTextColor = colors.onSurface,
+                    focusedContainerColor = colors.glassSurface,
+                    unfocusedContainerColor = colors.glassSurface,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("ID", "EN").forEach { code ->
-                    FilterPill(label = code, selected = lang == code, onClick = { lang = code })
+                listOf("All", "Manga", "Novel").forEach { label ->
+                    FilterPill(label = label, selected = type == label, onClick = { type = label })
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Source Directory", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("ID", "EN").forEach { code ->
+                        FilterPill(label = code, selected = lang == code, onClick = { lang = code })
+                    }
                 }
             }
         }
 
-        items(sources) { src ->
-            KagiriGlassSurface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { books.firstOrNull()?.let { onOpenBook(it.id) } },
+        if (sources.isEmpty()) {
+            item {
+                Text("No $type sources for $lang yet.", color = colors.onSurfaceVariant, fontSize = 12.sp)
+            }
+        }
+
+        items(sources.chunked(2), key = { row -> row.joinToString { it.name } }) { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(src, color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Lua plugin catalog · $lang", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                row.forEach { src ->
+                    KagiriGlassSurface(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(14.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(Brush.linearGradient(listOf(colors.secondaryContainer, colors.primary))),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(src.name.take(1), color = Color(0xFFF5F7FF), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Text(src.language, color = colors.cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Text(src.name, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${src.kind} · ${src.detail}", color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
-                    Icon(KagiriIcons.ChevronRight, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
             }
         }
     }
@@ -423,25 +506,26 @@ fun SettingsScreen(
             start = KagiriDimens.PageMargin,
             end = KagiriDimens.PageMargin,
             top = 12.dp,
-            bottom = 120.dp,
+            bottom = 152.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
             Text("Settings", color = colors.onSurface, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text("Reading, appearance and data", color = colors.onSurfaceVariant, fontSize = 12.sp)
         }
 
         item {
-            SettingsGroupHeader("App")
+            SettingsGroupHeader("App", "Look, library and updates")
             Spacer(Modifier.height(8.dp))
             KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Theme", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             KagiriThemeMode.entries.forEach { mode ->
                                 FilterPill(
-                                    label = if (mode == KagiriThemeMode.FROSTED_DARK) "Dark Glass" else "Light Glass",
+                                    label = mode.label,
                                     selected = themeMode == mode,
                                     onClick = { onThemeModeChange(mode) },
                                 )
@@ -477,13 +561,24 @@ fun SettingsScreen(
         }
 
         item {
-            SettingsGroupHeader("Reading")
+            KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
+                SettingsNavRow(
+                    title = "Downloads",
+                    subtitle = "Queue and history",
+                    icon = KagiriIcons.Download,
+                    onClick = onOpenDownloads,
+                )
+            }
+        }
+
+        item {
+            SettingsGroupHeader("Reading", "Reader, tracker and translation")
             Spacer(Modifier.height(8.dp))
             KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
                 Column {
                     SettingsNavRow(
                         title = "Translation",
-                        subtitle = "Provider, Manga Vision & Setup",
+                        subtitle = "Provider, Kagiri Vision & Setup",
                         icon = KagiriIcons.Translate,
                         onClick = onOpenTranslation,
                     )
@@ -499,7 +594,7 @@ fun SettingsScreen(
         }
 
         item {
-            SettingsGroupHeader("System")
+            SettingsGroupHeader("System", "Network, storage and about")
             Spacer(Modifier.height(8.dp))
             KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
                 Column {
@@ -513,15 +608,8 @@ fun SettingsScreen(
                     SettingsNavRow(
                         title = "Tracker",
                         subtitle = "AniList, MyAnimeList & MangaUpdates",
-                        icon = KagiriIcons.BookOpen,
+                        icon = KagiriIcons.Tracker,
                         onClick = onOpenTracker,
-                    )
-                    SettingsDivider()
-                    SettingsNavRow(
-                        title = "Downloads",
-                        subtitle = "Queue & notification status",
-                        icon = KagiriIcons.Download,
-                        onClick = onOpenDownloads,
                     )
                 }
             }
@@ -530,15 +618,25 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsGroupHeader(title: String) {
+private fun SettingsGroupHeader(title: String, subtitle: String) {
     val colors = LocalKagiriColors.current
-    Text(
-        text = title,
-        color = colors.cyan,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.SemiBold,
+    Row(
         modifier = Modifier.padding(start = 4.dp),
-    )
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            color = colors.cyan,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = subtitle,
+            color = colors.onSurfaceVariant,
+            fontSize = 11.sp,
+        )
+    }
 }
 
 @Composable

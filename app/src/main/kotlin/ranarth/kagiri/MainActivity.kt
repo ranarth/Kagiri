@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.core.StartupState
 import ranarth.kagiri.ui.InitialSampleBooks
 import ranarth.kagiri.ui.InitialSampleDownloads
@@ -53,9 +54,10 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val startupState by app.bootstrap.state.collectAsState()
-            var themeMode by remember { mutableStateOf(KagiriThemeMode.FROSTED_DARK) }
-            var backgroundMode by remember { mutableStateOf(KagiriBackgroundMode.AURORA) }
-            var glassBlurMode by remember { mutableStateOf(GlassBlurMode.AUTO) }
+            val settingsStore = remember { KagiriSettingsStore(this) }
+            var themeMode by remember { mutableStateOf(settingsStore.themeMode) }
+            var backgroundMode by remember { mutableStateOf(settingsStore.backgroundMode) }
+            var glassBlurMode by remember { mutableStateOf(settingsStore.glassBlurMode) }
 
             KagiriTheme(themeMode = themeMode, glassBlurMode = glassBlurMode) {
                 KagiriAmbientBackdrop(backgroundMode = backgroundMode) {
@@ -63,12 +65,13 @@ class MainActivity : ComponentActivity() {
                         is StartupState.Loading -> StartupGate()
                         is StartupState.Failed -> StartupError(state.cause.message ?: "Startup failed")
                         is StartupState.Ready -> KagiriAppHost(
+                            settingsStore = settingsStore,
                             themeMode = themeMode,
                             backgroundMode = backgroundMode,
                             glassBlurMode = glassBlurMode,
-                            onThemeModeChange = { themeMode = it },
-                            onBackgroundModeChange = { backgroundMode = it },
-                            onGlassBlurModeChange = { glassBlurMode = it },
+                            onThemeModeChange = { themeMode = it; settingsStore.themeMode = it },
+                            onBackgroundModeChange = { backgroundMode = it; settingsStore.backgroundMode = it },
+                            onGlassBlurModeChange = { glassBlurMode = it; settingsStore.glassBlurMode = it },
                         )
                     }
                 }
@@ -95,6 +98,7 @@ private fun StartupError(message: String) {
 
 @Composable
 private fun KagiriAppHost(
+    settingsStore: KagiriSettingsStore,
     themeMode: KagiriThemeMode,
     backgroundMode: KagiriBackgroundMode,
     glassBlurMode: GlassBlurMode,
@@ -200,6 +204,7 @@ private fun KagiriAppHost(
                 onBack = { currentRoute = KagiriRoute.BookDetail(route.bookId) },
             )
             is KagiriRoute.SettingsNetwork -> NetworkSettingsScreen(
+                settingsStore = settingsStore,
                 onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
             )
             is KagiriRoute.SettingsGlossary -> GlossarySettingsScreen(

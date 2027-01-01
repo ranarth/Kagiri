@@ -100,6 +100,19 @@ object KagiriIcons {
         }
     }
 
+    val Tracker: ImageVector by lazy {
+        strokeIcon("Tracker") {
+            stroke(this) {
+                moveTo(12f, 3f)
+                arcTo(9f, 9f, 0f, true, true, 11.99f, 3f)
+                moveTo(12f, 7.5f)
+                arcTo(4.5f, 4.5f, 0f, true, true, 11.99f, 7.5f)
+                moveTo(12f, 12f)
+                lineTo(12.01f, 12f)
+            }
+        }
+    }
+
     val ArrowBack: ImageVector by lazy {
         strokeIcon("ArrowBack") {
             stroke(this) {
