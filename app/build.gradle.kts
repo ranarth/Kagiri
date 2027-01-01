@@ -72,9 +72,9 @@ android {
     }
 }
 
-tasks.named("preBuild") { dependsOn(downloadKagiriFonts) }
 tasks.configureEach {
-    if ((name.startsWith("merge") && name.endsWith("Resources")) ||
+    if (name == "preBuild" ||
+        (name.startsWith("merge") && name.endsWith("Resources")) ||
         (name.startsWith("process") && name.endsWith("Resources")) ||
         name.contains("Roborazzi")
     ) {
