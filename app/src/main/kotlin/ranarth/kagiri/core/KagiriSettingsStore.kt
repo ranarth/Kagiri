@@ -45,6 +45,34 @@ class KagiriSettingsStore(context: Context) {
         get() = prefs.getInt(KEY_DOWNLOAD_DELAY, 2000)
         set(value) = prefs.edit().putInt(KEY_DOWNLOAD_DELAY, value).apply()
 
+    var translationProvider: String
+        get() = prefs.getString(KEY_TRANSLATION_PROVIDER, "google") ?: "google"
+        set(value) = prefs.edit().putString(KEY_TRANSLATION_PROVIDER, value).apply()
+
+    var translationSourceLang: String
+        get() = prefs.getString(KEY_TRANSLATION_SOURCE_LANG, "auto") ?: "auto"
+        set(value) = prefs.edit().putString(KEY_TRANSLATION_SOURCE_LANG, value).apply()
+
+    var translationTargetLang: String
+        get() = prefs.getString(KEY_TRANSLATION_TARGET_LANG, "id") ?: "id"
+        set(value) = prefs.edit().putString(KEY_TRANSLATION_TARGET_LANG, value).apply()
+
+    var translationApiKeys: String
+        get() = prefs.getString(KEY_TRANSLATION_API_KEYS, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_TRANSLATION_API_KEYS, value).apply()
+
+    var deepThinking: Boolean
+        get() = prefs.getBoolean(KEY_DEEP_THINKING, false)
+        set(value) = prefs.edit().putBoolean(KEY_DEEP_THINKING, value).apply()
+
+    var translationTuning: Boolean
+        get() = prefs.getBoolean(KEY_TRANSLATION_TUNING, false)
+        set(value) = prefs.edit().putBoolean(KEY_TRANSLATION_TUNING, value).apply()
+
+    var readingGoalMinutes: Int
+        get() = prefs.getInt(KEY_READING_GOAL_MINUTES, 45)
+        set(value) = prefs.edit().putInt(KEY_READING_GOAL_MINUTES, value).apply()
+
     var installedSources: Set<String>
         get() = prefs.getStringSet(KEY_INSTALLED_SOURCES, emptySet()) ?: emptySet()
         set(value) = prefs.edit().putStringSet(KEY_INSTALLED_SOURCES, value).apply()
@@ -63,5 +91,12 @@ class KagiriSettingsStore(context: Context) {
         const val KEY_AUTO_RETRY = "auto_retry"
         const val KEY_DOWNLOAD_DELAY = "download_delay_ms"
         const val KEY_INSTALLED_SOURCES = "installed_sources"
+        const val KEY_TRANSLATION_PROVIDER = "translation_provider"
+        const val KEY_TRANSLATION_SOURCE_LANG = "translation_source_lang"
+        const val KEY_TRANSLATION_TARGET_LANG = "translation_target_lang"
+        const val KEY_TRANSLATION_API_KEYS = "translation_api_keys"
+        const val KEY_DEEP_THINKING = "deep_thinking"
+        const val KEY_TRANSLATION_TUNING = "translation_tuning"
+        const val KEY_READING_GOAL_MINUTES = "reading_goal_minutes"
     }
 }

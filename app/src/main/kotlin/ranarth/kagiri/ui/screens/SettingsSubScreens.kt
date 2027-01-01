@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -33,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,8 +40,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import ranarth.kagiri.BuildConfig
 import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.network.DohProvider
@@ -268,7 +270,7 @@ fun GlossarySettingsScreen(
     onBack: () -> Unit,
 ) {
     val colors = LocalKagiriColors.current
-    var showGlobal by remember { mutableStateOf(false) }
+    var showGlobal by remember { mutableStateOf(true) }
     var search by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
 
@@ -341,6 +343,19 @@ fun GlossarySettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 12.dp),
             ) {
+                if (visibleItems.isEmpty()) {
+                    item {
+                        Text(
+                            text = if (showGlobal) {
+                                "No global terms yet. Add a term to keep names and terms consistent."
+                            } else {
+                                "No per-book terms yet."
+                            },
+                            color = colors.onSurfaceVariant,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
                 items(visibleItems, key = { it.id }) { entry ->
                     KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -350,7 +365,7 @@ fun GlossarySettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "${entry.sourceTerm} → ${entry.targetTerm}",
+                                    text = "${entry.sourceTerm} → ${entry.targetTerm.ifBlank { "(keep as is)" }}",
                                     color = colors.onSurface,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -408,21 +423,27 @@ fun GlossarySettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = sourceTerm, onValueChange = { sourceTerm = it }, label = { Text("Source") }, singleLine = true)
-                    OutlinedTextField(value = targetTerm, onValueChange = { targetTerm = it }, label = { Text("Translation") }, singleLine = true)
+                    OutlinedTextField(
+                        value = targetTerm,
+                        onValueChange = { targetTerm = it },
+                        label = { Text("Translation") },
+                        placeholder = { Text("Leave blank to keep as is") },
+                        singleLine = true,
+                    )
                     OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Note") }, singleLine = true)
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        if (sourceTerm.isNotBlank() && targetTerm.isNotBlank()) {
+                        if (sourceTerm.isNotBlank()) {
                             onAddTerm(
                                 GlossaryItemUi(
-                                    id = System.currentTimeMillis(),
-                                    bookId = if (showGlobal) null else "bk-1",
+                                    id = 0L,
+                                    bookId = null,
                                     sourceTerm = sourceTerm.trim(),
                                     targetTerm = targetTerm.trim(),
-                                    pairLabel = "JA → ID",
+                                    pairLabel = "",
                                     type = "Term",
                                     note = note.trim(),
                                 ),
@@ -440,15 +461,39 @@ fun GlossarySettingsScreen(
 }
 
 @Composable
-fun TranslationSettingsScreen(onBack: () -> Unit) {
+fun TranslationSettingsScreen(
+    settingsStore: KagiriSettingsStore,
+    onTestTranslate: suspend (String) -> Result<String>,
+    onBack: () -> Unit,
+) {
     val colors = LocalKagiriColors.current
+    val scope = rememberCoroutineScope()
     var activeTab by remember { mutableStateOf("Provider & API") }
-    var selectedProvider by remember { mutableStateOf("Google Translate") }
-    var deepThinking by remember { mutableStateOf(false) }
+    val providers = listOf(
+        "google" to "Google Translate",
+        "google_cloud" to "Google Cloud Translation",
+        "google_advance" to "Google Translate Advance",
+    )
+    var selectedProvider by remember {
+        mutableStateOf(
+            providers.firstOrNull { (key, label) ->
+                key == settingsStore.translationProvider || label == settingsStore.translationProvider
+            }?.first ?: providers.first().first,
+        )
+    }
+    var sourceLang by remember {
+        mutableStateOf(settingsStore.translationSourceLang.takeUnless { it.isBlank() || it == "auto" } ?: "")
+    }
+    var targetLang by remember { mutableStateOf(settingsStore.translationTargetLang) }
+    var apiKeys by remember { mutableStateOf(settingsStore.translationApiKeys) }
+    var deepThinking by remember { mutableStateOf(settingsStore.deepThinking) }
+    var translationTuning by remember { mutableStateOf(settingsStore.translationTuning) }
     var pagesAhead by remember { mutableIntStateOf(2) }
-    var cloudApiKey by remember { mutableStateOf("") }
     var showDeleteVisionDialog by remember { mutableStateOf(false) }
-    var cacheSizeLabel by remember { mutableStateOf("18.4 MB") }
+    var testInput by remember { mutableStateOf("") }
+    var testResult by remember { mutableStateOf<String?>(null) }
+    var testError by remember { mutableStateOf<String?>(null) }
+    var isTesting by remember { mutableStateOf(false) }
 
     val ocrLanguages = listOf(
         Triple("Japanese", "JP", true),
@@ -458,7 +503,6 @@ fun TranslationSettingsScreen(onBack: () -> Unit) {
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Authoritative Stitch title: Translation (not Global Translation)
         SubScreenHeader("Translation", onBack)
 
         LazyRow(
@@ -482,15 +526,18 @@ fun TranslationSettingsScreen(onBack: () -> Unit) {
                         KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Provider", color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                listOf("Google Translate", "Google Cloud Translation (v2)", "Google PA (Opt-in)").forEach { provider ->
-                                    val selected = selectedProvider == provider
+                                providers.forEach { (providerKey, provider) ->
+                                    val selected = selectedProvider == providerKey
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(14.dp))
                                             .background(if (selected) colors.secondaryContainer.copy(alpha = 0.65f) else Color.Transparent)
                                             .border(0.75.dp, if (selected) colors.activeBorder else colors.glassBorder, RoundedCornerShape(14.dp))
-                                            .clickable { selectedProvider = provider }
+                                            .clickable {
+                                                selectedProvider = providerKey
+                                                settingsStore.translationProvider = providerKey
+                                            }
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
@@ -499,14 +546,130 @@ fun TranslationSettingsScreen(onBack: () -> Unit) {
                                         if (selected) Icon(KagiriIcons.Check, contentDescription = null, tint = colors.cyan, modifier = Modifier.size(16.dp))
                                     }
                                 }
-                                if (selectedProvider == "Google Cloud Translation (v2)") {
+                            }
+                        }
+                    }
+                    item {
+                        KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Languages", color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("Source language", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                                     OutlinedTextField(
-                                        value = cloudApiKey,
-                                        onValueChange = { cloudApiKey = it },
-                                        placeholder = { Text("Enter your Google Cloud API key", color = colors.onSurfaceVariant) },
+                                        value = sourceLang,
+                                        onValueChange = {
+                                            sourceLang = it
+                                            settingsStore.translationSourceLang = it.trim().ifBlank { "auto" }
+                                        },
+                                        placeholder = { Text("Auto detect", color = colors.onSurfaceVariant) },
                                         singleLine = true,
                                         shape = RoundedCornerShape(14.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = colors.cyan,
+                                            unfocusedBorderColor = colors.glassBorder,
+                                            focusedTextColor = colors.onSurface,
+                                            unfocusedTextColor = colors.onSurface,
+                                        ),
                                         modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilterPill(
+                                            label = "Auto detect",
+                                            selected = sourceLang.isBlank(),
+                                            onClick = {
+                                                sourceLang = ""
+                                                settingsStore.translationSourceLang = "auto"
+                                            },
+                                        )
+                                        listOf("en", "id", "ja").forEach { code ->
+                                            FilterPill(
+                                                label = code.uppercase(),
+                                                selected = sourceLang == code,
+                                                onClick = {
+                                                    sourceLang = code
+                                                    settingsStore.translationSourceLang = code
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("Target language", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                    OutlinedTextField(
+                                        value = targetLang,
+                                        onValueChange = {
+                                            targetLang = it
+                                            settingsStore.translationTargetLang = it.trim()
+                                        },
+                                        placeholder = { Text("id", color = colors.onSurfaceVariant) },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = colors.cyan,
+                                            unfocusedBorderColor = colors.glassBorder,
+                                            focusedTextColor = colors.onSurface,
+                                            unfocusedTextColor = colors.onSurface,
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        listOf("id", "en").forEach { code ->
+                                            FilterPill(
+                                                label = code.uppercase(),
+                                                selected = targetLang == code,
+                                                onClick = {
+                                                    targetLang = code
+                                                    settingsStore.translationTargetLang = code
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("API keys", color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "One key per line. Used by Google Cloud Translation with your own key.",
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 11.sp,
+                                )
+                                OutlinedTextField(
+                                    value = apiKeys,
+                                    onValueChange = {
+                                        apiKeys = it
+                                        settingsStore.translationApiKeys = it
+                                    },
+                                    placeholder = { Text("API keys (one per line)", color = colors.onSurfaceVariant) },
+                                    minLines = 2,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = colors.cyan,
+                                        unfocusedBorderColor = colors.glassBorder,
+                                        focusedTextColor = colors.onSurface,
+                                        unfocusedTextColor = colors.onSurface,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Deep Thinking", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                        Text("Let the provider think longer before translating", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                                    }
+                                    Switch(
+                                        checked = deepThinking,
+                                        onCheckedChange = {
+                                            deepThinking = it
+                                            settingsStore.deepThinking = it
+                                        },
                                     )
                                 }
                                 Row(
@@ -514,36 +677,62 @@ fun TranslationSettingsScreen(onBack: () -> Unit) {
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Column {
-                                        Text("Deep thinking", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                        Text("Available on every provider", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Translation Tuning", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                        Text("Tune wording for a more natural result", color = colors.onSurfaceVariant, fontSize = 11.sp)
                                     }
-                                    Switch(checked = deepThinking, onCheckedChange = { deepThinking = it })
+                                    Switch(
+                                        checked = translationTuning,
+                                        onCheckedChange = {
+                                            translationTuning = it
+                                            settingsStore.translationTuning = it
+                                        },
+                                    )
                                 }
                             }
                         }
                     }
                     item {
                         KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                            var selectedTuning by remember { mutableStateOf("Natural") }
-                            var fallbackEnabled by remember { mutableStateOf(true) }
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Translation tuning", color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf("Literal", "Natural", "Localized").forEach { style ->
-                                        FilterPill(label = style, selected = selectedTuning == style, onClick = { selectedTuning = style })
-                                    }
-                                }
-                                Row(
+                                Text("Test translation", color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                OutlinedTextField(
+                                    value = testInput,
+                                    onValueChange = { testInput = it },
+                                    placeholder = { Text("Text to translate", color = colors.onSurfaceVariant) },
+                                    minLines = 2,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = colors.cyan,
+                                        unfocusedBorderColor = colors.glassBorder,
+                                        focusedTextColor = colors.onSurface,
+                                        unfocusedTextColor = colors.onSurface,
+                                    ),
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Fallback models", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                        Text("Retry secondary provider on rate limits", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                                    }
-                                    Switch(checked = fallbackEnabled, onCheckedChange = { fallbackEnabled = it })
+                                )
+                                KagiriPrimaryButton(
+                                    text = if (isTesting) "Translating..." else "Test translation",
+                                    onClick = {
+                                        if (!isTesting && testInput.isNotBlank()) {
+                                            isTesting = true
+                                            testResult = null
+                                            testError = null
+                                            scope.launch {
+                                                onTestTranslate(testInput.trim())
+                                                    .onSuccess { testResult = it }
+                                                    .onFailure { testError = it.message ?: "Translation failed." }
+                                                isTesting = false
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = !isTesting && testInput.isNotBlank(),
+                                )
+                                if (testResult != null) {
+                                    Text(testResult.orEmpty(), color = colors.onSurface, fontSize = 14.sp)
+                                }
+                                if (testError != null) {
+                                    Text(testError.orEmpty(), color = colors.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -590,17 +779,9 @@ fun TranslationSettingsScreen(onBack: () -> Unit) {
                     }
                     item {
                         KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Rendered Page Cache", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                    Text("WebP cache · $cacheSizeLabel (300 MB cap, 15d expiry)", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                KagiriSecondaryButton(text = "Clear", onClick = { cacheSizeLabel = "0.0 MB" })
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Rendered Page Cache", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("WebP cache \u00b7 300 MB cap, 15d expiry", color = colors.onSurfaceVariant, fontSize = 11.sp)
                             }
                         }
                     }
@@ -648,6 +829,8 @@ fun TranslationSettingsScreen(onBack: () -> Unit) {
 @Composable
 fun DownloadsScreen(
     items: List<DownloadItemUi>,
+    onRemoveDownload: (Long) -> Unit,
+    onClearCompleted: () -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = LocalKagiriColors.current
@@ -657,22 +840,100 @@ fun DownloadsScreen(
             contentPadding = PaddingValues(horizontal = KagiriDimens.PageMargin, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (items.any { it.status == "COMPLETED" }) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Queue (${items.size})",
+                            color = colors.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        FilterPill(label = "Clear completed", selected = false, onClick = onClearCompleted)
+                    }
+                }
+            }
+            if (items.isEmpty()) {
+                item {
+                    KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(KagiriIcons.Download, contentDescription = null, tint = colors.cyan, modifier = Modifier.size(40.dp))
+                            Text(
+                                "Nothing downloaded yet",
+                                color = colors.onSurface,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "Chapters you download will appear here.",
+                                color = colors.onSurfaceVariant,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
+            }
             items(items, key = { it.id }) { item ->
                 KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(item.bookTitle, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Text(item.chapterTitle, color = colors.onSurfaceVariant, fontSize = 12.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(item.bookTitle, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(item.chapterTitle, color = colors.onSurfaceVariant, fontSize = 12.sp)
+                            }
+                            Icon(
+                                KagiriIcons.Trash,
+                                contentDescription = "Remove download",
+                                tint = colors.danger,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clickable { onRemoveDownload(item.id) },
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = if (item.status == "COMPLETED") "Unduhan selesai" else item.status,
+                                text = if (item.status == "COMPLETED") "Completed" else item.status,
                                 color = if (item.status == "COMPLETED") colors.success else colors.cyan,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text("${item.progressPercent}%", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(colors.glassBorder),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(item.progressPercent.coerceIn(0, 100) / 100f)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (item.status == "COMPLETED") {
+                                            Brush.horizontalGradient(listOf(colors.success, colors.success))
+                                        } else {
+                                            Brush.horizontalGradient(listOf(colors.indigo, colors.cyan))
+                                        },
+                                    ),
+                            )
                         }
                     }
                 }

@@ -34,6 +34,12 @@ interface ChapterDao {
     @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterNumber DESC, id DESC")
     fun observeByBook(bookId: Long): Flow<List<ChapterEntity>>
 
+    @Query("SELECT * FROM chapters ORDER BY bookId ASC, chapterNumber ASC, id ASC")
+    fun observeAll(): Flow<List<ChapterEntity>>
+
+    @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterNumber ASC, id ASC")
+    suspend fun getByBookId(bookId: Long): List<ChapterEntity>
+
     @Query("SELECT * FROM chapters WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): ChapterEntity?
 
@@ -100,6 +106,9 @@ interface HistoryDao {
     @Query("SELECT * FROM history ORDER BY lastReadAt DESC LIMIT :limit")
     fun observeRecent(limit: Int = 50): Flow<List<HistoryEntity>>
 
+    @Query("SELECT * FROM history ORDER BY lastReadAt DESC")
+    fun observeAll(): Flow<List<HistoryEntity>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entry: HistoryEntity): Long
 
@@ -132,4 +141,16 @@ interface GlossaryDao {
 
     @Delete
     suspend fun delete(entry: GlossaryEntryEntity)
+}
+
+@Dao
+interface ReadingActivityDao {
+    @Query("SELECT * FROM reading_activity ORDER BY dayEpochDay ASC")
+    fun observeAll(): Flow<List<ReadingActivityEntity>>
+
+    @Query("SELECT * FROM reading_activity WHERE dayEpochDay = :dayEpochDay LIMIT 1")
+    suspend fun get(dayEpochDay: Long): ReadingActivityEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: ReadingActivityEntity)
 }

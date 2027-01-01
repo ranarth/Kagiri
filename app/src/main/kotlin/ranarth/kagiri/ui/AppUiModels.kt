@@ -14,6 +14,11 @@ data class SampleBookUi(
     val genres: List<String>,
     val description: String,
     val chapters: List<SampleChapterUi>,
+    val dbId: Long = 0L,
+    val lastReadAt: Long = 0L,
+    val lastChapterId: Long? = null,
+    val progressPercent: Int = 0,
+    val coverUrl: String? = null,
 )
 
 @Immutable
@@ -22,17 +27,22 @@ data class SampleChapterUi(
     val title: String,
     val releaseDate: String,
     val isRead: Boolean = false,
+    val dbId: Long = 0L,
+    val releaseDateMillis: Long? = null,
+    val progressPercent: Int = 0,
 )
 
 @Immutable
 data class GlossaryItemUi(
     val id: Long,
-    val bookId: String?,
+    val bookId: Long?,
     val sourceTerm: String,
     val targetTerm: String,
     val pairLabel: String,
     val type: String,
     val note: String,
+    val sourceLang: String = "auto",
+    val targetLang: String = "id",
 )
 
 @Immutable
@@ -43,9 +53,3 @@ data class DownloadItemUi(
     val status: String,
     val progressPercent: Int,
 )
-
-val InitialSampleBooks: List<SampleBookUi> = emptyList()
-
-val InitialSampleGlossary: List<GlossaryItemUi> = emptyList()
-
-val InitialSampleDownloads: List<DownloadItemUi> = emptyList()

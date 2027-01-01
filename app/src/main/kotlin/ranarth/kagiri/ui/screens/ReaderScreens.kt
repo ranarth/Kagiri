@@ -1,5 +1,6 @@
 package ranarth.kagiri.ui.screens
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -28,11 +29,13 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +63,9 @@ import ranarth.kagiri.ui.theme.LocalKagiriColors
 fun MangaReaderScreen(
     chapterTitle: String,
     onBack: () -> Unit,
+    onSessionEnd: (Int) -> Unit = {},
 ) {
+    ReadingSessionTimer(onSessionEnd)
     val colors = LocalKagiriColors.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -356,7 +361,9 @@ fun MangaReaderScreen(
 fun NovelReaderScreen(
     chapterTitle: String,
     onBack: () -> Unit,
+    onSessionEnd: (Int) -> Unit = {},
 ) {
+    ReadingSessionTimer(onSessionEnd)
     val colors = LocalKagiriColors.current
     var showOverlay by remember { mutableStateOf(true) }
     var progressBarEnabled by remember { mutableStateOf(false) }
@@ -440,14 +447,14 @@ fun NovelReaderScreen(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     ) {
                         Column {
-                            Text("38% · 4 min left", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                            Text("Chapter progress", color = colors.onSurfaceVariant, fontSize = 11.sp)
                             Spacer(Modifier.height(4.dp))
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth(0.38f)
+                                    .fillMaxWidth()
                                     .height(4.dp)
                                     .clip(CircleShape)
-                                    .background(colors.cyan),
+                                    .background(colors.glassBorder),
                             )
                         }
                     }
@@ -510,5 +517,17 @@ private fun SettingToggleRow(
     ) {
         Text(title, color = colors.onSurface, fontSize = 13.sp)
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun ReadingSessionTimer(onSessionEnd: (Int) -> Unit) {
+    val currentOnSessionEnd by rememberUpdatedState(onSessionEnd)
+    DisposableEffect(Unit) {
+        val startedAt = SystemClock.elapsedRealtime()
+        onDispose {
+            val minutes = ((SystemClock.elapsedRealtime() - startedAt) / 60_000L).toInt()
+            if (minutes > 0) currentOnSessionEnd(minutes)
+        }
     }
 }

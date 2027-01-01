@@ -1,5 +1,6 @@
 package ranarth.kagiri
 
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -7,22 +8,39 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import java.math.BigDecimal
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.launch
 import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.core.StartupState
-import ranarth.kagiri.ui.InitialSampleBooks
-import ranarth.kagiri.ui.InitialSampleDownloads
-import ranarth.kagiri.ui.InitialSampleGlossary
+import ranarth.kagiri.data.KagiriRepository
+import ranarth.kagiri.data.LibraryBook
+import ranarth.kagiri.data.ReadingStats
+import ranarth.kagiri.data.SourceCatalogEntry
+import ranarth.kagiri.data.db.ChapterEntity
+import ranarth.kagiri.data.db.GlossaryEntryEntity
+import ranarth.kagiri.ui.DownloadItemUi
+import ranarth.kagiri.ui.GlossaryItemUi
+import ranarth.kagiri.ui.SampleBookUi
+import ranarth.kagiri.ui.SampleChapterUi
 import ranarth.kagiri.ui.components.KagiriAmbientBackdrop
 import ranarth.kagiri.ui.navigation.KagiriBottomNav
 import ranarth.kagiri.ui.navigation.KagiriRoute
@@ -65,15 +83,21 @@ class MainActivity : ComponentActivity() {
                     when (val state = startupState) {
                         is StartupState.Loading -> StartupGate()
                         is StartupState.Failed -> StartupError(state.cause.message ?: "Startup failed")
-                        is StartupState.Ready -> KagiriAppHost(
-                            settingsStore = settingsStore,
-                            themeMode = themeMode,
-                            backgroundMode = backgroundMode,
-                            glassBlurMode = glassBlurMode,
-                            onThemeModeChange = { themeMode = it; settingsStore.themeMode = it },
-                            onBackgroundModeChange = { backgroundMode = it; settingsStore.backgroundMode = it },
-                            onGlassBlurModeChange = { glassBlurMode = it; settingsStore.glassBlurMode = it },
-                        )
+                        is StartupState.Ready -> {
+                            val repository = remember {
+                                KagiriRepository(this, settingsStore, app.database!!)
+                            }
+                            KagiriAppHost(
+                                settingsStore = settingsStore,
+                                repository = repository,
+                                themeMode = themeMode,
+                                backgroundMode = backgroundMode,
+                                glassBlurMode = glassBlurMode,
+                                onThemeModeChange = { themeMode = it; settingsStore.themeMode = it },
+                                onBackgroundModeChange = { backgroundMode = it; settingsStore.backgroundMode = it },
+                                onGlassBlurModeChange = { glassBlurMode = it; settingsStore.glassBlurMode = it },
+                            )
+                        }
                     }
                 }
             }
@@ -100,6 +124,7 @@ private fun StartupError(message: String) {
 @Composable
 private fun KagiriAppHost(
     settingsStore: KagiriSettingsStore,
+    repository: KagiriRepository,
     themeMode: KagiriThemeMode,
     backgroundMode: KagiriBackgroundMode,
     glassBlurMode: GlassBlurMode,
@@ -107,11 +132,104 @@ private fun KagiriAppHost(
     onBackgroundModeChange: (KagiriBackgroundMode) -> Unit,
     onGlassBlurModeChange: (GlassBlurMode) -> Unit,
 ) {
-    val books = remember { InitialSampleBooks }
-    val glossary = remember { mutableStateListOf(*InitialSampleGlossary.toTypedArray()) }
-    val downloads = remember { mutableStateListOf(*InitialSampleDownloads.toTypedArray()) }
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    var importMessage by remember { mutableStateOf<String?>(null) }
+
+    val library by repository.library.collectAsState(initial = emptyList())
+    val readingStats by repository.readingStats.collectAsState(
+        initial = ReadingStats(
+            todayMinutes = 0,
+            goalMinutes = settingsStore.readingGoalMinutes,
+            yesterdayMinutes = 0,
+            weekMinutes = List(7) { 0 },
+            chaptersReadToday = 0,
+        ),
+    )
+    val glossaryEntities by repository.glossaryGlobal.collectAsState(initial = emptyList())
+    val downloadEntities by repository.downloads.collectAsState(initial = emptyList())
+    val installedSourceIds by repository.installedSourceIds.collectAsState()
+
+    var sourceCatalog by remember { mutableStateOf<List<SourceCatalogEntry>>(emptyList()) }
+    LaunchedEffect(installedSourceIds) {
+        if (sourceCatalog.isEmpty()) {
+            repository.fetchSourceCatalog().onSuccess { sourceCatalog = it }
+        }
+    }
+    val installedCatalog = remember(sourceCatalog, installedSourceIds) {
+        sourceCatalog.filter { it.id in installedSourceIds }
+    }
+
+    val books = remember(library, sourceCatalog) {
+        library.map { it.toUi(sourceCatalog) }
+    }
+    val glossary = remember(glossaryEntities) {
+        glossaryEntities.map { it.toUi() }
+    }
+    val downloads = remember(downloadEntities, books) {
+        downloadEntities.map { entity ->
+            val book = books.firstOrNull { it.dbId == entity.bookId }
+            val chapter = book?.chapters?.firstOrNull { it.dbId == entity.chapterId }
+            DownloadItemUi(
+                id = entity.id,
+                bookTitle = book?.title ?: "Unknown book",
+                chapterTitle = chapter?.let { chapterDisplayTitle(it) } ?: "Unknown chapter",
+                status = entity.status,
+                progressPercent = when {
+                    entity.status == "COMPLETED" -> 100
+                    entity.totalItems > 0 && entity.progress in 0..entity.totalItems ->
+                        entity.progress * 100 / entity.totalItems
+                    else -> entity.progress.coerceIn(0, 100)
+                },
+            )
+        }
+    }
+
     var currentRoute by remember { mutableStateOf<KagiriRoute>(KagiriRoute.Tab(KagiriTab.DASHBOARD)) }
-    var installedSources by remember { mutableStateOf(settingsStore.installedSources) }
+
+    LaunchedEffect(importMessage) {
+        val message = importMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        importMessage = null
+    }
+
+    fun openReader(book: SampleBookUi, chapter: SampleChapterUi?) {
+        if (chapter == null) {
+            currentRoute = KagiriRoute.BookDetail(book.id)
+            return
+        }
+        if (book.dbId != 0L && chapter.dbId != 0L) {
+            scope.launch { repository.recordChapterOpened(book.dbId, chapter.dbId) }
+        }
+        val chapterTitle = chapterDisplayTitle(chapter)
+        currentRoute = if (book.isLightNovel) {
+            KagiriRoute.NovelReader(book.id, chapterTitle)
+        } else {
+            KagiriRoute.MangaReader(book.id, chapterTitle)
+        }
+    }
+
+    fun importBooks(uris: List<Uri>) {
+        scope.launch {
+            var imported = 0
+            var firstError: String? = null
+            uris.forEach { uri ->
+                repository.importLocalBook(uri)
+                    .onSuccess { imported++ }
+                    .onFailure { error ->
+                        if (firstError == null) firstError = error.message
+                    }
+            }
+            val failed = uris.size - imported
+            importMessage = when {
+                failed == 0 && imported == 1 -> "Imported 1 book"
+                failed == 0 -> "Imported $imported books"
+                imported == 0 -> firstError ?: "Could not import the selected files"
+                else -> "Imported $imported, failed $failed" +
+                    (firstError?.let { ": $it" } ?: "")
+            }
+        }
+    }
 
     BackHandler(enabled = currentRoute !is KagiriRoute.Tab) {
         currentRoute = when (currentRoute) {
@@ -133,22 +251,22 @@ private fun KagiriAppHost(
             is KagiriRoute.Tab -> when (route.tab) {
                 KagiriTab.DASHBOARD -> DashboardScreen(
                     books = books,
+                    stats = readingStats,
                     onOpenBook = { currentRoute = KagiriRoute.BookDetail(it) },
                     onContinueBook = { book ->
-                        val chapterTitle = book.chapters.firstOrNull()?.let { "${it.number} · ${it.title}" } ?: "Chapter 1"
-                        currentRoute = if (book.isLightNovel) {
-                            KagiriRoute.NovelReader(book.id, chapterTitle)
-                        } else {
-                            KagiriRoute.MangaReader(book.id, chapterTitle)
-                        }
+                        val chapter = book.chapters.firstOrNull { it.dbId != 0L && it.dbId == book.lastChapterId }
+                            ?: book.chapters.firstOrNull { !it.isRead }
+                            ?: book.chapters.lastOrNull()
+                        openReader(book, chapter)
                     },
                 )
                 KagiriTab.LIBRARY -> LibraryScreen(
                     books = books,
                     onOpenBook = { currentRoute = KagiriRoute.BookDetail(it) },
+                    onImportBooks = { importBooks(it) },
                 )
                 KagiriTab.FINDER -> FinderScreen(
-                    installedSources = installedSources,
+                    installedCatalog = installedCatalog,
                     onOpenExtensions = { currentRoute = KagiriRoute.ManageExtensions },
                 )
                 KagiriTab.SETTINGS -> SettingsScreen(
@@ -171,29 +289,17 @@ private fun KagiriAppHost(
                     LibraryScreen(
                         books = books,
                         onOpenBook = { currentRoute = KagiriRoute.BookDetail(it) },
+                        onImportBooks = { importBooks(it) },
                     )
                 } else {
                     BookDetailScreen(
                         book = book,
                         onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.LIBRARY) },
-                        onReadChapter = { chapterTitle ->
-                            currentRoute = if (book.isLightNovel) {
-                                KagiriRoute.NovelReader(book.id, chapterTitle)
-                            } else {
-                                KagiriRoute.MangaReader(book.id, chapterTitle)
+                        onReadChapter = { chapter -> openReader(book, chapter) },
+                        onDownloadChapter = { chapter ->
+                            if (book.dbId != 0L && chapter.dbId != 0L) {
+                                scope.launch { repository.enqueueDownload(book.dbId, chapter.dbId) }
                             }
-                        },
-                        onDownloadChapter = { chapterTitle ->
-                            downloads.add(
-                                0,
-                                ranarth.kagiri.ui.DownloadItemUi(
-                                    id = System.currentTimeMillis(),
-                                    bookTitle = book.title,
-                                    chapterTitle = chapterTitle,
-                                    status = "PENDING",
-                                    progressPercent = 0,
-                                ),
-                            )
                         },
                     )
                 }
@@ -201,10 +307,16 @@ private fun KagiriAppHost(
             is KagiriRoute.MangaReader -> MangaReaderScreen(
                 chapterTitle = route.chapterTitle,
                 onBack = { currentRoute = KagiriRoute.BookDetail(route.bookId) },
+                onSessionEnd = { minutes ->
+                    scope.launch { repository.addReadingMinutes(minutes) }
+                },
             )
             is KagiriRoute.NovelReader -> NovelReaderScreen(
                 chapterTitle = route.chapterTitle,
                 onBack = { currentRoute = KagiriRoute.BookDetail(route.bookId) },
+                onSessionEnd = { minutes ->
+                    scope.launch { repository.addReadingMinutes(minutes) }
+                },
             )
             is KagiriRoute.SettingsNetwork -> NetworkSettingsScreen(
                 settingsStore = settingsStore,
@@ -212,26 +324,52 @@ private fun KagiriAppHost(
             )
             is KagiriRoute.SettingsGlossary -> GlossarySettingsScreen(
                 items = glossary,
-                onAddTerm = { glossary.add(0, it) },
-                onDeleteTerm = { id -> glossary.removeAll { it.id == id } },
+                onAddTerm = { item ->
+                    scope.launch {
+                        repository.upsertGlossary(
+                            GlossaryEntryEntity(
+                                id = item.id,
+                                bookId = item.bookId,
+                                sourceTerm = item.sourceTerm,
+                                targetTerm = item.targetTerm,
+                                sourceLang = settingsStore.translationSourceLang,
+                                targetLang = settingsStore.translationTargetLang.ifBlank { "id" },
+                                type = item.type.uppercase(),
+                                note = item.note.ifBlank { null },
+                            ),
+                        )
+                    }
+                },
+                onDeleteTerm = { id ->
+                    glossaryEntities.firstOrNull { it.id == id }?.let { entity ->
+                        scope.launch { repository.deleteGlossary(entity) }
+                    }
+                },
                 onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
             )
             is KagiriRoute.SettingsTranslation -> TranslationSettingsScreen(
+                settingsStore = settingsStore,
+                onTestTranslate = { text -> repository.translate(text) },
                 onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
             )
             is KagiriRoute.SettingsTracker -> TrackerSettingsScreen(
                 onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
             )
             is KagiriRoute.ManageExtensions -> ManageExtensionsScreen(
-                installedSources = installedSources,
-                onToggleInstalled = { name, install ->
-                    installedSources = if (install) installedSources + name else installedSources - name
-                    settingsStore.installedSources = installedSources
-                },
+                installedSourceIds = installedSourceIds,
+                onFetchCatalog = { repository.fetchSourceCatalog() },
+                onInstallSource = { entry -> repository.installSource(entry) },
+                onRemoveSource = { id -> runCatching { repository.removeSource(id) } },
                 onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.FINDER) },
             )
             is KagiriRoute.Downloads -> DownloadsScreen(
                 items = downloads,
+                onRemoveDownload = { id ->
+                    scope.launch { repository.removeDownload(id) }
+                },
+                onClearCompleted = {
+                    scope.launch { repository.clearCompletedDownloads() }
+                },
                 onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
             )
         }
@@ -243,5 +381,93 @@ private fun KagiriAppHost(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 110.dp),
+        )
     }
 }
+
+private fun LibraryBook.toUi(catalog: List<SourceCatalogEntry>): SampleBookUi {
+    val chapterUis = chapters.map { it.toUi() }
+    val lastChapter = chapterUis.firstOrNull { it.dbId != 0L && it.dbId == lastChapterId }
+    val progressPercent = lastChapter?.progressPercent?.takeIf { it > 0 }
+        ?: if (chapterUis.isEmpty()) {
+            0
+        } else {
+            chapterUis.count { it.isRead } * 100 / chapterUis.size
+        }
+    return SampleBookUi(
+        id = book.id.toString(),
+        title = book.title,
+        author = book.author.orEmpty(),
+        source = catalog.firstOrNull { it.id == book.sourceId }?.name
+            ?: if (book.sourceId.equals("local", ignoreCase = true)) "Local" else book.sourceId,
+        status = statusLabel(book.status),
+        isCompleted = book.status.contains("COMPLET", ignoreCase = true),
+        isLightNovel = book.mediaType.contains("NOVEL", ignoreCase = true),
+        genres = book.genres.split(",").map { it.trim() }.filter { it.isNotEmpty() },
+        description = book.description.orEmpty(),
+        chapters = chapterUis,
+        dbId = book.id,
+        lastReadAt = lastReadAt,
+        lastChapterId = lastChapterId,
+        progressPercent = progressPercent,
+        coverUrl = book.coverUrl,
+    )
+}
+
+private fun ChapterEntity.toUi(): SampleChapterUi {
+    val numberLabel = chapterNumber?.let { "Ch. ${formatChapterNumber(it)}" } ?: "Chapter"
+    return SampleChapterUi(
+        number = numberLabel,
+        title = title.ifBlank { numberLabel },
+        releaseDate = releaseDate?.let {
+            SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(it))
+        } ?: "",
+        isRead = isRead,
+        dbId = id,
+        releaseDateMillis = releaseDate,
+        progressPercent = when {
+            isRead -> 100
+            totalPages > 0 -> (lastPageRead * 100 / totalPages).coerceIn(0, 100)
+            else -> 0
+        },
+    )
+}
+
+private fun GlossaryEntryEntity.toUi(): GlossaryItemUi = GlossaryItemUi(
+    id = id,
+    bookId = bookId,
+    sourceTerm = sourceTerm,
+    targetTerm = targetTerm,
+    pairLabel = "${languageLabel(sourceLang)} → ${languageLabel(targetLang)}",
+    type = type.lowercase().replaceFirstChar { it.uppercase() },
+    note = note.orEmpty(),
+    sourceLang = sourceLang,
+    targetLang = targetLang,
+)
+
+private fun chapterDisplayTitle(chapter: SampleChapterUi): String =
+    if (chapter.title == chapter.number) chapter.number else "${chapter.number} · ${chapter.title}"
+
+private fun formatChapterNumber(number: Double): String =
+    BigDecimal.valueOf(number).stripTrailingZeros().toPlainString()
+
+private fun statusLabel(status: String): String {
+    val normalized = status.trim().uppercase()
+    return when {
+        normalized.isBlank() || normalized == "UNKNOWN" -> "Unknown"
+        normalized.contains("COMPLET") -> "Completed"
+        normalized.contains("ONGOING") -> "Ongoing"
+        normalized.contains("HIATUS") -> "Hiatus"
+        normalized.contains("CANCEL") -> "Cancelled"
+        else -> status.trim().lowercase().replaceFirstChar { it.uppercase() }
+    }
+}
+
+private fun languageLabel(language: String): String =
+    if (language.equals("auto", ignoreCase = true)) "Auto" else language.uppercase()

@@ -2,9 +2,13 @@ package ranarth.kagiri.network
 
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
+import ranarth.kagiri.core.KagiriSettingsStore
+import java.io.IOException
 import java.net.InetAddress
+import java.util.concurrent.TimeUnit
 
 /**
  * Supported DNS over HTTPS providers.
@@ -101,5 +105,46 @@ object KagiriHttpClient {
         return baseClient.newBuilder()
             .dns(dnsBuilder.build())
             .build()
+    }
+
+    fun fromSettings(settingsStore: KagiriSettingsStore): OkHttpClient {
+        val timeoutSeconds = settingsStore.requestTimeoutSeconds.coerceAtLeast(1).toLong()
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
+
+        val userAgent = settingsStore.scraperUserAgent.trim()
+        if (userAgent.isNotEmpty()) {
+            builder.addInterceptor { chain ->
+                chain.proceed(
+                    chain.request().newBuilder()
+                        .header("User-Agent", userAgent)
+                        .build(),
+                )
+            }
+        }
+        if (settingsStore.autoRetry) {
+            builder.addInterceptor(RetryInterceptor(maxRetries = 2))
+        }
+        return build(
+            provider = settingsStore.dohProvider,
+            customDohUrl = settingsStore.customDohUrl,
+            baseClient = builder.build(),
+        )
+    }
+
+    private class RetryInterceptor(private val maxRetries: Int) : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): okhttp3.Response {
+            var attempt = 0
+            while (true) {
+                try {
+                    return chain.proceed(chain.request())
+                } catch (e: IOException) {
+                    if (attempt >= maxRetries) throw e
+                    attempt++
+                }
+            }
+        }
     }
 }

@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ranarth.kagiri.ui.SampleBookUi
+import ranarth.kagiri.ui.SampleChapterUi
 import ranarth.kagiri.ui.components.KagiriGlassSurface
 import ranarth.kagiri.ui.components.KagiriIcons
 import ranarth.kagiri.ui.components.KagiriPrimaryButton
@@ -47,8 +48,8 @@ import ranarth.kagiri.ui.theme.LocalKagiriColors
 fun BookDetailScreen(
     book: SampleBookUi,
     onBack: () -> Unit,
-    onReadChapter: (String) -> Unit,
-    onDownloadChapter: (String) -> Unit,
+    onReadChapter: (SampleChapterUi) -> Unit,
+    onDownloadChapter: (SampleChapterUi) -> Unit,
 ) {
     val colors = LocalKagiriColors.current
 
@@ -143,7 +144,9 @@ fun BookDetailScreen(
                                 fontWeight = FontWeight.Bold,
                                 lineHeight = 25.sp,
                             )
-                            Text(book.author, color = colors.onSurfaceVariant, fontSize = 13.sp)
+                            if (book.author.isNotBlank()) {
+                                Text(book.author, color = colors.onSurfaceVariant, fontSize = 13.sp)
+                            }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -186,12 +189,16 @@ fun BookDetailScreen(
                     }
                 }
 
-                Text(book.description, color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 19.sp)
+                if (book.description.isNotBlank()) {
+                    Text(book.description, color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 19.sp)
+                }
 
+                val firstChapter = book.chapters.firstOrNull { !it.isRead } ?: book.chapters.firstOrNull()
                 KagiriPrimaryButton(
-                    text = if (book.chapters.isNotEmpty()) "Read ${book.chapters.first().number}" else "Read",
-                    onClick = { onReadChapter(book.chapters.firstOrNull()?.title ?: "Chapter 1") },
+                    text = if (firstChapter != null) "Read ${firstChapter.number}" else "No chapters yet",
+                    onClick = { firstChapter?.let(onReadChapter) },
                     modifier = Modifier.fillMaxWidth(),
+                    enabled = firstChapter != null,
                 )
 
                 Text(
@@ -209,7 +216,7 @@ fun BookDetailScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = KagiriDimens.PageMargin, vertical = 5.dp)
-                    .clickable { onReadChapter("${chapter.number} · ${chapter.title}") },
+                    .clickable { onReadChapter(chapter) },
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             ) {
                 Row(
@@ -237,7 +244,7 @@ fun BookDetailScreen(
                             .clip(CircleShape)
                             .background(colors.glassSurface)
                             .border(0.75.dp, colors.glassBorder, CircleShape)
-                            .clickable { onDownloadChapter("${chapter.number} — ${chapter.title}") },
+                            .clickable { onDownloadChapter(chapter) },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(KagiriIcons.Download, contentDescription = "Download chapter", tint = colors.cyan, modifier = Modifier.size(18.dp))

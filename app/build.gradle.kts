@@ -116,6 +116,9 @@ dependencies {
 
     implementation(libs.androidx.work.runtime.ktx)
 
+    implementation(libs.haze)
+    implementation(libs.haze.materials)
+
     implementation(libs.okhttp)
     implementation(libs.okhttp.dnsoverhttps)
 }

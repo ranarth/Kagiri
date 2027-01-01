@@ -17,6 +17,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,11 +32,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import ranarth.kagiri.ui.theme.GlassBlurMode
 import ranarth.kagiri.ui.theme.KagiriBackgroundMode
 import ranarth.kagiri.ui.theme.KagiriDimens
 import ranarth.kagiri.ui.theme.LocalGlassBlurMode
 import ranarth.kagiri.ui.theme.LocalKagiriColors
+
+enum class KagiriBlurSource { AMBIENT, CONTENT }
+
+val LocalKagiriAmbientHazeState = compositionLocalOf<HazeState?> { null }
+val LocalKagiriContentHazeState = compositionLocalOf<HazeState?> { null }
 
 /**
  * Full-screen ambient background with closer, tuned indigo and cyan glows behind glass cards.
@@ -46,21 +58,25 @@ fun KagiriAmbientBackdrop(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = LocalKagiriColors.current
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        colors.backgroundDeep,
-                        colors.backgroundMid,
-                        colors.backgroundEnd,
+    val ambientHazeState = rememberHazeState()
+    val contentHazeState = rememberHazeState()
+    Box(modifier = modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(ambientHazeState)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            colors.backgroundDeep,
+                            colors.backgroundMid,
+                            colors.backgroundEnd,
+                        ),
                     ),
                 ),
-            ),
-    ) {
-        if (backgroundMode == KagiriBackgroundMode.AURORA) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
+        ) {
+            if (backgroundMode == KagiriBackgroundMode.AURORA) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(colors.ambientGlowIndigo, Color.Transparent),
@@ -87,10 +103,21 @@ fun KagiriAmbientBackdrop(
                     ),
                     radius = size.width * 0.80f,
                     center = Offset(size.width * 0.48f, size.height * 0.82f),
-                )
+                    )
+                }
             }
         }
-        content()
+        CompositionLocalProvider(
+            LocalKagiriAmbientHazeState provides ambientHazeState,
+            LocalKagiriContentHazeState provides contentHazeState,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .hazeSource(contentHazeState),
+                content = content,
+            )
+        }
     }
 }
 
@@ -107,6 +134,7 @@ fun KagiriGlassSurface(
     shape: Shape = RoundedCornerShape(KagiriDimens.CardRadius),
     contentPadding: PaddingValues = PaddingValues(16.dp),
     borderWidth: Dp = 0.75.dp,
+    blurSource: KagiriBlurSource = KagiriBlurSource.AMBIENT,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = LocalKagiriColors.current
@@ -129,17 +157,31 @@ fun KagiriGlassSurface(
         label = "glassTint",
     )
 
+    val hazeState = when (blurSource) {
+        KagiriBlurSource.AMBIENT -> LocalKagiriAmbientHazeState.current
+        KagiriBlurSource.CONTENT -> LocalKagiriContentHazeState.current
+    }
+    val glassModifier = if (useGlass && hazeState != null) {
+        Modifier.hazeEffect(hazeState) {
+            blurRadius = 20.dp
+            backgroundColor = colors.backgroundDeep
+            tints = listOf(HazeTint(colors.glassSurface.copy(alpha = 0.55f)))
+            noiseFactor = 0f
+        }
+    } else {
+        Modifier.background(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    baseTint.copy(alpha = (baseTint.alpha + 0.08f).coerceAtMost(0.95f)),
+                    baseTint,
+                ),
+            ),
+        )
+    }
     Box(
         modifier = modifier
             .clip(shape)
-            .background(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        baseTint.copy(alpha = (baseTint.alpha + 0.08f).coerceAtMost(0.95f)),
-                        baseTint,
-                    ),
-                ),
-            )
+            .then(glassModifier)
             .border(
                 width = borderWidth,
                 brush = Brush.verticalGradient(

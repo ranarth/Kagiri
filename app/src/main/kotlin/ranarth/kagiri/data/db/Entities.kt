@@ -180,3 +180,10 @@ data class GlossaryEntryEntity(
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
 )
+
+@Entity(tableName = "reading_activity")
+data class ReadingActivityEntity(
+    @PrimaryKey val dayEpochDay: Long,
+    val minutes: Int = 0,
+    val chaptersRead: Int = 0,
+)
