@@ -1238,6 +1238,7 @@ private fun OverlayTextField(
     placeholder: String,
     modifier: Modifier = Modifier,
     keyboardType: KeyboardType = KeyboardType.Text,
+    immediateStyle: Boolean = false,
 ) {
     val colors = LocalKagiriColors.current
     Box(
@@ -1553,6 +1554,7 @@ private fun SelectChaptersOverlay(
                             },
                             placeholder = "1",
                             keyboardType = KeyboardType.Decimal,
+                            immediateStyle = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -1574,6 +1576,7 @@ private fun SelectChaptersOverlay(
                             },
                             placeholder = "1",
                             keyboardType = KeyboardType.Decimal,
+                            immediateStyle = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }

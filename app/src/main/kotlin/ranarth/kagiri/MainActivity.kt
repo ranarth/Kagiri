@@ -618,9 +618,6 @@ private fun KagiriAppHost(
                         onOpenReader = { currentRoute = KagiriRoute.SettingsReader },
                         onOpenTracker = { currentRoute = KagiriRoute.SettingsTracker },
                         onOpenTranslation = { currentRoute = KagiriRoute.SettingsTranslation },
-                        onChapterRangeAction = { action, chapters ->
-                            applyChapterRangeAction(book, action, chapters)
-                        },
                         onOpenGlossary = { currentRoute = KagiriRoute.SettingsGlossary },
                         onOpenNetwork = { currentRoute = KagiriRoute.SettingsNetwork },
                         onOpenDataStorage = { currentRoute = KagiriRoute.SettingsDataStorage },
@@ -673,6 +670,9 @@ private fun KagiriAppHost(
                                     )
                                 }
                             }
+                        },
+                        onChapterRangeAction = { action, chapters ->
+                            applyChapterRangeAction(book, action, chapters)
                         },
                         onOpenGlossary = {
                             currentRoute = KagiriRoute.SettingsGlossary
