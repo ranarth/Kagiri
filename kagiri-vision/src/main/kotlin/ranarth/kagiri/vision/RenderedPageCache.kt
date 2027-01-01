@@ -36,6 +36,8 @@ class RenderedPageCache(
         return bitmap
     }
 
+    fun delete(key: String): Boolean = File(cacheDir, fileNameFor(key)).delete()
+
     fun put(key: String, bitmap: Bitmap): File? {
         val target = File(cacheDir, fileNameFor(key))
         val temp = File(cacheDir, target.name + ".tmp")
