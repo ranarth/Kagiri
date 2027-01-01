@@ -275,4 +275,85 @@ object KagiriIcons {
             }
         }
     }
+
+    val Sparkles: ImageVector by lazy {
+        strokeIcon("Sparkles") {
+            stroke(this) {
+                moveTo(12f, 3f); lineTo(13.8f, 8.2f); lineTo(19f, 10f); lineTo(13.8f, 11.8f)
+                lineTo(12f, 17f); lineTo(10.2f, 11.8f); lineTo(5f, 10f); lineTo(10.2f, 8.2f); close()
+                moveTo(19f, 16f); lineTo(19.01f, 16f)
+                moveTo(5f, 19f); lineTo(5.01f, 19f)
+            }
+        }
+    }
+
+    val Refresh: ImageVector by lazy {
+        strokeIcon("Refresh") {
+            stroke(this) {
+                moveTo(20f, 12f); arcTo(8f, 8f, 0f, true, true, 12f, 4f)
+                moveTo(12f, 4f); arcTo(8f, 8f, 0f, true, true, 4f, 12f)
+                moveTo(4f, 12f); arcTo(8f, 8f, 0f, true, true, 12f, 20f)
+                moveTo(12f, 20f); arcTo(8f, 8f, 0f, true, true, 20f, 12f)
+                moveTo(20f, 4f); lineTo(20f, 9f); lineTo(15f, 9f)
+            }
+        }
+    }
+
+    val Link: ImageVector by lazy {
+        strokeIcon("Link") {
+            stroke(this) {
+                moveTo(10f, 14f); lineTo(14f, 10f)
+                moveTo(11f, 6f); lineTo(13f, 4f); arcTo(4.24f, 4.24f, 0f, false, true, 19f, 10f)
+                lineTo(17f, 12f)
+                moveTo(13f, 18f); lineTo(11f, 20f); arcTo(4.24f, 4.24f, 0f, false, true, 5f, 14f)
+                lineTo(7f, 12f)
+            }
+        }
+    }
+
+    val Bell: ImageVector by lazy {
+        strokeIcon("Bell") {
+            stroke(this) {
+                moveTo(6f, 16f); lineTo(18f, 16f)
+                moveTo(7f, 16f); lineTo(7f, 10f); arcTo(5f, 5f, 0f, true, true, 17f, 10f); lineTo(17f, 16f)
+                moveTo(10f, 20f); arcTo(2f, 2f, 0f, false, false, 14f, 20f)
+            }
+        }
+    }
+
+    val Info: ImageVector by lazy {
+        strokeIcon("Info") {
+            stroke(this) {
+                moveTo(12f, 3f); arcTo(9f, 9f, 0f, true, true, 11.99f, 3f)
+                moveTo(12f, 11f); lineTo(12f, 16f)
+                moveTo(12f, 8f); lineTo(12.01f, 8f)
+            }
+        }
+    }
+
+    val Database: ImageVector by lazy {
+        strokeIcon("Database") {
+            stroke(this) {
+                moveTo(5f, 5f); arcTo(7f, 3f, 0f, true, true, 19f, 5f)
+                moveTo(5f, 5f); lineTo(5f, 19f); arcTo(7f, 3f, 0f, false, false, 19f, 19f); lineTo(19f, 5f)
+                moveTo(5f, 12f); arcTo(7f, 3f, 0f, false, false, 19f, 12f)
+            }
+        }
+    }
+
+    val Minus: ImageVector by lazy {
+        strokeIcon("Minus") {
+            stroke(this) { moveTo(5f, 12f); lineTo(19f, 12f) }
+        }
+    }
+
+    val Extensions: ImageVector by lazy {
+        strokeIcon("Extensions") {
+            stroke(this) {
+                moveTo(9f, 3f); lineTo(15f, 3f); lineTo(15f, 7f); lineTo(21f, 7f)
+                lineTo(21f, 15f); lineTo(17f, 15f); lineTo(17f, 21f); lineTo(9f, 21f)
+                lineTo(9f, 17f); lineTo(3f, 17f); lineTo(3f, 9f); lineTo(9f, 9f); close()
+            }
+        }
+    }
 }

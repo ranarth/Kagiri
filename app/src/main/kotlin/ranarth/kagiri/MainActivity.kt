@@ -21,6 +21,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -30,6 +33,7 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.launch
 import ranarth.kagiri.core.KagiriSettingsStore
+import ranarth.kagiri.core.scheduleReadingGoalReminder
 import ranarth.kagiri.core.StartupState
 import ranarth.kagiri.data.KagiriRepository
 import ranarth.kagiri.data.LibraryBook
@@ -42,10 +46,18 @@ import ranarth.kagiri.ui.GlossaryItemUi
 import ranarth.kagiri.ui.SampleBookUi
 import ranarth.kagiri.ui.SampleChapterUi
 import ranarth.kagiri.ui.components.KagiriAmbientBackdrop
+import ranarth.kagiri.ui.components.KagiriContentHazeSource
 import ranarth.kagiri.ui.navigation.KagiriBottomNav
 import ranarth.kagiri.ui.navigation.KagiriRoute
 import ranarth.kagiri.ui.navigation.KagiriTab
+import ranarth.kagiri.ui.screens.AboutSettingsScreen
+import ranarth.kagiri.ui.screens.AppearanceSettingsScreen
 import ranarth.kagiri.ui.screens.BookDetailScreen
+import ranarth.kagiri.ui.screens.DataStorageSettingsScreen
+import ranarth.kagiri.ui.screens.LibrarySettingsScreen
+import ranarth.kagiri.ui.screens.ReaderSettingsScreen
+import ranarth.kagiri.ui.screens.UpdatesSettingsScreen
+import ranarth.kagiri.ui.screens.formatStorageSize
 import ranarth.kagiri.ui.screens.DashboardScreen
 import ranarth.kagiri.ui.screens.DownloadsScreen
 import ranarth.kagiri.ui.screens.FinderScreen
@@ -63,6 +75,7 @@ import ranarth.kagiri.ui.theme.KagiriBackgroundMode
 import ranarth.kagiri.ui.theme.KagiriTheme
 import ranarth.kagiri.ui.theme.KagiriThemeMode
 import ranarth.kagiri.ui.theme.LocalKagiriColors
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,9 +90,22 @@ class MainActivity : ComponentActivity() {
             var themeMode by remember { mutableStateOf(settingsStore.themeMode) }
             var backgroundMode by remember { mutableStateOf(settingsStore.backgroundMode) }
             var glassBlurMode by remember { mutableStateOf(settingsStore.glassBlurMode) }
+            var customBackgroundPath by remember { mutableStateOf(settingsStore.customBackgroundPath) }
+            var scaleTick by remember { mutableStateOf(0) }
+            val baseDensity = LocalDensity.current
+            val scaledDensity = remember(baseDensity, scaleTick) {
+                Density(
+                    density = baseDensity.density * settingsStore.uiScalePercent / 100f,
+                    fontScale = baseDensity.fontScale * settingsStore.textScalePercent / 100f,
+                )
+            }
 
             KagiriTheme(themeMode = themeMode, glassBlurMode = glassBlurMode) {
-                KagiriAmbientBackdrop(backgroundMode = backgroundMode) {
+              CompositionLocalProvider(LocalDensity provides scaledDensity) {
+                KagiriAmbientBackdrop(
+                    backgroundMode = backgroundMode,
+                    customBackgroundPath = customBackgroundPath,
+                ) {
                     when (val state = startupState) {
                         is StartupState.Loading -> StartupGate()
                         is StartupState.Failed -> StartupError(state.cause.message ?: "Startup failed")
@@ -96,10 +122,13 @@ class MainActivity : ComponentActivity() {
                                 onThemeModeChange = { themeMode = it; settingsStore.themeMode = it },
                                 onBackgroundModeChange = { backgroundMode = it; settingsStore.backgroundMode = it },
                                 onGlassBlurModeChange = { glassBlurMode = it; settingsStore.glassBlurMode = it },
+                                onScaleChange = { scaleTick++ },
+                                onCustomBackgroundChange = { customBackgroundPath = it },
                             )
                         }
                     }
                 }
+              }
             }
         }
     }
@@ -131,6 +160,8 @@ private fun KagiriAppHost(
     onThemeModeChange: (KagiriThemeMode) -> Unit,
     onBackgroundModeChange: (KagiriBackgroundMode) -> Unit,
     onGlassBlurModeChange: (GlassBlurMode) -> Unit,
+    onScaleChange: () -> Unit,
+    onCustomBackgroundChange: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -151,6 +182,9 @@ private fun KagiriAppHost(
     val installedSourceIds by repository.installedSourceIds.collectAsState()
 
     var sourceCatalog by remember { mutableStateOf<List<SourceCatalogEntry>>(emptyList()) }
+    var pinnedSourceIds by remember { mutableStateOf(settingsStore.pinnedSources) }
+    var goalReminderEnabled by remember { mutableStateOf(settingsStore.readingGoalReminderEnabled) }
+    var settingsTick by remember { mutableStateOf(0) }
     LaunchedEffect(installedSourceIds) {
         if (sourceCatalog.isEmpty()) {
             repository.fetchSourceCatalog().onSuccess { sourceCatalog = it }
@@ -186,6 +220,10 @@ private fun KagiriAppHost(
     }
 
     var currentRoute by remember { mutableStateOf<KagiriRoute>(KagiriRoute.Tab(KagiriTab.DASHBOARD)) }
+
+    LaunchedEffect(Unit) {
+        scheduleReadingGoalReminder(settingsStore.appContext)
+    }
 
     LaunchedEffect(importMessage) {
         val message = importMessage ?: return@LaunchedEffect
@@ -233,7 +271,13 @@ private fun KagiriAppHost(
 
     BackHandler(enabled = currentRoute !is KagiriRoute.Tab) {
         currentRoute = when (currentRoute) {
+            is KagiriRoute.SettingsAppearance,
+            is KagiriRoute.SettingsLibrary,
+            is KagiriRoute.SettingsUpdates,
+            is KagiriRoute.SettingsReader,
             is KagiriRoute.SettingsNetwork,
+            is KagiriRoute.SettingsDataStorage,
+            is KagiriRoute.SettingsAbout,
             is KagiriRoute.SettingsGlossary,
             is KagiriRoute.SettingsTranslation,
             is KagiriRoute.SettingsTracker,
@@ -247,11 +291,22 @@ private fun KagiriAppHost(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
+      KagiriContentHazeSource(modifier = Modifier.fillMaxSize()) {
         when (val route = currentRoute) {
             is KagiriRoute.Tab -> when (route.tab) {
                 KagiriTab.DASHBOARD -> DashboardScreen(
                     books = books,
-                    stats = readingStats,
+                    stats = readingStats.copy(goalMinutes = settingsStore.readingGoalMinutes),
+                    goalReminderEnabled = goalReminderEnabled,
+                    goalReminderHour = settingsStore.readingGoalReminderHour,
+                    goalReminderMinute = settingsStore.readingGoalReminderMinute,
+                    onSaveGoal = { goal, reminder ->
+                        settingsStore.readingGoalMinutes = goal
+                        settingsStore.readingGoalReminderEnabled = reminder
+                        goalReminderEnabled = reminder
+                        settingsTick++
+                        scheduleReadingGoalReminder(settingsStoreContext(settingsStore))
+                    },
                     onOpenBook = { currentRoute = KagiriRoute.BookDetail(it) },
                     onContinueBook = { book ->
                         val chapter = book.chapters.firstOrNull { it.dbId != 0L && it.dbId == book.lastChapterId }
@@ -262,32 +317,71 @@ private fun KagiriAppHost(
                 )
                 KagiriTab.LIBRARY -> LibraryScreen(
                     books = books,
+                    columns = settingsStore.libraryColumns,
+                    viewMode = settingsStore.libraryViewMode,
                     onOpenBook = { currentRoute = KagiriRoute.BookDetail(it) },
                     onImportBooks = { importBooks(it) },
                 )
                 KagiriTab.FINDER -> FinderScreen(
                     installedCatalog = installedCatalog,
+                    savedCounts = remember(books, installedCatalog) {
+                        installedCatalog.associate { entry ->
+                            entry.id to books.count { book ->
+                                book.source.equals(entry.name, ignoreCase = true)
+                            }
+                        }
+                    },
+                    spotlightBooks = books.filter { it.lastReadAt > 0L }.take(6),
+                    pinnedSourceIds = pinnedSourceIds,
+                    onTogglePin = { id ->
+                        pinnedSourceIds = if (id in pinnedSourceIds) {
+                            pinnedSourceIds - id
+                        } else {
+                            pinnedSourceIds + id
+                        }
+                        settingsStore.pinnedSources = pinnedSourceIds
+                    },
                     onOpenExtensions = { currentRoute = KagiriRoute.ManageExtensions },
+                    onOpenBook = { currentRoute = KagiriRoute.BookDetail(it) },
                 )
-                KagiriTab.SETTINGS -> SettingsScreen(
-                    themeMode = themeMode,
-                    backgroundMode = backgroundMode,
-                    glassBlurMode = glassBlurMode,
-                    onThemeModeChange = onThemeModeChange,
-                    onBackgroundModeChange = onBackgroundModeChange,
-                    onGlassBlurModeChange = onGlassBlurModeChange,
-                    onOpenNetwork = { currentRoute = KagiriRoute.SettingsNetwork },
-                    onOpenGlossary = { currentRoute = KagiriRoute.SettingsGlossary },
-                    onOpenTranslation = { currentRoute = KagiriRoute.SettingsTranslation },
-                    onOpenTracker = { currentRoute = KagiriRoute.SettingsTracker },
-                    onOpenDownloads = { currentRoute = KagiriRoute.Downloads },
-                )
+                KagiriTab.SETTINGS -> {
+                    val tick = settingsTick
+                    SettingsScreen(
+                        appearanceSubtitle = "${if (themeMode == KagiriThemeMode.FROSTED_DARK) "iOS Dark Glass" else "iOS Frosted Glass"} \u00b7 Scale ${settingsStore.uiScalePercent}%",
+                        librarySubtitle = "${settingsStore.libraryColumns} columns \u00b7 ${if (settingsStore.libraryViewMode == "list") "List" else "Grid"}",
+                        updatesSubtitle = if (settingsStore.updatesAutoCheck) {
+                            "Library \u00b7 Every ${settingsStore.updatesIntervalHours} hours"
+                        } else {
+                            "Library \u00b7 Manual"
+                        },
+                        readerSubtitle = "${settingsStore.readerFontSizeSp} sp \u00b7 ${settingsStore.readerLineHeightPercent}% line height",
+                        trackerSubtitle = "9 available",
+                        translationSubtitle = "${translationProviderLabel(settingsStore.translationProvider)} \u00b7 Fallback ${if (settingsStore.translationProvider == "google") "on" else "off"}",
+                        glossarySubtitle = "${glossary.size} of ${glossary.size} rules on",
+                        networkSubtitle = "DNS Over HTTPS \u00b7 ${settingsStore.dohProvider.displayName}",
+                        storageSubtitle = "${formatStorageSize(storageUsedBytes(settingsStore))} used \u00b7 Backup",
+                        aboutSubtitle = "Kagiri v${ranarth.kagiri.BuildConfig.VERSION_NAME} \u00b7 Check updates",
+                        onOpenAppearance = { currentRoute = KagiriRoute.SettingsAppearance },
+                        onOpenLibrarySettings = { currentRoute = KagiriRoute.SettingsLibrary },
+                        onOpenUpdates = { currentRoute = KagiriRoute.SettingsUpdates },
+                        onOpenDownloads = { currentRoute = KagiriRoute.Downloads },
+                        onOpenReader = { currentRoute = KagiriRoute.SettingsReader },
+                        onOpenTracker = { currentRoute = KagiriRoute.SettingsTracker },
+                        onOpenTranslation = { currentRoute = KagiriRoute.SettingsTranslation },
+                        onOpenGlossary = { currentRoute = KagiriRoute.SettingsGlossary },
+                        onOpenNetwork = { currentRoute = KagiriRoute.SettingsNetwork },
+                        onOpenDataStorage = { currentRoute = KagiriRoute.SettingsDataStorage },
+                        onOpenAbout = { currentRoute = KagiriRoute.SettingsAbout },
+                    )
+                }
             }
             is KagiriRoute.BookDetail -> {
                 val book = books.firstOrNull { it.id == route.bookId }
                 if (book == null) {
                     LibraryScreen(
                         books = books,
+                        columns = settingsStore.libraryColumns,
+                        viewMode = settingsStore.libraryViewMode,
                         onOpenBook = { currentRoute = KagiriRoute.BookDetail(it) },
                         onImportBooks = { importBooks(it) },
                     )
@@ -313,6 +407,8 @@ private fun KagiriAppHost(
             )
             is KagiriRoute.NovelReader -> NovelReaderScreen(
                 chapterTitle = route.chapterTitle,
+                fontSizeSp = settingsStore.readerFontSizeSp,
+                lineHeightPercent = settingsStore.readerLineHeightPercent,
                 onBack = { currentRoute = KagiriRoute.BookDetail(route.bookId) },
                 onSessionEnd = { minutes ->
                     scope.launch { repository.addReadingMinutes(minutes) }
@@ -362,6 +458,36 @@ private fun KagiriAppHost(
                 onRemoveSource = { id -> runCatching { repository.removeSource(id) } },
                 onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.FINDER) },
             )
+            is KagiriRoute.SettingsAppearance -> AppearanceSettingsScreen(
+                settingsStore = settingsStore,
+                themeMode = themeMode,
+                backgroundMode = backgroundMode,
+                glassBlurMode = glassBlurMode,
+                onThemeModeChange = onThemeModeChange,
+                onBackgroundModeChange = onBackgroundModeChange,
+                onGlassBlurModeChange = onGlassBlurModeChange,
+                onScaleChange = onScaleChange,
+                onCustomBackgroundChange = onCustomBackgroundChange,
+                onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
+            )
+            is KagiriRoute.SettingsLibrary -> LibrarySettingsScreen(
+                settingsStore = settingsStore,
+                onBack = { settingsTick++; currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
+            )
+            is KagiriRoute.SettingsUpdates -> UpdatesSettingsScreen(
+                settingsStore = settingsStore,
+                onBack = { settingsTick++; currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
+            )
+            is KagiriRoute.SettingsReader -> ReaderSettingsScreen(
+                settingsStore = settingsStore,
+                onBack = { settingsTick++; currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
+            )
+            is KagiriRoute.SettingsDataStorage -> DataStorageSettingsScreen(
+                onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
+            )
+            is KagiriRoute.SettingsAbout -> AboutSettingsScreen(
+                onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
+            )
             is KagiriRoute.Downloads -> DownloadsScreen(
                 items = downloads,
                 onRemoveDownload = { id ->
@@ -373,6 +499,7 @@ private fun KagiriAppHost(
                 onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
             )
         }
+      }
 
         if (currentRoute is KagiriRoute.Tab) {
             KagiriBottomNav(
@@ -471,3 +598,25 @@ private fun statusLabel(status: String): String {
 
 private fun languageLabel(language: String): String =
     if (language.equals("auto", ignoreCase = true)) "Auto" else language.uppercase()
+
+
+private fun translationProviderLabel(provider: String): String = when (provider) {
+    "cloud" -> "Google Cloud Translation"
+    "advance" -> "Google Translate Advance"
+    else -> "Google Translate"
+}
+
+private fun settingsStoreContext(settingsStore: KagiriSettingsStore): android.content.Context =
+    settingsStore.appContext
+
+private fun storageUsedBytes(settingsStore: KagiriSettingsStore): Long {
+    val context = settingsStore.appContext
+    fun size(file: File): Long = if (!file.exists()) {
+        0L
+    } else if (file.isFile) {
+        file.length()
+    } else {
+        file.listFiles()?.sumOf { size(it) } ?: 0L
+    }
+    return size(context.filesDir) + size(context.cacheDir)
+}

@@ -5,6 +5,7 @@ import android.os.PowerManager
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +27,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -44,6 +47,8 @@ import ranarth.kagiri.ui.theme.KagiriBackgroundMode
 import ranarth.kagiri.ui.theme.KagiriDimens
 import ranarth.kagiri.ui.theme.LocalGlassBlurMode
 import ranarth.kagiri.ui.theme.LocalKagiriColors
+import java.io.File
+import android.graphics.BitmapFactory
 
 enum class KagiriBlurSource { AMBIENT, CONTENT }
 
@@ -53,9 +58,14 @@ val LocalKagiriContentHazeState = compositionLocalOf<HazeState?> { null }
 @Composable
 fun KagiriAmbientBackdrop(
     backgroundMode: KagiriBackgroundMode = KagiriBackgroundMode.AURORA,
+    customBackgroundPath: String = "",
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val customBitmap = remember(customBackgroundPath) {
+        customBackgroundPath.takeIf { it.isNotBlank() }
+            ?.let { path -> runCatching { BitmapFactory.decodeFile(path) }.getOrNull() }
+    }
     val colors = LocalKagiriColors.current
     val ambientHazeState = rememberHazeState()
     val contentHazeState = rememberHazeState()
@@ -74,7 +84,19 @@ fun KagiriAmbientBackdrop(
                     ),
                 ),
         ) {
-            if (backgroundMode == KagiriBackgroundMode.AURORA) {
+            if (customBitmap != null) {
+                Image(
+                    bitmap = customBitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.backgroundDeep.copy(alpha = 0.45f)),
+                )
+            } else if (backgroundMode == KagiriBackgroundMode.AURORA) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -111,13 +133,25 @@ fun KagiriAmbientBackdrop(
             LocalKagiriContentHazeState provides contentHazeState,
         ) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .hazeSource(contentHazeState),
+                modifier = Modifier.fillMaxSize(),
                 content = content,
             )
         }
     }
+}
+
+@Composable
+fun KagiriContentHazeSource(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val contentHazeState = LocalKagiriContentHazeState.current
+    Box(
+        modifier = modifier.then(
+            if (contentHazeState != null) Modifier.hazeSource(contentHazeState) else Modifier,
+        ),
+        content = content,
+    )
 }
 
 @Composable
@@ -127,6 +161,8 @@ fun KagiriGlassSurface(
     contentPadding: PaddingValues = PaddingValues(16.dp),
     borderWidth: Dp = 0.75.dp,
     blurSource: KagiriBlurSource = KagiriBlurSource.AMBIENT,
+    blurRadius: Dp = 20.dp,
+    tintAlpha: Float = 0.42f,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = LocalKagiriColors.current
@@ -157,10 +193,10 @@ fun KagiriGlassSurface(
         Modifier.hazeBlur(
             input = HazeInput.Sources(hazeState),
             style = HazeBlurStyle {
-                blurRadius(20.dp)
+                blurRadius(blurRadius)
                 backgroundColor(colors.backgroundDeep)
                 colorEffects(
-                    listOf(HazeColorEffect.tint(colors.glassSurface.copy(alpha = 0.55f))),
+                    listOf(HazeColorEffect.tint(colors.glassSurface.copy(alpha = tintAlpha))),
                 )
                 noiseFactor(0f)
             },
@@ -179,6 +215,13 @@ fun KagiriGlassSurface(
         modifier = modifier
             .clip(shape)
             .then(glassModifier)
+            .then(
+                if (useGlass) {
+                    Modifier.background(colors.glassSurface.copy(alpha = tintAlpha * 0.55f))
+                } else {
+                    Modifier
+                },
+            )
             .border(
                 width = borderWidth,
                 brush = Brush.verticalGradient(

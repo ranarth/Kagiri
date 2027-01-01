@@ -346,6 +346,8 @@ fun MangaReaderScreen(
 @Composable
 fun NovelReaderScreen(
     chapterTitle: String,
+    fontSizeSp: Int = 17,
+    lineHeightPercent: Int = 155,
     onBack: () -> Unit,
     onSessionEnd: (Int) -> Unit = {},
 ) {
@@ -375,8 +377,8 @@ fun NovelReaderScreen(
                 Text(
                     text = "Rain tapped steadily against the domed skylights of the observatory while the radio dial drifted quietly between frequencies. Every line recorded in the logbook hinted at another clear dawn waiting beyond the clouds.",
                     color = colors.onSurface.copy(alpha = 0.88f),
-                    fontSize = 16.sp,
-                    lineHeight = 26.sp,
+                    fontSize = fontSizeSp.sp,
+                    lineHeight = (fontSizeSp * lineHeightPercent / 100f).sp,
                 )
             }
         }

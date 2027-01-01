@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -42,7 +43,13 @@ sealed interface KagiriRoute {
     data class BookDetail(val bookId: String) : KagiriRoute
     data class MangaReader(val bookId: String, val chapterTitle: String) : KagiriRoute
     data class NovelReader(val bookId: String, val chapterTitle: String) : KagiriRoute
+    data object SettingsAppearance : KagiriRoute
+    data object SettingsLibrary : KagiriRoute
+    data object SettingsUpdates : KagiriRoute
+    data object SettingsReader : KagiriRoute
     data object SettingsNetwork : KagiriRoute
+    data object SettingsDataStorage : KagiriRoute
+    data object SettingsAbout : KagiriRoute
     data object SettingsGlossary : KagiriRoute
     data object SettingsTranslation : KagiriRoute
     data object SettingsTracker : KagiriRoute
@@ -69,6 +76,8 @@ fun KagiriBottomNav(
             shape = shape,
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
             blurSource = KagiriBlurSource.CONTENT,
+            blurRadius = 32.dp,
+            tintAlpha = 0.62f,
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -81,7 +90,24 @@ fun KagiriBottomNav(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(
+                                if (selected) {
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            colors.secondaryContainer.copy(alpha = 0.85f),
+                                            colors.primary.copy(alpha = 0.55f),
+                                        ),
+                                    )
+                                } else {
+                                    Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                                },
+                            )
+                            .border(
+                                width = 0.75.dp,
+                                color = if (selected) colors.activeBorder else Color.Transparent,
+                                shape = RoundedCornerShape(20.dp),
+                            )
                             .clickable { onSelectTab(tab) }
                             .padding(vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
