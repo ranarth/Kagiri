@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -164,6 +167,7 @@ fun KagiriGlassSurface(
     contentPadding: PaddingValues = PaddingValues(14.dp),
     borderWidth: Dp = 0.75.dp,
     blurSource: KagiriBlurSource = KagiriBlurSource.AMBIENT,
+    hazeState: HazeState? = null,
     blurRadius: Dp = 20.dp,
     tintAlpha: Float = 0.42f,
     frostingAlphaFactor: Float = 0.55f,
@@ -189,13 +193,13 @@ fun KagiriGlassSurface(
         label = "glassTint",
     )
 
-    val hazeState = when (blurSource) {
+    val resolvedHazeState = hazeState ?: when (blurSource) {
         KagiriBlurSource.AMBIENT -> LocalKagiriAmbientHazeState.current
         KagiriBlurSource.CONTENT -> LocalKagiriContentHazeState.current
     }
-    val glassModifier = if (useGlass && hazeState != null) {
+    val glassModifier = if (useGlass && resolvedHazeState != null) {
         Modifier.hazeBlur(
-            input = HazeInput.Sources(hazeState),
+            input = HazeInput.Sources(resolvedHazeState),
             style = HazeBlurStyle {
                 blurRadius(blurRadius)
                 backgroundColor(colors.backgroundDeep)
@@ -221,7 +225,11 @@ fun KagiriGlassSurface(
             .then(glassModifier)
             .then(
                 if (useGlass) {
-                    Modifier.background(colors.glassSurface.copy(alpha = tintAlpha * frostingAlphaFactor))
+                    Modifier.background(
+                        colors.glassSurface.copy(
+                            alpha = (tintAlpha * frostingAlphaFactor).coerceIn(0f, 0.92f),
+                        ),
+                    )
                 } else {
                     Modifier
                 },
@@ -313,7 +321,7 @@ val LocalKagiriOverlayHost = compositionLocalOf<KagiriOverlayHostState?> { null 
 @Composable
 fun KagiriOverlayHost(state: KagiriOverlayHostState, modifier: Modifier = Modifier) {
     val content = state.content ?: return
-    Box(modifier = modifier.fillMaxSize()) { content() }
+    Box(modifier = modifier.zIndex(10f).fillMaxSize()) { content() }
 }
 
 @Composable
@@ -334,12 +342,15 @@ fun KagiriInWindowOverlay(content: @Composable () -> Unit) {
 @Composable
 fun KagiriGlassDialogOverlay(
     onDismiss: () -> Unit,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
+    maxWidth: androidx.compose.ui.unit.Dp? = null,
     content: @Composable () -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
     KagiriInWindowOverlay {
         Box(
             modifier = Modifier
+                .zIndex(10f)
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.45f))
                 .clickable(
@@ -349,11 +360,13 @@ fun KagiriGlassDialogOverlay(
                     indication = null,
                     onClick = onDismiss,
                 )
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = horizontalPadding),
             contentAlignment = Alignment.Center,
         ) {
             Box(
-                modifier = Modifier.clickable(
+                modifier = Modifier
+                    .then(if (maxWidth != null) Modifier.widthIn(max = maxWidth) else Modifier)
+                    .clickable(
                     interactionSource = remember {
                         androidx.compose.foundation.interaction.MutableInteractionSource()
                     },
@@ -370,12 +383,15 @@ fun KagiriGlassDialogOverlay(
 @Composable
 fun KagiriGlassBottomSheetOverlay(
     onDismiss: () -> Unit,
+    hazeState: HazeState? = null,
+    bottomPadding: androidx.compose.ui.unit.Dp = 16.dp,
     content: @Composable () -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
     KagiriInWindowOverlay {
         Box(
             modifier = Modifier
+                .zIndex(10f)
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.45f))
                 .clickable(
@@ -387,25 +403,36 @@ fun KagiriGlassBottomSheetOverlay(
                 ),
             contentAlignment = Alignment.BottomCenter,
         ) {
-            KagiriGlassSurface(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(
-                        interactionSource = remember {
-                            androidx.compose.foundation.interaction.MutableInteractionSource()
-                        },
-                        indication = null,
-                        onClick = {},
-                    ),
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                contentPadding = PaddingValues(0.dp),
-                borderWidth = 1.dp,
-                blurSource = KagiriBlurSource.CONTENT,
-                blurRadius = 24.dp,
-                tintAlpha = 0.52f,
-                frostingAlphaFactor = 0.25f,
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp)
+                    .padding(bottom = bottomPadding),
+                contentAlignment = Alignment.BottomCenter,
             ) {
-                content()
+                KagiriGlassSurface(
+                    modifier = Modifier
+                        .widthIn(max = 362.dp)
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember {
+                                androidx.compose.foundation.interaction.MutableInteractionSource()
+                            },
+                            indication = null,
+                            onClick = {},
+                        ),
+                    shape = RoundedCornerShape(24.dp),
+                    contentPadding = PaddingValues(0.dp),
+                    borderWidth = 1.dp,
+                    blurSource = KagiriBlurSource.CONTENT,
+                    hazeState = hazeState,
+                    blurRadius = 32.dp,
+                    tintAlpha = 0.62f,
+                    frostingAlphaFactor = 0.85f,
+                ) {
+                    content()
+                }
             }
         }
     }

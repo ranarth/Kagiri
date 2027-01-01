@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,7 +45,11 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -127,6 +132,50 @@ internal fun selectedChaptersInBookOrder(
 ): List<SampleChapterUi> =
     chapters.filter { chapterSelectionKey(it) in selectedKeys }
 
+
+internal fun hasActualReadingProgress(
+    book: SampleBookUi,
+    readStats: BookReadStatsUi = BookReadStatsUi(),
+): Boolean =
+    book.chapters.any { it.isRead || it.progressPercent > 0 } ||
+        book.chapters.any { it.dbId != 0L && it.dbId == book.lastChapterId } ||
+        readStats.totalMinutes > 0
+
+internal fun continueChapterFor(book: SampleBookUi): SampleChapterUi? {
+    if (book.chapters.isEmpty()) return null
+    val ordered = book.chapters.withIndex()
+        .sortedWith(compareBy({ chapterNumberValue(it.value, it.index) }, { it.value.dbId }))
+        .map { it.value }
+    val historyChapter = ordered.firstOrNull {
+        it.dbId != 0L && it.dbId == book.lastChapterId
+    }
+    if (historyChapter != null && !historyChapter.isRead) return historyChapter
+    ordered.firstOrNull { !it.isRead && it.progressPercent in 1..99 }
+        ?.let { return it }
+    val lastReadIndex = ordered.indexOfLast { it.isRead }
+    if (lastReadIndex >= 0) {
+        return ordered.drop(lastReadIndex + 1).firstOrNull { !it.isRead }
+            ?: ordered.first()
+    }
+    return ordered.first()
+}
+
+private fun Modifier.fadeBottomEdge(): Modifier =
+    graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+        .drawWithContent {
+            drawContent()
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0f to Color.Black,
+                        0.72f to Color.Black,
+                        1f to Color.Transparent,
+                    ),
+                ),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+
 @Composable
 fun BookDetailScreen(
     book: SampleBookUi,
@@ -184,6 +233,8 @@ fun BookDetailScreen(
     },
     onOpenTrackerSettings: () -> Unit = {},
     readStats: BookReadStatsUi = BookReadStatsUi(),
+    isRefreshing: Boolean = false,
+    refreshError: String? = null,
 ) {
     val colors = LocalKagiriColors.current
     val strings = LocalKagiriStrings.current
@@ -229,10 +280,8 @@ fun BookDetailScreen(
         chapterSelectionMode = false
         selectedChapterKeys = emptySet()
     }
-    val continueChapter = book.chapters.firstOrNull { !it.isRead }
-        ?: book.chapters.lastOrNull()
-    val hasReadingProgress = book.lastReadAt > 0L || book.progressPercent > 0 ||
-        readStats.totalMinutes > 0 || book.chapters.any { it.isRead || it.progressPercent > 0 }
+    val continueChapter = continueChapterFor(book)
+    val hasReadingProgress = hasActualReadingProgress(book, readStats)
     val allChaptersRead = book.chapters.isNotEmpty() && book.chapters.all { it.isRead }
     val primaryVerb = when {
         allChaptersRead -> strings.readAgainVerb
@@ -247,22 +296,28 @@ fun BookDetailScreen(
         contentPadding = PaddingValues(bottom = if (chapterSelectionMode) 264.dp else 48.dp),
     ) {
         item {
-            Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(androidx.compose.ui.graphics.RectangleShape),
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(384.dp),
+                        .height(384.dp)
+                        .clip(androidx.compose.ui.graphics.RectangleShape)
+                        .fadeBottomEdge(),
                 ) {
                 if (!book.coverUrl.isNullOrBlank()) {
                     AsyncImage(
                         model = book.coverUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        alpha = if (colors.isDark) 0.92f else 0.88f,
+                        alpha = 1f,
                         modifier = Modifier
                             .fillMaxSize()
-                            .scale(1.06f)
-                            .blur(9.dp),
+                            .scale(1.02f)
+                            .blur(2.5.dp),
                     )
                 } else {
                     Box(
@@ -286,17 +341,17 @@ fun BookDetailScreen(
                             Brush.verticalGradient(
                                 colorStops = if (colors.isDark) {
                                     arrayOf(
-                                        0f to colors.backgroundDeep.copy(alpha = 0.18f),
-                                        0.45f to colors.backgroundDeep.copy(alpha = 0.42f),
-                                        0.78f to colors.backgroundDeep.copy(alpha = 0.86f),
-                                        1f to colors.backgroundDeep,
+                                        0f to colors.backgroundDeep.copy(alpha = 0.22f),
+                                        0.35f to colors.backgroundDeep.copy(alpha = 0.30f),
+                                        0.65f to colors.backgroundDeep.copy(alpha = 0.62f),
+                                        1f to colors.backgroundDeep.copy(alpha = 0.92f),
                                     )
                                 } else {
                                     arrayOf(
-                                        0f to colors.backgroundDeep.copy(alpha = 0.30f),
-                                        0.45f to colors.backgroundDeep.copy(alpha = 0.58f),
-                                        0.78f to colors.backgroundDeep.copy(alpha = 0.92f),
-                                        1f to colors.backgroundDeep,
+                                        0f to colors.backgroundDeep.copy(alpha = 0.34f),
+                                        0.35f to colors.backgroundDeep.copy(alpha = 0.44f),
+                                        0.65f to colors.backgroundDeep.copy(alpha = 0.72f),
+                                        1f to colors.backgroundDeep.copy(alpha = 0.95f),
                                     )
                                 },
                             ),
@@ -335,7 +390,9 @@ fun BookDetailScreen(
                                 .height(144.dp),
                         )
                         Column(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(top = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Box(
@@ -372,8 +429,8 @@ fun BookDetailScreen(
                                 text = book.title,
                                 color = colors.onSurface,
                                 fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                lineHeight = 25.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                lineHeight = 26.sp,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -473,10 +530,11 @@ fun BookDetailScreen(
                                 )
                             }
                             Text(
-                                text = if (continueChapter != null) {
-                                    "$primaryVerb · ${chapterShortLabel(continueChapter)}"
-                                } else {
-                                    strings.noChaptersYet
+                                text = when {
+                                    continueChapter != null ->
+                                        "$primaryVerb · ${chapterShortLabel(continueChapter)}"
+                                    isRefreshing -> strings.loading
+                                    else -> strings.noChaptersYet
                                 },
                                 color = Color(0xFFF5F7FF),
                                 fontSize = 13.sp,
@@ -551,6 +609,8 @@ fun BookDetailScreen(
                     item {
                         FilterPill(
                             label = strings.reading,
+                            height = 36.dp,
+                            fontSize = 12.5.sp,
                             selected = false,
                             onClick = { continueChapter?.let(onReadChapter) },
                             icon = KagiriIcons.BookOpen,
@@ -559,15 +619,9 @@ fun BookDetailScreen(
                     }
                     item {
                         FilterPill(
-                            label = strings.glossary,
-                            selected = false,
-                            onClick = { showGlossaryOverlay = true },
-                            icon = KagiriIcons.Check,
-                        )
-                    }
-                    item {
-                        FilterPill(
                             label = strings.tracker,
+                            height = 36.dp,
+                            fontSize = 12.5.sp,
                             selected = trackerLinks.isNotEmpty(),
                             onClick = { showTrackerOverlay = true },
                             icon = KagiriIcons.Tracker,
@@ -576,6 +630,8 @@ fun BookDetailScreen(
                     item {
                         FilterPill(
                             label = strings.options,
+                            height = 36.dp,
+                            fontSize = 12.5.sp,
                             selected = showTools,
                             onClick = { showTools = !showTools },
                             icon = KagiriIcons.Settings,
@@ -631,6 +687,7 @@ fun BookDetailScreen(
                 if (book.description.isNotBlank()) {
                     KagiriGlassSurface(
                         modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(24.dp),
                         contentPadding = PaddingValues(16.dp),
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -677,6 +734,7 @@ fun BookDetailScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = KagiriDimens.PageMargin),
+                shape = RoundedCornerShape(24.dp),
                 contentPadding = PaddingValues(16.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -688,7 +746,7 @@ fun BookDetailScreen(
                             text = "${strings.chapters} (${book.chapters.size})",
                             color = colors.onSurface,
                             fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f),
                         )
                         if (onRefreshChapters != null) {
@@ -705,6 +763,8 @@ fun BookDetailScreen(
                         }
                         FilterPill(
                             label = strings.newest,
+                            height = 32.dp,
+                            fontSize = 12.5.sp,
                             selected = newestFirst,
                             onClick = { newestFirst = !newestFirst },
                             icon = KagiriIcons.ArrowDown,
@@ -775,7 +835,48 @@ fun BookDetailScreen(
                             onClick = { showSelectChapters = true },
                         )
                     }
-                    if (visibleChapters.isEmpty()) {
+                    if (isRefreshing) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                color = colors.cyan,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                strings.loading,
+                                color = colors.onSurfaceVariant,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                    if (refreshError != null && !isRefreshing) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                refreshError,
+                                color = colors.danger,
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (onRefreshChapters != null) {
+                                Text(
+                                    strings.retry,
+                                    color = colors.cyan,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clickable(onClick = onRefreshChapters)
+                                        .padding(6.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (visibleChapters.isEmpty() && !isRefreshing) {
                         Text(
                             strings.noChaptersYet,
                             color = colors.onSurfaceVariant,
@@ -1049,6 +1150,7 @@ private fun BookStatsCard(
     }.coerceIn(0, 100)
     KagiriGlassSurface(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1085,7 +1187,7 @@ private fun BookStatsCard(
                             strings.rating
                         },
                         color = colors.onSurfaceVariant,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1119,7 +1221,7 @@ private fun BookStatsCard(
                 Text(
                     "$progress% ${strings.statsRead.lowercase()}",
                     color = colors.onSurfaceVariant,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1144,7 +1246,7 @@ private fun BookStatsCard(
                 Text(
                     strings.chapters,
                     color = colors.onSurfaceVariant,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1153,8 +1255,9 @@ private fun BookStatsCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(horizontal = 4.dp)
                 .height(0.75.dp)
-                .background(colors.glassBorder.copy(alpha = 0.55f)),
+                .background(colors.glassBorder.copy(alpha = 0.4f)),
         )
         Row(
             modifier = Modifier.fillMaxWidth(),

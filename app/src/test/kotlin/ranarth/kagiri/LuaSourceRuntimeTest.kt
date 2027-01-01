@@ -32,10 +32,8 @@ class LuaSourceRuntimeTest {
                     val bytes = body.toByteArray(Charsets.UTF_8)
                     client.getOutputStream().apply {
                         write(
-                            (
-                                "HTTP/1.1 $code OK\r\nContent-Length: ${bytes.size}\r\n" +
-                                    "Connection: close\r\n\r\n"
-                                ).toByteArray(),
+                            ("HTTP/1.1 $code OK\r\nContent-Length: ${bytes.size}\r\n" +
+                                "Connection: close\r\n\r\n").toByteArray(),
                         )
                         write(bytes)
                         flush()

@@ -30,12 +30,27 @@ import ranarth.kagiri.ui.theme.LocalKagiriColors
 
 @Composable
 fun KagiriLogo(modifier: Modifier = Modifier, size: Dp = 32.dp) {
-    Image(
-        painter = painterResource(R.drawable.kagiri_logo),
-        contentDescription = "Kagiri",
-        contentScale = ContentScale.Fit,
-        modifier = modifier.size(size),
-    )
+    val shape = RoundedCornerShape(percent = 24)
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFFFFFFFF), Color(0xFFE3E9F7)),
+                ),
+            )
+            .border(0.75.dp, Color(0xFFC7D2EA), shape)
+            .padding(size * 0.13f),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painterResource(R.drawable.kagiri_logo),
+            contentDescription = "Kagiri",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.matchParentSize(),
+        )
+    }
 }
 
 @Composable

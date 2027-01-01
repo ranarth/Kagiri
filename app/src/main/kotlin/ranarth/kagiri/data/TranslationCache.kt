@@ -7,6 +7,7 @@ import ranarth.kagiri.data.db.TranslationFinalCacheEntity
 import ranarth.kagiri.data.db.TranslationLogEntity
 import ranarth.kagiri.data.db.TranslationPartialCacheEntity
 import java.security.MessageDigest
+import java.time.Instant
 
 data class TranslationUnit(
     val bookId: Long? = null,
@@ -217,6 +218,12 @@ class TranslationLogStore(private val database: KagiriDatabase) {
 
     suspend fun clearAll() = database.translationLogDao().clearAll()
 
+    suspend fun exportText(appVersion: String): String? {
+        val entries = getRecent(MAX_ENTRIES)
+        if (entries.isEmpty()) return null
+        return formatTranslationLogExport(appVersion, entries)
+    }
+
     companion object {
         const val MAX_ENTRIES = 500
         const val RETENTION_MS = 30L * 24L * 60L * 60L * 1000L
@@ -228,3 +235,26 @@ internal fun sha256Hex(value: String): String =
     MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
+
+internal fun formatTranslationLogExport(
+    appVersion: String,
+    entries: List<TranslationLogEntity>,
+): String = buildString {
+    appendLine("Kagiri logs")
+    appendLine("Version: $appVersion")
+    appendLine("Exported: ${Instant.now()}")
+    appendLine("Entries: ${entries.size}")
+    appendLine("Book text previews are omitted.")
+    entries.forEach { entry ->
+        appendLine()
+        appendLine("[${Instant.ofEpochMilli(entry.createdAt)}] " +
+            if (entry.success) "SUCCESS" else "FAILED")
+        appendLine("provider=${entry.provider} ${entry.sourceLang}->${entry.targetLang} " +
+            "durationMs=${entry.durationMs} fromCache=${entry.fromCache}")
+        appendLine("bookId=${entry.bookId ?: "-"} chapterId=${entry.chapterId ?: "-"} " +
+            "sourceChars=${entry.sourceChars} translatedChars=${entry.translatedChars}")
+        entry.errorMessage?.takeIf { it.isNotBlank() }?.let {
+            appendLine("error=$it")
+        }
+    }
+}

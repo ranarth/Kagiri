@@ -65,7 +65,50 @@ data class LibraryBook(
     val chapters: List<ChapterEntity>,
     val lastReadAt: Long,
     val lastChapterId: Long?,
+    val lastOpenedAt: Long = 0L,
 )
+
+internal fun mergeSourceBookEntity(
+    existing: BookEntity?,
+    entry: SourceCatalogEntry,
+    book: SourceBook,
+    detail: SourceBook?,
+    now: Long,
+): BookEntity {
+    fun pick(vararg values: String?): String? =
+        values.firstOrNull { !it.isNullOrBlank() }
+    val genres = detail?.genres?.takeIf { it.isNotEmpty() }
+        ?: book.genres.takeIf { it.isNotEmpty() }
+    val status = detail?.status?.takeIf { it.name != "UNKNOWN" }
+        ?: book.status.takeIf { it.name != "UNKNOWN" }
+    return BookEntity(
+        id = existing?.id ?: 0L,
+        sourceId = entry.id,
+        externalId = book.url,
+        title = pick(
+            detail?.title?.takeIf { it != book.url },
+            book.title.takeIf { it != book.url },
+            existing?.title,
+        ) ?: book.title,
+        author = pick(detail?.author, book.author, existing?.author),
+        artist = pick(detail?.artist, book.artist, existing?.artist),
+        description = pick(detail?.description, book.description, existing?.description),
+        coverUrl = pick(detail?.coverUrl, book.coverUrl, existing?.coverUrl),
+        status = status?.name ?: existing?.status ?: "UNKNOWN",
+        genres = genres?.joinToString(", ") ?: existing?.genres.orEmpty(),
+        mediaType = if (book.mediaType == MediaType.LIGHT_NOVEL ||
+            entry.contentType.contains("novel", ignoreCase = true)
+        ) {
+            "NOVEL"
+        } else {
+            existing?.mediaType ?: "MANGA"
+        },
+        rating = detail?.rating ?: book.rating ?: existing?.rating,
+        ratingCount = detail?.ratingCount ?: book.ratingCount ?: existing?.ratingCount,
+        url = book.url,
+        updatedAt = now,
+    )
+}
 
 data class ReadingStats(
     val todayMinutes: Int,
@@ -115,11 +158,12 @@ class KagiriRepository(
                 book = book,
                 chapters = (chaptersByBook[entry.bookId] ?: emptyList())
                     .sortedWith(compareBy({ it.chapterNumber ?: Double.MAX_VALUE }, { it.id })),
-                lastReadAt = maxOf(entry.lastOpenedAt, latest?.lastReadAt ?: 0L),
+                lastReadAt = latest?.lastReadAt ?: 0L,
                 lastChapterId = latest?.chapterId,
+                lastOpenedAt = entry.lastOpenedAt,
             )
         }.sortedWith(
-            compareByDescending<LibraryBook> { it.lastReadAt }
+            compareByDescending<LibraryBook> { maxOf(it.lastReadAt, it.lastOpenedAt) }
                 .thenByDescending { it.book.updatedAt },
         )
     }
@@ -890,7 +934,30 @@ class KagiriRepository(
         throw IOException(error.message ?: "Search failed on ${entry.name}", error)
     }
 
-    suspend fun openSourceBook(
+    suspend fun seedSourceBook(
+        entry: SourceCatalogEntry,
+        book: SourceBook,
+    ): Result<Long> = try {
+        val now = System.currentTimeMillis()
+        val existing = database.bookDao().getBySourceKey(entry.id, book.url)
+        val bookId = database.bookDao().upsert(
+            mergeSourceBookEntity(existing, entry, book, detail = null, now = now),
+        )
+        val savedId = if (bookId > 0L) bookId else existing?.id
+            ?: throw IOException("Book could not be saved")
+        val libraryEntry = database.libraryDao().getByBookId(savedId)
+        database.libraryDao().upsert(
+            libraryEntry?.copy(lastOpenedAt = now)
+                ?: LibraryEntryEntity(bookId = savedId, addedAt = now, lastOpenedAt = now),
+        )
+        Result.success(savedId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(IOException(e.message ?: "Could not open book", e))
+    }
+
+    suspend fun refreshSourceBook(
         entry: SourceCatalogEntry,
         book: SourceBook,
     ): Result<Long> = try {
@@ -901,24 +968,7 @@ class KagiriRepository(
         val now = System.currentTimeMillis()
         val existing = database.bookDao().getBySourceKey(entry.id, book.url)
         val bookId = database.bookDao().upsert(
-            BookEntity(
-                id = existing?.id ?: 0L,
-                sourceId = entry.id,
-                externalId = book.url,
-                title = detail?.title?.takeIf { it.isNotBlank() && it != book.url }
-                    ?: book.title,
-                author = detail?.author ?: book.author,
-                artist = detail?.artist,
-                description = detail?.description ?: book.description,
-                coverUrl = detail?.coverUrl ?: book.coverUrl,
-                status = (detail?.status ?: book.status).name,
-                genres = (detail?.genres ?: book.genres).joinToString(", "),
-                mediaType = if (book.mediaType == MediaType.LIGHT_NOVEL) "NOVEL" else "MANGA",
-                rating = detail?.rating ?: book.rating ?: existing?.rating,
-                ratingCount = detail?.ratingCount ?: book.ratingCount ?: existing?.ratingCount,
-                url = book.url,
-                updatedAt = now,
-            ),
+            mergeSourceBookEntity(existing, entry, book, detail, now),
         )
         val savedId = if (bookId > 0L) bookId else existing?.id
             ?: throw IOException("Book could not be saved")
@@ -929,34 +979,41 @@ class KagiriRepository(
         }
         val existingChapters = database.chapterDao().getByBookId(savedId)
             .associateBy { it.externalId }
-        database.chapterDao().upsertAll(
-            chapters.map { chapter ->
-                val old = existingChapters[chapter.url]
-                ChapterEntity(
-                    id = old?.id ?: 0L,
-                    bookId = savedId,
-                    externalId = chapter.url,
-                    title = chapter.title,
-                    chapterNumber = chapter.number,
-                    volume = chapter.volume,
-                    releaseDate = chapter.releaseDate,
-                    author = chapter.author,
-                    url = chapter.url,
-                    isRead = old?.isRead ?: false,
-                    lastPageRead = old?.lastPageRead ?: 0,
-                    totalPages = old?.totalPages ?: 0,
-                    isDownloaded = old?.isDownloaded ?: false,
-                    sizeBytes = old?.sizeBytes,
-                    updatedAt = now,
-                )
-            },
-        )
+        if (chapters.isNotEmpty()) {
+            database.chapterDao().upsertAll(
+                chapters.map { chapter ->
+                    val old = existingChapters[chapter.url]
+                    ChapterEntity(
+                        id = old?.id ?: 0L,
+                        bookId = savedId,
+                        externalId = chapter.url,
+                        title = chapter.title,
+                        chapterNumber = chapter.number,
+                        volume = chapter.volume,
+                        releaseDate = chapter.releaseDate,
+                        author = chapter.author,
+                        url = chapter.url,
+                        isRead = old?.isRead ?: false,
+                        lastPageRead = old?.lastPageRead ?: 0,
+                        totalPages = old?.totalPages ?: 0,
+                        isDownloaded = old?.isDownloaded ?: false,
+                        sizeBytes = old?.sizeBytes,
+                        updatedAt = now,
+                    )
+                },
+            )
+        }
         Result.success(savedId)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         Result.failure(IOException(e.message ?: "Could not open book", e))
     }
+
+    suspend fun openSourceBook(
+        entry: SourceCatalogEntry,
+        book: SourceBook,
+    ): Result<Long> = refreshSourceBook(entry, book)
 
     suspend fun loadChapterContent(
         entry: SourceCatalogEntry,
@@ -1149,66 +1206,66 @@ class KagiriRepository(
         val model = settingsStore.translationModel.trim()
         if (endpoint.isBlank() || model.isBlank()) {
             throw IllegalStateException(
-                "LLM provider needs endpoint and model in Translation settings",
+                "OpenAI-compatible API needs endpoint and model in Translation settings",
             )
         }
-        val keys = settingsStore.translationApiKeys.lineSequence()
+        val url = openAiChatCompletionsUrl(endpoint)
+        val keys = settingsStore.translationApiKeysFor("openai_compatible").lineSequence()
             .map { it.trim() }.filter { it.isNotEmpty() }.toList()
         val targetLang = settingsStore.translationTargetLang.trim().ifBlank { "id" }
         val prompt = settingsStore.translationPrompt.trim().ifBlank {
             "Translate the following text to $targetLang. " +
                 "Reply with the translation only, preserving placeholders."
         }
-        val messages = JSONArray()
-            .put(org.json.JSONObject().put("role", "system").put("content", prompt))
-            .put(org.json.JSONObject().put("role", "user").put("content", text))
-        val payload = org.json.JSONObject()
-            .put("model", model)
-            .put("messages", messages)
-        if (settingsStore.deepThinking &&
-            settingsStore.deepThinkingLevel.lowercase() != "off"
-        ) {
-            payload.put(
-                "reasoning_effort",
-                settingsStore.deepThinkingLevel.lowercase(),
-            )
-        }
-        if (settingsStore.translationTuning) {
-            applyTranslationTuning(payload, settingsStore.translationTuningJson)
-        }
+        val models = translationModelChain(model, settingsStore.translationFallbackModels)
         var lastError: Exception? = null
-        for (key in keys.ifEmpty { listOf("") }) {
-            try {
-                val body = withContext(Dispatchers.IO) {
-                    val builder = Request.Builder()
-                        .url(endpoint)
-                        .post(
-                            payload.toString()
-                                .toRequestBody("application/json".toMediaType()),
-                        )
-                    if (key.isNotBlank()) {
-                        builder.header("Authorization", "Bearer $key")
-                    }
-                    KagiriHttpClient.fromSettings(settingsStore)
-                        .newCall(builder.build()).execute().use { response ->
-                            val raw = response.body?.string().orEmpty()
-                            if (!response.isSuccessful) {
-                                throw IOException("HTTP ${response.code} from LLM endpoint")
-                            }
-                            raw
-                        }
-                }
-                val translated = extractResponsePath(
-                    org.json.JSONObject(body),
-                    settingsStore.translationResponsePath.trim()
-                        .ifBlank { "choices[0].message.content" },
+        for (candidate in models) {
+            val messages = JSONArray()
+                .put(org.json.JSONObject().put("role", "system").put("content", prompt))
+                .put(org.json.JSONObject().put("role", "user").put("content", text))
+            val payload = org.json.JSONObject()
+                .put("model", candidate)
+                .put("messages", messages)
+            if (settingsStore.deepThinkingLevel.lowercase() != "off") {
+                payload.put(
+                    "reasoning_effort",
+                    settingsStore.deepThinkingLevel.lowercase(),
                 )
-                if (translated.isBlank()) throw IOException("LLM returned no text")
-                return translated.trim()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e
+            }
+            applyTranslationTuning(payload, settingsStore.translationTuningJson)
+            for (key in keys.ifEmpty { listOf("") }) {
+                try {
+                    val body = withContext(Dispatchers.IO) {
+                        val builder = Request.Builder()
+                            .url(url)
+                            .post(
+                                payload.toString()
+                                    .toRequestBody("application/json".toMediaType()),
+                            )
+                        if (key.isNotBlank()) {
+                            builder.header("Authorization", "Bearer $key")
+                        }
+                        KagiriHttpClient.fromSettings(settingsStore)
+                            .newCall(builder.build()).execute().use { response ->
+                                val raw = response.body?.string().orEmpty()
+                                if (!response.isSuccessful) {
+                                    throw IOException("HTTP ${response.code} from LLM endpoint")
+                                }
+                                raw
+                            }
+                    }
+                    val translated = extractResponsePath(
+                        org.json.JSONObject(body),
+                        settingsStore.translationResponsePath.trim()
+                            .ifBlank { "choices[0].message.content" },
+                    )
+                    if (translated.isBlank()) throw IOException("LLM returned no text")
+                    return translated.trim()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                }
             }
         }
         throw lastError ?: IOException("LLM translation failed")
@@ -1233,7 +1290,7 @@ class KagiriRepository(
 
 
     private suspend fun translateWithAdvance(text: String): String {
-        val keys = settingsStore.translationApiKeys.lineSequence()
+        val keys = settingsStore.translationApiKeysFor("google_advance").lineSequence()
             .map { it.trim() }.filter { it.isNotEmpty() }.toList()
         if (keys.isEmpty()) {
             throw IllegalStateException(
@@ -1285,7 +1342,7 @@ class KagiriRepository(
     }
 
     private suspend fun translateWithCloud(text: String): String {
-        val keys = settingsStore.translationApiKeys.lineSequence()
+        val keys = settingsStore.translationApiKeysFor("google_cloud").lineSequence()
             .map { it.trim() }.filter { it.isNotEmpty() }.toList()
         if (keys.isEmpty()) {
             throw IllegalStateException("Google Cloud Translation needs your API key in Settings")
@@ -1780,6 +1837,23 @@ class KagiriRepository(
         const val MAX_SIDELOAD_BYTES = 2_000_000
     }
 }
+
+internal fun openAiChatCompletionsUrl(endpoint: String): String {
+    val base = endpoint.trim().trimEnd('/')
+    if (base.endsWith("/chat/completions")) return base
+    val afterScheme = base.substringAfter("://", base)
+    return if (afterScheme.contains('/')) {
+        "$base/chat/completions"
+    } else {
+        "$base/v1/chat/completions"
+    }
+}
+
+internal fun translationModelChain(primary: String, fallbackModels: String): List<String> =
+    (listOf(primary.trim()) + fallbackModels.lineSequence().map { it.trim() })
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .take(6)
 
 internal fun applyTranslationTuning(payload: JSONObject, tuningJson: String) {
     val raw = tuningJson.trim()

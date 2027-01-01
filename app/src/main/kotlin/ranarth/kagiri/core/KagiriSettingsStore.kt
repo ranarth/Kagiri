@@ -62,6 +62,14 @@ class KagiriSettingsStore(context: Context) {
         get() = prefs.getString(KEY_TRANSLATION_API_KEYS, "") ?: ""
         set(value) = prefs.edit().putString(KEY_TRANSLATION_API_KEYS, value).apply()
 
+    fun translationApiKeysFor(provider: String): String =
+        prefs.getString(KEY_TRANSLATION_API_KEYS + "_" + provider, null)
+            ?: translationApiKeys
+
+    fun setTranslationApiKeysFor(provider: String, value: String) {
+        prefs.edit().putString(KEY_TRANSLATION_API_KEYS + "_" + provider, value).apply()
+    }
+
     var deepThinking: Boolean
         get() = prefs.getBoolean(KEY_DEEP_THINKING, false)
         set(value) = prefs.edit().putBoolean(KEY_DEEP_THINKING, value).apply()

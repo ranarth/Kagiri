@@ -19,9 +19,11 @@ import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,11 +45,13 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -83,6 +88,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -93,13 +101,13 @@ import ranarth.kagiri.KagiriApplication
 import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.data.KagiriRepository
 import ranarth.kagiri.ui.SampleChapterUi
-import ranarth.kagiri.ui.components.KagiriBlurSource
 import ranarth.kagiri.ui.components.KagiriGlassBottomSheetOverlay
 import ranarth.kagiri.ui.components.KagiriGlassSurface
 import ranarth.kagiri.ui.components.KagiriIcons
 import ranarth.kagiri.ui.components.KagiriPrimaryButton
 import ranarth.kagiri.ui.components.KagiriSecondaryButton
-import ranarth.kagiri.ui.theme.KagiriDimens
+import ranarth.kagiri.ui.theme.KagiriDisplayFontFamily
+import ranarth.kagiri.ui.theme.KagiriMonoFontFamily
 import ranarth.kagiri.ui.theme.LocalKagiriColors
 import ranarth.kagiri.visionapp.VisionPageTranslator
 
@@ -121,6 +129,7 @@ fun MangaReaderScreen(
 ) {
     ReadingSessionTimer(onSessionEnd)
     val colors = LocalKagiriColors.current
+    val readerHazeState = rememberHazeState()
     val context = LocalContext.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -343,7 +352,7 @@ fun MangaReaderScreen(
                 state = pagerState,
                 reverseLayout = pageDirection == "Right to left",
                 beyondViewportPageCount = 1,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().hazeSource(readerHazeState),
                 key = { index -> "$index:${pageUrls[index]}" },
             ) { index ->
                 Box(
@@ -372,7 +381,7 @@ fun MangaReaderScreen(
             }
         } else LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().hazeSource(readerHazeState),
             verticalArrangement = Arrangement.spacedBy(if (margins == "None") 0.dp else 12.dp),
             contentPadding = PaddingValues(
                 horizontal = when (margins) {
@@ -444,23 +453,23 @@ fun MangaReaderScreen(
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .offset(y = 72.dp)
-                .padding(end = 12.dp),
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 16.dp, bottom = 224.dp),
         ) {
             KagiriGlassSurface(
-                modifier = Modifier.width(38.dp),
-                shape = RoundedCornerShape(19.dp),
+                modifier = Modifier.width(44.dp),
+                shape = CircleShape,
                 contentPadding = PaddingValues(0.dp),
-                blurSource = KagiriBlurSource.CONTENT,
-                blurRadius = 18.dp,
-                tintAlpha = 0.34f,
-                frostingAlphaFactor = 0.35f,
+                hazeState = readerHazeState,
+                blurRadius = 28.dp,
+                tintAlpha = 0.58f,
+                frostingAlphaFactor = 0.85f,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         modifier = Modifier
-                            .size(width = 38.dp, height = 40.dp)
+                            .size(44.dp)
                             .clickable {
                                 floatingNavTouch++
                                 goToPage(0, animate = true)
@@ -470,21 +479,21 @@ fun MangaReaderScreen(
                         Icon(
                             KagiriIcons.ChevronDown,
                             contentDescription = "Scroll to top",
-                            tint = Color.White,
+                            tint = colors.onSurface,
                             modifier = Modifier
-                                .size(18.dp)
+                                .size(20.dp)
                                 .graphicsLayer { rotationZ = 180f },
                         )
                     }
                     Box(
                         Modifier
-                            .width(20.dp)
+                            .width(24.dp)
                             .height(0.75.dp)
-                            .background(Color.White.copy(alpha = 0.22f)),
+                            .background(colors.onSurface.copy(alpha = 0.20f)),
                     )
                     Box(
                         modifier = Modifier
-                            .size(width = 38.dp, height = 40.dp)
+                            .size(44.dp)
                             .clickable {
                                 floatingNavTouch++
                                 if (isPaged) {
@@ -503,8 +512,8 @@ fun MangaReaderScreen(
                         Icon(
                             KagiriIcons.ChevronDown,
                             contentDescription = "Scroll to chapter bottom",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp),
+                            tint = colors.onSurface,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
@@ -535,83 +544,18 @@ fun MangaReaderScreen(
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.Black.copy(alpha = 0.62f),
-                                Color.Black.copy(alpha = 0.28f),
-                                Color.Transparent,
-                            ),
-                        ),
-                    )
-                    .statusBarsPadding()
-                    .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 22.dp),
+            ReaderTopBar(
+                bookTitle = bookTitle,
+                chapterTitle = chapterTitle,
+                onBack = onBack,
+                onTitleClick = if (chapters.isNotEmpty()) {
+                    { showChapterSelection = true }
+                } else {
+                    null
+                },
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onBack),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            KagiriIcons.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .combinedClickable(
-                                enabled = chapters.isNotEmpty(),
-                                onClick = { showChapterSelection = true },
-                                onLongClick = { showChapterSelection = true },
-                            )
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                    ) {
-                        if (bookTitle.isNotBlank()) {
-                            Text(
-                                text = bookTitle,
-                                color = Color.White.copy(alpha = 0.78f),
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Text(
-                            text = readerChapterHeading(chapterTitle),
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Icon(
-                        KagiriIcons.Download,
-                        contentDescription = "Download chapter",
-                        tint = Color.White,
-                        modifier = Modifier.size(19.dp),
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Icon(
-                        KagiriIcons.Globe,
-                        contentDescription = "Open in browser",
-                        tint = Color.White,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
+                ReaderTopBarIcon(KagiriIcons.Download, "Download chapter")
+                ReaderTopBarIcon(KagiriIcons.Globe, "Open in browser")
             }
         }
 
@@ -621,19 +565,8 @@ fun MangaReaderScreen(
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            KagiriGlassSurface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                shape = RoundedCornerShape(22.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                blurSource = KagiriBlurSource.CONTENT,
-                blurRadius = 22.dp,
-                tintAlpha = 0.38f,
-                frostingAlphaFactor = 0.35f,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            ReaderBottomPanel(hazeState = readerHazeState) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     if (totalPages > 1) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -642,18 +575,22 @@ fun MangaReaderScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
+                                    .clip(CircleShape)
+                                    .background(colors.onSurface.copy(alpha = 0.08f))
                                     .border(
                                         0.75.dp,
-                                        Color.White.copy(alpha = 0.35f),
-                                        RoundedCornerShape(50),
+                                        colors.onSurface.copy(alpha = 0.12f),
+                                        CircleShape,
                                     )
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
                             ) {
                                 Text(
                                     text = "Page ${sliderPage.toInt().coerceIn(1, totalPages)} / $totalPages",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
+                                    color = colors.onSurface,
+                                    fontFamily = KagiriMonoFontFamily,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                 )
                             }
@@ -673,12 +610,35 @@ fun MangaReaderScreen(
                             )
                         }
                     }
+                    if (chapters.isNotEmpty()) {
+                        val chapterIndex = chapters.indexOfFirst {
+                            chapterId != null && it.dbId == chapterId
+                        }.takeIf { it >= 0 } ?: chapters.indexOfFirst {
+                            it.title == chapterTitle || it.number == chapterTitle
+                        }
+                        ReaderChapterNavRow(
+                            currentLabel = chapters.getOrNull(chapterIndex)?.number
+                                ?.removePrefix("Ch. ")?.trim()
+                                ?.takeIf { it.isNotBlank() }
+                                ?: (chapterIndex + 1).coerceAtLeast(1).toString(),
+                            totalLabel = chapters.size.toString(),
+                            percent = if (totalPages > 0) {
+                                (currentPage * 100 / totalPages).coerceIn(0, 100)
+                            } else {
+                                0
+                            },
+                            canGoPrevious = chapterIndex > 0,
+                            canGoNext = chapterIndex in 0 until chapters.lastIndex,
+                            onPrevious = { onSelectChapter(chapterIndex - 1) },
+                            onNext = { onSelectChapter(chapterIndex + 1) },
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (BuildConfig.HAS_KAGIRI_VISION) {
-                            MangaReaderActionButton(
+                            ReaderActionButton(
                                 label = "Translation",
                                 icon = KagiriIcons.Translate,
                                 selected = showTranslationSheet,
@@ -689,7 +649,7 @@ fun MangaReaderScreen(
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        MangaReaderActionButton(
+                        ReaderActionButton(
                             label = "Settings",
                             icon = KagiriIcons.Settings,
                             selected = showSettingsSheet,
@@ -706,6 +666,7 @@ fun MangaReaderScreen(
 
         if (showChapterSelection) {
             MangaChapterSelectionOverlay(
+                hazeState = readerHazeState,
                 bookTitle = bookTitle,
                 chapters = chapters,
                 currentChapterId = chapterId,
@@ -720,6 +681,7 @@ fun MangaReaderScreen(
 
         if (showSettingsSheet) {
             MangaReaderSettingsSheet(
+                hazeState = readerHazeState,
                 readingMode = readingMode,
                 pageDirection = pageDirection,
                 doubleTapAction = doubleTapAction,
@@ -778,7 +740,11 @@ fun MangaReaderScreen(
         }
 
         if (showTranslationSheet) {
-            ReaderSheet(title = "Translation", onClose = { showTranslationSheet = false }) {
+            ReaderSheet(
+                title = "Translation",
+                hazeState = readerHazeState,
+                onClose = { showTranslationSheet = false },
+            ) {
                 val wholeChapter = settingsStore?.mangaTranslationMode == "whole_chapter"
                 val pagesAhead = (settingsStore?.pagesAhead ?: 4).coerceIn(0, 10)
                 Text(
@@ -998,6 +964,7 @@ private enum class NovelSheet { TOC, TTS, TRANSLATION, AA, SETTINGS }
 @Composable
 fun NovelReaderScreen(
     chapterTitle: String,
+    bookTitle: String = "",
     paragraphs: List<String> = emptyList(),
     isLoading: Boolean = false,
     loadError: String? = null,
@@ -1012,6 +979,7 @@ fun NovelReaderScreen(
 ) {
     ReadingSessionTimer(onSessionEnd)
     val colors = LocalKagiriColors.current
+    val readerHazeState = rememberHazeState()
     val context = LocalContext.current
     val store = remember(settingsStore, context) {
         settingsStore ?: KagiriSettingsStore(context.applicationContext)
@@ -1207,6 +1175,7 @@ fun NovelReaderScreen(
         }
     }
 
+    var seekFraction by remember { mutableFloatStateOf(-1f) }
     val progressFraction by remember(paragraphs.size) {
         derivedStateOf {
             if (paragraphs.isEmpty()) 0f
@@ -1226,10 +1195,11 @@ fun NovelReaderScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
+                .hazeSource(readerHazeState)
                 .statusBarsPadding()
-                .padding(horizontal = 24.dp)
+                .padding(horizontal = 20.dp)
                 .clickable { showOverlay = !showOverlay },
-            contentPadding = PaddingValues(top = 76.dp, bottom = 160.dp),
+            contentPadding = PaddingValues(top = 76.dp, bottom = 192.dp),
             verticalArrangement = Arrangement.spacedBy(paragraphSpacing.dp),
         ) {
             item {
@@ -1328,111 +1298,130 @@ fun NovelReaderScreen(
         }
 
         AnimatedVisibility(
-            visible = showOverlay,
+            visible = showOverlay && activeSheet == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            KagiriGlassSurface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                shape = RoundedCornerShape(20.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            ReaderTopBar(
+                bookTitle = bookTitle,
+                chapterTitle = chapterTitle,
+                onBack = onBack,
+                bottomPadding = 16.dp,
+                solidBackground = true,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        KagiriIcons.ArrowBack,
-                        contentDescription = "Back",
-                        tint = colors.onSurface,
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clickable(onClick = onBack),
-                    )
-                    Text(chapterTitle, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                }
+                ReaderTopBarIcon(KagiriIcons.Download, "Download chapter")
+                ReaderTopBarIcon(KagiriIcons.Globe, "Open in browser")
             }
         }
 
         AnimatedVisibility(
-            visible = showOverlay,
+            visible = showOverlay && activeSheet == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = KagiriDimens.PageMargin, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (progressBarEnabled) {
-                    KagiriGlassSurface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    ) {
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text("Chapter progress", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                                Text(
-                                    "${(progressFraction * 100).toInt()}%",
-                                    color = colors.onSurfaceVariant,
-                                    fontSize = 11.sp,
-                                )
-                            }
-                            Spacer(Modifier.height(4.dp))
+            ReaderBottomPanel(hazeState = readerHazeState) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    if (tocEntries.isNotEmpty()) {
+                        val chapterIndex = tocEntries.indexOf(chapterTitle)
+                        ReaderChapterNavRow(
+                            currentLabel = (chapterIndex + 1).coerceAtLeast(1).toString(),
+                            totalLabel = tocEntries.size.toString(),
+                            percent = (progressFraction * 100).toInt().coerceIn(0, 100),
+                            canGoPrevious = chapterIndex > 0,
+                            canGoNext = chapterIndex in 0 until tocEntries.lastIndex,
+                            onPrevious = { onTocEntry?.invoke(chapterIndex - 1) },
+                            onNext = { onTocEntry?.invoke(chapterIndex + 1) },
+                        )
+                    }
+                    if (progressBarEnabled && paragraphs.isNotEmpty()) {
+                        val shownFraction =
+                            if (seekFraction >= 0f) seekFraction else progressFraction
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(4.dp)
                                     .clip(CircleShape)
-                                    .background(colors.glassBorder),
+                                    .background(colors.onSurface.copy(alpha = 0.08f))
+                                    .border(
+                                        0.75.dp,
+                                        colors.onSurface.copy(alpha = 0.12f),
+                                        CircleShape,
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(progressFraction)
-                                        .height(4.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.cyan),
+                                Text(
+                                    text = "${(shownFraction * 100).toInt()}%",
+                                    color = colors.onSurface,
+                                    fontFamily = KagiriMonoFontFamily,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
                                 )
                             }
+                            ReaderCompactSlider(
+                                fraction = shownFraction,
+                                onFractionChange = { seekFraction = it },
+                                onFinished = {
+                                    val target = (seekFraction * paragraphs.size)
+                                        .toInt()
+                                        .coerceIn(0, paragraphs.lastIndex)
+                                    seekFraction = -1f
+                                    scope.launch { listState.scrollToItem(target + 1, 0) }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
-                }
-                KagiriGlassSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(24.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        ReaderDockItem("TOC", activeSheet == NovelSheet.TOC) {
-                            activeSheet = NovelSheet.TOC
-                        }
-                        ReaderDockItem("TTS", activeSheet == NovelSheet.TTS || ttsSpeaking) {
-                            activeSheet = NovelSheet.TTS
-                        }
-                        ReaderDockItem("Translation", activeSheet == NovelSheet.TRANSLATION) {
-                            activeSheet = NovelSheet.TRANSLATION
-                        }
-                        ReaderDockItem("Aa Style", activeSheet == NovelSheet.AA) {
-                            activeSheet = NovelSheet.AA
-                        }
-                        ReaderDockItem("Settings", activeSheet == NovelSheet.SETTINGS) {
-                            activeSheet = NovelSheet.SETTINGS
-                        }
+                        ReaderActionButton(
+                            label = "TOC",
+                            icon = KagiriIcons.BookOpen,
+                            selected = activeSheet == NovelSheet.TOC,
+                            onClick = { activeSheet = NovelSheet.TOC },
+                            stacked = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ReaderActionButton(
+                            label = "TTS",
+                            icon = KagiriIcons.Play,
+                            selected = activeSheet == NovelSheet.TTS || ttsSpeaking,
+                            onClick = { activeSheet = NovelSheet.TTS },
+                            stacked = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ReaderActionButton(
+                            label = "Translation",
+                            icon = KagiriIcons.Translate,
+                            selected = activeSheet == NovelSheet.TRANSLATION,
+                            onClick = { activeSheet = NovelSheet.TRANSLATION },
+                            stacked = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ReaderActionButton(
+                            label = "Style",
+                            icon = null,
+                            selected = activeSheet == NovelSheet.AA,
+                            onClick = { activeSheet = NovelSheet.AA },
+                            stacked = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ReaderActionButton(
+                            label = "Settings",
+                            icon = KagiriIcons.Settings,
+                            selected = activeSheet == NovelSheet.SETTINGS,
+                            onClick = { activeSheet = NovelSheet.SETTINGS },
+                            stacked = true,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
@@ -1441,6 +1430,7 @@ fun NovelReaderScreen(
         when (activeSheet) {
             NovelSheet.TOC -> ReaderSheet(
                 title = "Table of Contents",
+                hazeState = readerHazeState,
                 onClose = { activeSheet = null },
             ) {
                 if (tocEntries.isNotEmpty()) {
@@ -1490,6 +1480,7 @@ fun NovelReaderScreen(
                         onValueChange = { jumpTarget = it },
                         valueRange = 1f..paragraphs.size.toFloat(),
                         steps = (paragraphs.size - 2).coerceAtLeast(0),
+                        colors = readerSliderColors(),
                     )
                     KagiriPrimaryButton(
                         text = "Go",
@@ -1502,7 +1493,11 @@ fun NovelReaderScreen(
                     )
                 }
             }
-            NovelSheet.TTS -> ReaderSheet(title = "TTS", onClose = { activeSheet = null }) {
+            NovelSheet.TTS -> ReaderSheet(
+                title = "TTS",
+                hazeState = readerHazeState,
+                onClose = { activeSheet = null },
+            ) {
                 Text(
                     when {
                         ttsError != null -> ttsError.orEmpty()
@@ -1530,6 +1525,7 @@ fun NovelReaderScreen(
                         },
                         valueRange = 50f..200f,
                         steps = 14,
+                        colors = readerSliderColors(),
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1572,6 +1568,7 @@ fun NovelReaderScreen(
             }
             NovelSheet.TRANSLATION -> ReaderSheet(
                 title = "Translation",
+                hazeState = readerHazeState,
                 onClose = { activeSheet = null },
             ) {
                 Text(
@@ -1665,13 +1662,19 @@ fun NovelReaderScreen(
                     )
                 }
             }
-            NovelSheet.AA -> ReaderSheet(title = "Aa Style", onClose = { activeSheet = null }) {
+            NovelSheet.AA -> ReaderSheet(
+                title = "Aa Style",
+                hazeState = readerHazeState,
+                onClose = { activeSheet = null },
+            ) {
                 Text(
                     text = paragraphs.firstOrNull()?.take(160) ?: chapterTitle,
                     color = colors.onSurface.copy(alpha = 0.88f),
                     fontSize = readerFontSize.sp,
                     lineHeight = (readerFontSize * readerLineHeight / 100f).sp,
                     fontFamily = readerFontFamily,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Column {
                     Text("Font size $readerFontSize", color = colors.onSurfaceVariant, fontSize = 12.sp)
@@ -1683,6 +1686,7 @@ fun NovelReaderScreen(
                         },
                         valueRange = 13f..24f,
                         steps = 10,
+                        colors = readerSliderColors(),
                     )
                 }
                 Column {
@@ -1699,6 +1703,7 @@ fun NovelReaderScreen(
                         },
                         valueRange = 120f..200f,
                         steps = 15,
+                        colors = readerSliderColors(),
                     )
                 }
                 Column {
@@ -1715,6 +1720,7 @@ fun NovelReaderScreen(
                         },
                         valueRange = 4f..40f,
                         steps = 17,
+                        colors = readerSliderColors(),
                     )
                 }
                 SettingChoiceRow(
@@ -1738,6 +1744,7 @@ fun NovelReaderScreen(
             }
             NovelSheet.SETTINGS -> ReaderSheet(
                 title = "Settings",
+                hazeState = readerHazeState,
                 onClose = { activeSheet = null },
             ) {
                 SettingToggleRow("Progress bar", progressBarEnabled) { enabled ->
@@ -1824,6 +1831,241 @@ internal fun readerChapterHeading(chapterTitle: String): String {
     return parts.joinToString(" · ")
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ReaderTopBar(
+    bookTitle: String,
+    chapterTitle: String,
+    onBack: () -> Unit,
+    onTitleClick: (() -> Unit)? = null,
+    bottomPadding: androidx.compose.ui.unit.Dp = 32.dp,
+    solidBackground: Boolean = false,
+    trailing: @Composable RowScope.() -> Unit = {},
+) {
+    val colors = LocalKagiriColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                if (solidBackground) {
+                    Brush.verticalGradient(
+                        listOf(
+                            colors.backgroundDeep.copy(alpha = 0.95f),
+                            colors.backgroundDeep.copy(alpha = 0.95f),
+                        ),
+                    )
+                } else {
+                    Brush.verticalGradient(
+                        listOf(
+                            colors.backgroundDeep.copy(alpha = 0.85f),
+                            colors.backgroundDeep.copy(alpha = 0.50f),
+                            Color.Transparent,
+                        ),
+                    )
+                },
+            )
+            .statusBarsPadding()
+            .padding(start = 10.dp, end = 16.dp, top = 16.dp, bottom = bottomPadding),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    KagiriIcons.ArrowBack,
+                    contentDescription = "Back",
+                    tint = colors.onSurface,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .combinedClickable(
+                        enabled = onTitleClick != null,
+                        onClick = { onTitleClick?.invoke() },
+                        onLongClick = { onTitleClick?.invoke() },
+                    ),
+            ) {
+                if (bookTitle.isNotBlank()) {
+                    Text(
+                        text = bookTitle,
+                        color = colors.onSurface.copy(alpha = if (solidBackground) 0.65f else 0.80f),
+                        fontSize = 12.sp,
+                        lineHeight = 16.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = readerChapterHeading(chapterTitle),
+                    color = colors.onSurface,
+                    fontFamily = KagiriDisplayFontFamily,
+                    fontSize = 18.sp,
+                    lineHeight = 22.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { trailing() }
+        }
+    }
+}
+
+@Composable
+private fun ReaderTopBarIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+) {
+    val colors = LocalKagiriColors.current
+    Box(
+        modifier = Modifier.size(36.dp).clip(CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = description, tint = colors.onSurface, modifier = Modifier.size(20.dp))
+    }
+}
+
+private val ReaderBadgeSlantShape = GenericShape { size, _ ->
+    val slant = size.height / 4f
+    moveTo(0f, 0f)
+    lineTo(size.width, 0f)
+    lineTo(size.width - slant, size.height)
+    lineTo(0f, size.height)
+    close()
+}
+
+@Composable
+private fun ReaderChapterNavRow(
+    currentLabel: String,
+    totalLabel: String,
+    percent: Int,
+    canGoPrevious: Boolean,
+    canGoNext: Boolean,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(colors.onSurface.copy(alpha = 0.08f))
+                .border(0.75.dp, colors.onSurface.copy(alpha = 0.12f), CircleShape)
+                .clickable(enabled = canGoPrevious, onClick = onPrevious),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                KagiriIcons.ArrowBack,
+                contentDescription = "Previous chapter",
+                tint = colors.onSurface.copy(alpha = if (canGoPrevious) 1f else 0.35f),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(modifier = Modifier.background(colors.onSurface.copy(alpha = 0.14f))) {
+                Box(
+                    modifier = Modifier
+                        .clip(ReaderBadgeSlantShape)
+                        .background(colors.primary)
+                        .padding(start = 10.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
+                ) {
+                    Text(
+                        currentLabel,
+                        color = Color(0xFFF5F7FF),
+                        fontFamily = KagiriMonoFontFamily,
+                        fontSize = 12.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Box(modifier = Modifier.padding(start = 6.dp, end = 10.dp, top = 4.dp, bottom = 4.dp)) {
+                    Text(
+                        totalLabel,
+                        color = colors.onSurface.copy(alpha = 0.85f),
+                        fontFamily = KagiriMonoFontFamily,
+                        fontSize = 12.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+            Text(
+                "$percent%",
+                color = colors.onSurfaceVariant,
+                fontFamily = KagiriMonoFontFamily,
+                fontSize = 11.5.sp,
+                lineHeight = 14.sp,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(colors.onSurface.copy(alpha = 0.08f))
+                .border(0.75.dp, colors.onSurface.copy(alpha = 0.12f), CircleShape)
+                .clickable(enabled = canGoNext, onClick = onNext),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                KagiriIcons.ArrowBack,
+                contentDescription = "Next chapter",
+                tint = colors.onSurface.copy(alpha = if (canGoNext) 1f else 0.35f),
+                modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = 180f },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReaderBottomPanel(
+    hazeState: HazeState,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    KagiriGlassSurface(
+        modifier = Modifier
+            .navigationBarsPadding()
+            .padding(horizontal = 12.dp)
+            .padding(bottom = 16.dp)
+            .widthIn(max = 366.dp)
+            .fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        contentPadding = PaddingValues(16.dp),
+        hazeState = hazeState,
+        blurRadius = 32.dp,
+        tintAlpha = 0.62f,
+        frostingAlphaFactor = 0.9f,
+        content = content,
+    )
+}
+
+@Composable
+private fun readerSliderColors() = SliderDefaults.colors(
+    thumbColor = LocalKagiriColors.current.indigo,
+    activeTrackColor = LocalKagiriColors.current.indigo,
+    inactiveTrackColor = LocalKagiriColors.current.onSurface.copy(alpha = 0.18f),
+    activeTickColor = Color.Transparent,
+    inactiveTickColor = LocalKagiriColors.current.onSurface.copy(alpha = 0.3f),
+)
+
 @Composable
 private fun ReaderCompactSlider(
     fraction: Float,
@@ -1862,14 +2104,14 @@ private fun ReaderCompactSlider(
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(3.dp)
+                .height(5.dp)
                 .clip(RoundedCornerShape(50))
-                .background(Color.White.copy(alpha = 0.28f)),
+                .background(colors.onSurface.copy(alpha = 0.28f)),
         )
         Box(
             Modifier
                 .fillMaxWidth(clamped)
-                .height(3.dp)
+                .height(5.dp)
                 .clip(RoundedCornerShape(50))
                 .background(
                     Brush.horizontalGradient(listOf(colors.cyan, colors.indigo)),
@@ -1878,47 +2120,106 @@ private fun ReaderCompactSlider(
         Box(
             Modifier
                 .offset(x = with(androidx.compose.ui.platform.LocalDensity.current) {
-                    ((widthPx - 16.dp.toPx()) * clamped).toDp()
+                    ((widthPx - 18.dp.toPx()) * clamped).toDp()
                 })
-                .size(16.dp)
+                .size(18.dp)
                 .clip(CircleShape)
-                .background(Color.White)
+                .background(Color(0xFFF5F7FF))
                 .border(0.75.dp, Color.Black.copy(alpha = 0.18f), CircleShape),
         )
     }
 }
 
 @Composable
-private fun MangaReaderActionButton(
+private fun ReaderActionButton(
     label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: androidx.compose.ui.graphics.vector.ImageVector?,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    stacked: Boolean = false,
 ) {
     val colors = LocalKagiriColors.current
-    val shape = RoundedCornerShape(14.dp)
-    Row(
-        modifier = modifier
-            .height(42.dp)
-            .clip(shape)
-            .background(
-                if (selected) colors.primary.copy(alpha = 0.35f)
-                else Color.White.copy(alpha = 0.08f),
+    val shape = RoundedCornerShape(16.dp)
+    val surface = modifier
+        .height(if (stacked) 50.dp else 40.dp)
+        .clip(shape)
+        .background(
+            when {
+                selected -> colors.primary.copy(alpha = 0.35f)
+                stacked -> Color.Transparent
+                else -> colors.onSurface.copy(alpha = 0.06f)
+            },
+        )
+        .border(
+            0.75.dp,
+            when {
+                selected -> colors.cyan.copy(alpha = 0.45f)
+                stacked -> Color.Transparent
+                else -> colors.onSurface.copy(alpha = 0.10f)
+            },
+            shape,
+        )
+        .clickable(onClick = onClick)
+    val glyph: @Composable () -> Unit = {
+        if (icon != null) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = colors.cyan,
+                modifier = Modifier.size(if (stacked) 20.dp else 16.dp),
             )
-            .border(0.75.dp, Color.White.copy(alpha = 0.16f), shape)
-            .clickable(onClick = onClick),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, tint = colors.cyan, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(7.dp))
-        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        } else {
+            Text(
+                "Aa",
+                color = colors.cyan,
+                fontFamily = KagiriDisplayFontFamily,
+                fontSize = 16.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+    if (stacked) {
+        Column(
+            modifier = surface.padding(vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            glyph()
+            Spacer(Modifier.height(4.dp))
+            Text(
+                label,
+                color = if (selected) colors.cyan else colors.onSurfaceVariant,
+                fontSize = 11.5.sp,
+                lineHeight = 14.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    } else {
+        Row(
+            modifier = surface,
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            glyph()
+            Spacer(Modifier.width(8.dp))
+            Text(
+                label,
+                color = colors.onSurface,
+                fontSize = 13.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
     }
 }
 
 @Composable
 private fun MangaReaderSettingsSheet(
+    hazeState: HazeState,
     readingMode: String,
     pageDirection: String,
     doubleTapAction: String,
@@ -1961,10 +2262,10 @@ private fun MangaReaderSettingsSheet(
                 .clickable(enabled = false) {},
             shape = RoundedCornerShape(24.dp),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
-            blurSource = KagiriBlurSource.CONTENT,
-            blurRadius = 24.dp,
-            tintAlpha = 0.40f,
-            frostingAlphaFactor = 0.32f,
+            hazeState = hazeState,
+            blurRadius = 36.dp,
+            tintAlpha = 0.66f,
+            frostingAlphaFactor = 0.95f,
         ) {
             Column(
                 modifier = Modifier
@@ -2079,10 +2380,10 @@ private fun MangaReaderSettingsSheet(
                             .weight(1f)
                             .height(44.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.08f))
+                            .background(colors.onSurface.copy(alpha = 0.08f))
                             .border(
                                 0.75.dp,
-                                Color.White.copy(alpha = 0.18f),
+                                colors.onSurface.copy(alpha = 0.18f),
                                 RoundedCornerShape(50),
                             )
                             .clickable(onClick = onClose),
@@ -2143,7 +2444,7 @@ private fun ReaderSettingRow(label: String, value: String, onClick: () -> Unit) 
             Modifier
                 .fillMaxWidth()
                 .height(0.75.dp)
-                .background(Color.White.copy(alpha = 0.09f)),
+                .background(colors.onSurface.copy(alpha = 0.09f)),
         )
     }
 }
@@ -2164,31 +2465,6 @@ private fun ReaderSettingOptions(
     }
 }
 
-@Composable
-private fun ReaderDockItem(label: String, selected: Boolean, onClick: () -> Unit) {
-    val colors = LocalKagiriColors.current
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                if (selected) colors.secondaryContainer.copy(alpha = 0.55f)
-                else Color.Transparent,
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            label,
-            color = if (selected) colors.cyan else colors.onSurface,
-            fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-        )
-    }
-}
-
-
 internal fun readerChapterSelectionItems(
     chapters: List<SampleChapterUi>,
     query: String,
@@ -2205,6 +2481,7 @@ internal fun readerChapterSelectionItems(
 
 @Composable
 private fun MangaChapterSelectionOverlay(
+    hazeState: HazeState,
     bookTitle: String,
     chapters: List<SampleChapterUi>,
     currentChapterId: Long?,
@@ -2228,7 +2505,7 @@ private fun MangaChapterSelectionOverlay(
         .coerceAtLeast(0)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
 
-    KagiriGlassBottomSheetOverlay(onDismiss = onDismiss) {
+    KagiriGlassBottomSheetOverlay(onDismiss = onDismiss, hazeState = hazeState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2434,6 +2711,7 @@ private fun MangaChapterSelectionOverlay(
 @Composable
 private fun ReaderSheet(
     title: String,
+    hazeState: HazeState,
     onClose: () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -2453,10 +2731,10 @@ private fun ReaderSheet(
                 .clickable(enabled = false) {},
             shape = RoundedCornerShape(24.dp),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
-            blurSource = KagiriBlurSource.CONTENT,
-            blurRadius = 24.dp,
-            tintAlpha = 0.40f,
-            frostingAlphaFactor = 0.32f,
+            hazeState = hazeState,
+            blurRadius = 36.dp,
+            tintAlpha = 0.66f,
+            frostingAlphaFactor = 0.95f,
         ) {
             Column(
                 modifier = Modifier
@@ -2464,7 +2742,34 @@ private fun ReaderSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(title, color = colors.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        title,
+                        color = colors.onSurface,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(colors.onSurface.copy(alpha = 0.08f))
+                            .border(0.75.dp, colors.onSurface.copy(alpha = 0.16f), CircleShape)
+                            .clickable(onClick = onClose),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            KagiriIcons.Close,
+                            contentDescription = "Close",
+                            tint = colors.onSurface,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
                 content()
             }
         }

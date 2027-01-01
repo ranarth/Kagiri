@@ -249,6 +249,66 @@ private fun KagiriAppHost(
     var chapterContent by remember { mutableStateOf<ChapterContent?>(null) }
     var chapterLoading by remember { mutableStateOf(false) }
     var chapterError by remember { mutableStateOf<String?>(null) }
+    var pendingBook by remember { mutableStateOf<SampleBookUi?>(null) }
+    var detailRefreshingKey by remember { mutableStateOf<String?>(null) }
+    var detailRefreshError by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    fun detailKey(sourceId: String, url: String) = "$sourceId|$url"
+
+    fun refreshBookDetail(entry: SourceCatalogEntry, book: SourceBook) {
+        val key = detailKey(entry.id, book.url)
+        if (detailRefreshingKey == key) return
+        detailRefreshingKey = key
+        detailRefreshError = null
+        scope.launch {
+            repository.refreshSourceBook(entry, book)
+                .onFailure { failure ->
+                    if (detailRefreshingKey == key) {
+                        detailRefreshError = key to (failure.message
+                            ?: "Could not load chapters from ${entry.name}")
+                    }
+                }
+            if (detailRefreshingKey == key) detailRefreshingKey = null
+        }
+    }
+
+    fun openSourceBook(entry: SourceCatalogEntry, book: SourceBook) {
+        val cached = books.firstOrNull { it.sourceId == entry.id && it.url == book.url }
+        val optimistic = cached ?: SampleBookUi(
+            id = "pending:${entry.id}:${book.url}",
+            title = book.title,
+            author = book.author.orEmpty(),
+            source = entry.name,
+            status = statusLabel(book.status.name),
+            isCompleted = book.status.name.contains("COMPLET", ignoreCase = true),
+            isLightNovel = book.mediaType.name == "LIGHT_NOVEL" ||
+                entry.contentType.contains("novel", ignoreCase = true),
+            genres = book.genres,
+            description = book.description.orEmpty(),
+            chapters = emptyList(),
+            coverUrl = book.coverUrl,
+            sourceId = entry.id,
+            url = book.url,
+            rating = book.rating,
+            ratingCount = book.ratingCount,
+        )
+        pendingBook = optimistic
+        currentRoute = KagiriRoute.BookDetail(optimistic.id)
+        scope.launch {
+            repository.seedSourceBook(entry, book).onSuccess { bookId ->
+                val pending = pendingBook
+                if (pending != null && pending.sourceId == entry.id &&
+                    pending.url == book.url && pending.dbId == 0L
+                ) {
+                    pendingBook = pending.copy(id = bookId.toString(), dbId = bookId)
+                    if (currentRoute is KagiriRoute.BookDetail) {
+                        currentRoute = KagiriRoute.BookDetail(bookId.toString())
+                    }
+                }
+            }
+        }
+        refreshBookDetail(entry, book)
+    }
 
     LaunchedEffect(Unit) {
         scheduleReadingGoalReminder(settingsStore.appContext)
@@ -588,10 +648,7 @@ private fun KagiriAppHost(
                         repository.searchSource(entry, query)
                     },
                     onOpenSourceBook = { entry, book ->
-                        repository.openSourceBook(entry, book)
-                    },
-                    onBookOpened = { bookId ->
-                        currentRoute = KagiriRoute.BookDetail(bookId.toString())
+                        openSourceBook(entry, book)
                     },
                 )
                 KagiriTab.SETTINGS -> {
@@ -627,6 +684,7 @@ private fun KagiriAppHost(
             }
             is KagiriRoute.BookDetail -> {
                 val book = books.firstOrNull { it.id == route.bookId }
+                    ?: pendingBook?.takeIf { it.id == route.bookId }
                 if (book == null) {
                     LibraryScreen(
                         books = books,
@@ -763,25 +821,49 @@ private fun KagiriAppHost(
                             .firstOrNull { it.id == book.sourceId }
                             ?.let { entry ->
                                 {
-                                    scope.launch {
-                                        repository.openSourceBook(
-                                            entry,
-                                            SourceBook(
-                                                id = book.url,
-                                                title = book.title,
-                                                url = book.url,
-                                                coverUrl = book.coverUrl,
-                                                author = book.author.takeIf {
-                                                    it.isNotBlank()
-                                                },
-                                                rating = book.rating,
-                                                ratingCount = book.ratingCount,
-                                            ),
-                                        )
-                                    }
+                                    refreshBookDetail(
+                                        entry,
+                                        SourceBook(
+                                            id = book.url,
+                                            title = book.title,
+                                            url = book.url,
+                                            coverUrl = book.coverUrl,
+                                            author = book.author.takeIf {
+                                                it.isNotBlank()
+                                            },
+                                            rating = book.rating,
+                                            ratingCount = book.ratingCount,
+                                        ),
+                                    )
                                 }
                             },
+                        isRefreshing = detailRefreshingKey ==
+                            detailKey(book.sourceId, book.url),
+                        refreshError = detailRefreshError
+                            ?.takeIf {
+                                it.first == detailKey(book.sourceId, book.url) &&
+                                    detailRefreshingKey == null
+                            }?.second,
                     )
+                    LaunchedEffect(book.sourceId, book.url, sourceCatalog) {
+                        val entry = sourceCatalog.firstOrNull { it.id == book.sourceId }
+                        if (entry != null && book.url.isNotBlank() &&
+                            book.sourceId != "local"
+                        ) {
+                            refreshBookDetail(
+                                entry,
+                                SourceBook(
+                                    id = book.url,
+                                    title = book.title,
+                                    url = book.url,
+                                    coverUrl = book.coverUrl,
+                                    author = book.author.takeIf { it.isNotBlank() },
+                                    rating = book.rating,
+                                    ratingCount = book.ratingCount,
+                                ),
+                            )
+                        }
+                    }
                 }
             }
             is KagiriRoute.MangaReader -> MangaReaderScreen(
@@ -824,6 +906,7 @@ private fun KagiriAppHost(
                 val novelBook = books.firstOrNull { it.id == route.bookId }
                 NovelReaderScreen(
                     chapterTitle = route.chapterTitle,
+                    bookTitle = novelBook?.title ?: "",
                     paragraphs = (chapterContent as? ChapterContent.NovelHtml)
                         ?.let { htmlToParagraphs(it.html) } ?: emptyList(),
                     isLoading = chapterLoading,
@@ -882,10 +965,7 @@ private fun KagiriAppHost(
                             repository.searchSource(entry, query)
                         },
                         onOpenSourceBook = { entry, book ->
-                            repository.openSourceBook(entry, book)
-                        },
-                        onBookOpened = { bookId ->
-                            currentRoute = KagiriRoute.BookDetail(bookId.toString())
+                            openSourceBook(entry, book)
                         },
                     )
                 } else {
@@ -896,10 +976,7 @@ private fun KagiriAppHost(
                             repository.searchSource(entry, query, page)
                         },
                         onOpenSourceBook = { book ->
-                            repository.openSourceBook(entry, book)
-                        },
-                        onBookOpened = { bookId ->
-                            currentRoute = KagiriRoute.BookDetail(bookId.toString())
+                            openSourceBook(entry, book)
                         },
                         onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.FINDER) },
                     )
@@ -999,6 +1076,12 @@ private fun KagiriAppHost(
                 onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
             )
             is KagiriRoute.SettingsAbout -> AboutSettingsScreen(
+                onExportLogs = {
+                    repository.translationLogs.exportText(
+                        "${ranarth.kagiri.BuildConfig.VERSION_NAME} " +
+                            "(${ranarth.kagiri.BuildConfig.VERSION_CODE})",
+                    )
+                },
                 onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
             )
             is KagiriRoute.Downloads -> DownloadsScreen(
@@ -1145,6 +1228,7 @@ private fun languageLabel(language: String): String =
 private fun translationProviderLabel(provider: String): String = when (provider) {
     "cloud", "google_cloud" -> "Google Cloud Translation"
     "advance", "google_advance" -> "Google Translate Advance"
+    "openai", "openai_compatible", "llm" -> "OpenAI-compatible API"
     else -> "Google Translate"
 }
 

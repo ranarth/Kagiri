@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -48,6 +49,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.graphics.BitmapFactory
@@ -56,7 +58,6 @@ import ranarth.kagiri.BuildConfig
 import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.core.scheduleUpdatesCheck
 import ranarth.kagiri.ui.components.KagiriGlassSurface
-import ranarth.kagiri.ui.components.KagiriLogo
 import ranarth.kagiri.ui.components.KagiriIcons
 import kotlinx.coroutines.launch
 import ranarth.kagiri.ui.components.KagiriPrimaryButton
@@ -64,6 +65,7 @@ import ranarth.kagiri.ui.theme.GlassBlurMode
 import ranarth.kagiri.ui.theme.KagiriBackgroundMode
 import ranarth.kagiri.ui.theme.KagiriDimens
 import ranarth.kagiri.ui.theme.KagiriThemeMode
+import ranarth.kagiri.ui.LocalKagiriStrings
 import ranarth.kagiri.ui.theme.LocalKagiriColors
 
 @Composable
@@ -99,8 +101,8 @@ private fun Batch3Header(title: String, subtitle: String, onBack: () -> Unit) {
 private fun SectionTitle(title: String, subtitle: String) {
     val colors = LocalKagiriColors.current
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(title, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        Text(subtitle, color = colors.onSurfaceVariant, fontSize = 11.sp)
+        Text(title, color = colors.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text(subtitle, color = colors.onSurfaceVariant, fontSize = 12.5.sp)
     }
 }
 
@@ -878,85 +880,253 @@ fun DataStorageSettingsScreen(
 }
 
 @Composable
-fun AboutSettingsScreen(onBack: () -> Unit) {
+fun AboutSettingsScreen(
+    onExportLogs: suspend () -> String?,
+    onBack: () -> Unit,
+) {
     val colors = LocalKagiriColors.current
+    val strings = LocalKagiriStrings.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var updateMessage by remember { mutableStateOf<String?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    var supportMessage by remember { mutableStateOf<String?>(null) }
+    var exporting by remember { mutableStateOf(false) }
+    val buildType = if (BuildConfig.DEBUG) "debug" else "release"
+    val versionValue = "${BuildConfig.VERSION_NAME} \u00b7 $buildType \u00b7 " +
+        BuildConfig.VERSION_CODE
+
+    fun openLink(url: String) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.onFailure {
+            supportMessage = strings.openLinkFailed
+        }
+    }
+
+    fun checkUpdates() {
+        if (checking) return
+        checking = true
+        updateMessage = strings.checkingUpdates
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val message = runCatching {
+                val conn = java.net.URL(
+                    "https://api.github.com/repos/ranarth/Kagiri/releases/latest",
+                ).openConnection() as java.net.HttpURLConnection
+                conn.setRequestProperty("Accept", "application/vnd.github+json")
+                conn.connectTimeout = 15000
+                conn.readTimeout = 15000
+                if (conn.responseCode == 404) {
+                    "No release published yet. You are on v${BuildConfig.VERSION_NAME}."
+                } else {
+                    val body = conn.inputStream.bufferedReader().readText()
+                    val tag = org.json.JSONObject(body).optString("tag_name")
+                    if (tag.isBlank()) {
+                        "Could not read the latest release."
+                    } else {
+                        "Latest release: $tag \u00b7 You are on " +
+                            "v${BuildConfig.VERSION_NAME}."
+                    }
+                }
+            }.getOrElse { "Update check failed: ${it.message}" }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                updateMessage = message
+                checking = false
+            }
+        }
+    }
+
+    fun exportLogs() {
+        if (exporting) return
+        exporting = true
+        supportMessage = null
+        scope.launch {
+            val result = runCatching {
+                val text = kotlinx.coroutines.withContext(
+                    kotlinx.coroutines.Dispatchers.IO,
+                ) { onExportLogs() }
+                if (text == null) {
+                    null
+                } else {
+                    val file = kotlinx.coroutines.withContext(
+                        kotlinx.coroutines.Dispatchers.IO,
+                    ) {
+                        File(context.cacheDir, "logs").apply { mkdirs() }
+                            .resolve("kagiri-logs.txt")
+                            .also { it.writeText(text) }
+                    }
+                    androidx.core.content.FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        file,
+                    )
+                }
+            }
+            exporting = false
+            result.onSuccess { uri ->
+                if (uri == null) {
+                    supportMessage = strings.noLogsYet
+                } else {
+                    runCatching {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, "Kagiri logs")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(
+                            Intent.createChooser(send, strings.exportLogs),
+                        )
+                    }.onFailure {
+                        supportMessage = "${strings.exportLogsFailed}: ${it.message}"
+                    }
+                }
+            }.onFailure {
+                supportMessage = "${strings.exportLogsFailed}: ${it.message}"
+            }
+        }
+    }
+
+    @Composable
+    fun AboutRow(
+        title: String,
+        subtitle: String?,
+        icon: androidx.compose.ui.graphics.vector.ImageVector,
+        onClick: () -> Unit,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .heightIn(min = 76.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.primary.copy(alpha = 0.28f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = colors.cyan,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    title,
+                    color = colors.onSurface,
+                    fontSize = 16.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle != null) {
+                    Text(
+                        subtitle,
+                        color = colors.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Icon(
+                KagiriIcons.ArrowRight,
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        Batch3Header("About", "Kagiri v${BuildConfig.VERSION_NAME}", onBack)
+        Batch3Header(strings.about, strings.aboutSubtitle, onBack)
         LazyColumn(
-            contentPadding = PaddingValues(horizontal = KagiriDimens.PageMargin, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            contentPadding = PaddingValues(
+                start = KagiriDimens.PageMargin,
+                end = KagiriDimens.PageMargin,
+                top = 8.dp,
+                bottom = 40.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(28.dp),
         ) {
             item {
-                KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        KagiriLogo(size = 72.dp)
-                        Text("Kagiri", color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                            color = colors.onSurfaceVariant,
-                            fontSize = 12.sp,
+                SectionTitle(strings.about, "Kagiri")
+                Spacer(Modifier.height(12.dp))
+                KagiriGlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(28.dp),
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    Column {
+                        AboutRow(
+                            title = strings.version,
+                            subtitle = versionValue,
+                            icon = KagiriIcons.Info,
+                            onClick = ::checkUpdates,
                         )
-                        Text(
-                            "A manga and light novel reader with frosted glass.",
-                            color = colors.onSurfaceVariant,
-                            fontSize = 12.sp,
-                            textAlign = TextAlign.Center,
-                        )
-                        var updateMessage by remember { mutableStateOf<String?>(null) }
-                        var checking by remember { mutableStateOf(false) }
-                        val scope = androidx.compose.runtime.rememberCoroutineScope()
-                        KagiriPrimaryButton(
-                            text = if (checking) "Checking\u2026" else "Check updates",
+                        AboutRow(
+                            title = strings.githubRepository,
+                            subtitle = null,
+                            icon = KagiriIcons.Globe,
                             onClick = {
-                                if (!checking) {
-                                    checking = true
-                                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                        val message = runCatching {
-                                            val conn = java.net.URL(
-                                                "https://api.github.com/repos/ranarth/Kagiri/releases/latest",
-                                            ).openConnection() as java.net.HttpURLConnection
-                                            conn.setRequestProperty("Accept", "application/vnd.github+json")
-                                            conn.connectTimeout = 15000
-                                            conn.readTimeout = 15000
-                                            if (conn.responseCode == 404) {
-                                                "No release published yet. You are on v${BuildConfig.VERSION_NAME}."
-                                            } else {
-                                                val body = conn.inputStream.bufferedReader().readText()
-                                                val tag = org.json.JSONObject(body).optString("tag_name")
-                                                if (tag.isBlank()) "Could not read the latest release."
-                                                else "Latest release: $tag \u00b7 You are on v${BuildConfig.VERSION_NAME}."
-                                            }
-                                        }.getOrElse { "Update check failed: ${it.message}" }
-                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                            updateMessage = message
-                                            checking = false
-                                        }
-                                    }
-                                }
+                                openLink("https://github.com/ranarth/Kagiri")
                             },
                         )
-                        if (updateMessage != null) {
-                            Text(updateMessage.orEmpty(), color = colors.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center)
-                        }
-                        Text(
-                            "GitHub releases",
-                            color = colors.cyan,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clickable {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/ranarth/Kagiri/releases")),
-                                    )
-                                }
+                        AboutRow(
+                            title = strings.reportIssue,
+                            subtitle = strings.reportIssueHint,
+                            icon = KagiriIcons.Bug,
+                            onClick = {
+                                openLink(
+                                    "https://github.com/ranarth/Kagiri/issues/new",
+                                )
                             },
                         )
                     }
+                }
+                if (updateMessage != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        updateMessage.orEmpty(),
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                    )
+                }
+            }
+            item {
+                SectionTitle(strings.support, strings.supportHint)
+                Spacer(Modifier.height(12.dp))
+                KagiriGlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(28.dp),
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    AboutRow(
+                        title = strings.exportLogs,
+                        subtitle = strings.exportLogsHint,
+                        icon = KagiriIcons.FileText,
+                        onClick = ::exportLogs,
+                    )
+                }
+                if (supportMessage != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        supportMessage.orEmpty(),
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                    )
                 }
             }
         }

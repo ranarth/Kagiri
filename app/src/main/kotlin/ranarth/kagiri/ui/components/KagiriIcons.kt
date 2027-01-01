@@ -454,6 +454,42 @@ object KagiriIcons {
         }
     }
 
+    val ArrowUpDown: ImageVector by lazy {
+        strokeIcon("ArrowUpDown") {
+            stroke(this) {
+                moveTo(21f, 16f)
+                lineTo(17f, 20f)
+                lineTo(13f, 16f)
+                moveTo(17f, 20f)
+                lineTo(17f, 4f)
+                moveTo(3f, 8f)
+                lineTo(7f, 4f)
+                lineTo(11f, 8f)
+                moveTo(7f, 4f)
+                lineTo(7f, 20f)
+            }
+        }
+    }
+
+    val FolderInput: ImageVector by lazy {
+        strokeIcon("FolderInput") {
+            stroke(this) {
+                moveTo(3f, 7f)
+                lineTo(9f, 7f)
+                lineTo(11f, 9.5f)
+                lineTo(21f, 9.5f)
+                lineTo(21f, 19f)
+                lineTo(3f, 19f)
+                close()
+                moveTo(9f, 14.5f)
+                lineTo(15f, 14.5f)
+                moveTo(13f, 12.5f)
+                lineTo(15f, 14.5f)
+                lineTo(13f, 16.5f)
+            }
+        }
+    }
+
     val FolderPlus: ImageVector by lazy {
         strokeIcon("FolderPlus") {
             stroke(this) {
@@ -468,6 +504,77 @@ object KagiriIcons {
                 lineTo(12f, 17f)
                 moveTo(9.5f, 14.5f)
                 lineTo(14.5f, 14.5f)
+            }
+        }
+    }
+
+    val Eye: ImageVector by lazy {
+        strokeIcon("Eye") {
+            stroke(this) {
+                moveTo(2.5f, 12f)
+                curveTo(6f, 5.5f, 6f, 5.5f, 12f, 5.5f)
+                curveTo(18f, 5.5f, 18f, 5.5f, 21.5f, 12f)
+                curveTo(18f, 18.5f, 18f, 18.5f, 12f, 18.5f)
+                curveTo(6f, 18.5f, 6f, 18.5f, 2.5f, 12f)
+                close()
+                moveTo(15f, 12f)
+                arcTo(3f, 3f, 0f, true, true, 9f, 12f)
+                arcTo(3f, 3f, 0f, true, true, 15f, 12f)
+            }
+        }
+    }
+
+    val EyeOff: ImageVector by lazy {
+        strokeIcon("EyeOff") {
+            stroke(this) {
+                moveTo(3f, 3f)
+                lineTo(21f, 21f)
+                moveTo(9.9f, 6f)
+                curveTo(11f, 5.6f, 11f, 5.6f, 12f, 5.6f)
+                curveTo(18f, 5.6f, 18f, 5.6f, 21.5f, 12f)
+                curveTo(19.8f, 15.2f, 17.3f, 17.2f, 14.3f, 18f)
+                moveTo(6.6f, 6.7f)
+                curveTo(4.4f, 8.2f, 2.8f, 10.2f, 2.5f, 12f)
+                curveTo(6f, 18.4f, 6f, 18.4f, 12f, 18.4f)
+                curveTo(13f, 18.4f, 13.9f, 18.2f, 14.8f, 17.9f)
+                moveTo(9.9f, 9.9f)
+                arcTo(3f, 3f, 0f, true, false, 14.1f, 14.1f)
+            }
+        }
+    }
+
+    val ArrowRight: ImageVector by lazy {
+        strokeIcon("ArrowRight") {
+            stroke(this) {
+                moveTo(5f, 12f); lineTo(19f, 12f)
+                moveTo(13f, 6f); lineTo(19f, 12f); lineTo(13f, 18f)
+            }
+        }
+    }
+
+    val Bug: ImageVector by lazy {
+        strokeIcon("Bug") {
+            stroke(this) {
+                moveTo(8f, 8f); lineTo(16f, 8f); lineTo(16f, 17f)
+                arcTo(4f, 4f, 0f, false, true, 8f, 17f); close()
+                moveTo(9f, 8f); curveTo(9f, 5f, 15f, 5f, 15f, 8f)
+                moveTo(12f, 8f); lineTo(12f, 20f)
+                moveTo(8f, 12f); lineTo(4f, 10f)
+                moveTo(8f, 16f); lineTo(4f, 18f)
+                moveTo(16f, 12f); lineTo(20f, 10f)
+                moveTo(16f, 16f); lineTo(20f, 18f)
+            }
+        }
+    }
+
+    val FileText: ImageVector by lazy {
+        strokeIcon("FileText") {
+            stroke(this) {
+                moveTo(6f, 3f); lineTo(15f, 3f); lineTo(19f, 7f); lineTo(19f, 21f)
+                lineTo(6f, 21f); close()
+                moveTo(15f, 3f); lineTo(15f, 7f); lineTo(19f, 7f)
+                moveTo(9f, 12f); lineTo(16f, 12f)
+                moveTo(9f, 16f); lineTo(16f, 16f)
             }
         }
     }

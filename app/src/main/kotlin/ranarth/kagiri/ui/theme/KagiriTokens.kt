@@ -23,7 +23,7 @@ enum class GlassBlurMode(val label: String) {
 
 object KagiriDimens {
     val CardRadius = 16.dp
-    val PillRadius = 16.dp
+    val PillRadius = 999.dp
     val PageMargin = 16.dp
     val NavBarHeight = 60.dp
     val NavBarBottomPadding = 12.dp

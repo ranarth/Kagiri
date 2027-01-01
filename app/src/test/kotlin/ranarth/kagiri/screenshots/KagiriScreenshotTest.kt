@@ -7,6 +7,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -20,6 +22,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.GraphicsMode
 import ranarth.kagiri.ui.EnglishStrings
 import ranarth.kagiri.ui.LocalKagiriStrings
@@ -34,7 +37,9 @@ import ranarth.kagiri.ui.screens.BookDetailScreen
 import ranarth.kagiri.ui.screens.DashboardScreen
 import ranarth.kagiri.ui.screens.FinderScreen
 import ranarth.kagiri.ui.screens.LibraryScreen
+import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.ui.screens.SettingsScreen
+import ranarth.kagiri.ui.screens.TranslationSettingsScreen
 import ranarth.kagiri.ui.theme.GlassBlurMode
 import ranarth.kagiri.ui.theme.KagiriTheme
 import ranarth.kagiri.ui.theme.KagiriThemeMode
@@ -205,6 +210,40 @@ class KagiriScreenshotTest {
     @Test
     fun bookDetailLight() = capture("book_detail_light", KagiriThemeMode.FROSTED_LIGHT) { BookDetail() }
 
+
+    @Composable
+    private fun TranslationProvider() {
+        val store = androidx.compose.runtime.remember {
+            KagiriSettingsStore(RuntimeEnvironment.getApplication()).apply {
+                translationEnabled = true
+                translationProvider = "openai_compatible"
+                translationFallbackProvider = "off"
+                translationSourceLang = "en"
+                translationTargetLang = "id"
+                translationEndpoint = ""
+                translationModel = ""
+                translationFallbackModels = ""
+                translationResponsePath = ""
+                deepThinkingLevel = "off"
+                translationTuningJson = ""
+                setTranslationApiKeysFor("openai_compatible", "")
+            }
+        }
+        TranslationSettingsScreen(
+            settingsStore = store,
+            onTestTranslate = { Result.success("Halo, apa kabar?") },
+            onBack = {},
+        )
+    }
+
+    @Test
+    fun translationProviderDark() =
+        capture("translation_provider_dark", KagiriThemeMode.FROSTED_DARK) { TranslationProvider() }
+
+    @Test
+    fun translationProviderLight() =
+        capture("translation_provider_light", KagiriThemeMode.FROSTED_LIGHT) { TranslationProvider() }
+
     @Test
     fun selectChaptersOverlayDark() {
         composeRule.setContent {
@@ -298,6 +337,54 @@ class KagiriScreenshotTest {
         composeRule.onNodeWithContentDescription("Import local books").performClick()
         composeRule.waitForIdle()
         captureScreenRoboImage("$name.png")
+    }
+
+    @Test
+    fun libraryBadgeAlignmentDark() {
+        capture("library_badge_alignment_dark", KagiriThemeMode.FROSTED_DARK, showNav = true, activeTab = KagiriTab.LIBRARY) { Library(true) }
+        val source = composeRule.onAllNodesWithText("Komiku").fetchSemanticsNodes().first().boundsInRoot
+        val total = composeRule.onAllNodesWithText("14").fetchSemanticsNodes().first().boundsInRoot
+        assert(total.right > source.right + 60f) {
+            "chapter badge should sit at the card right edge: source=$source total=$total"
+        }
+        assert(total.right in 230f..260f) {
+            "chapter badge right edge should align with the first cover: total=$total"
+        }
+    }
+
+    @Test
+    fun readingGoalOverlayDark() {
+        composeRule.setContent {
+            val overlayHostState = androidx.compose.runtime.remember { KagiriOverlayHostState() }
+            KagiriTheme(themeMode = KagiriThemeMode.FROSTED_DARK, glassBlurMode = GlassBlurMode.ON) {
+                CompositionLocalProvider(
+                    LocalKagiriStrings provides EnglishStrings,
+                    LocalKagiriOverlayHost provides overlayHostState,
+                ) {
+                    KagiriAmbientBackdrop {
+                        KagiriContentHazeSource(modifier = Modifier.fillMaxSize()) {
+                            Home(true)
+                        }
+                        KagiriOverlayHost(overlayHostState)
+                        KagiriBottomNav(
+                            activeTab = KagiriTab.DASHBOARD,
+                            onSelectTab = {},
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Target: 45m").performTouchInput { click() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Save goal").assertExists()
+        composeRule.onNodeWithText("Close").assertExists()
+        val save = composeRule.onNodeWithText("Save goal").fetchSemanticsNode().boundsInRoot
+        assert(save.bottom < 844f * 2f - 32f) {
+            "save button should clear the bottom inset: save=$save"
+        }
+        captureScreenRoboImage("reading_goal_overlay_dark.png")
     }
 
     @Test
