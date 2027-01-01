@@ -346,8 +346,10 @@ class KagiriScreenshotTest {
     @Test
     fun libraryBadgeAlignmentDark() {
         capture("library_badge_alignment_dark", KagiriThemeMode.FROSTED_DARK, showNav = true, activeTab = KagiriTab.LIBRARY) { Library(true) }
-        val source = composeRule.onAllNodesWithText("Komiku").fetchSemanticsNodes().first().boundsInRoot
-        val total = composeRule.onAllNodesWithText("14").fetchSemanticsNodes().first().boundsInRoot
+        val source = composeRule.onAllNodesWithText("Komiku", useUnmergedTree = true)
+            .fetchSemanticsNodes().first().boundsInRoot
+        val total = composeRule.onAllNodesWithText("14", useUnmergedTree = true)
+            .fetchSemanticsNodes().first().boundsInRoot
         assert(source.left in 30f..34f) {
             "source should align with the first cover left edge: source=$source"
         }
