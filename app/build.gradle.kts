@@ -25,17 +25,19 @@ val abiSplitsEnabled = providers.gradleProperty("abiSplits")
     .map { it.equals("true", ignoreCase = true) }
     .getOrElse(false)
 
-val kagiriFontDir = layout.buildDirectory.dir("generated/kagiriFonts/res/font")
-val downloadKagiriFonts by tasks.registering {
-    outputs.dir(kagiriFontDir)
-    doLast {
+abstract class DownloadKagiriFonts : DefaultTask() {
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun download() {
         val families = mapOf(
             "Red+Hat+Text" to "red_hat_text",
             "Instrument+Sans" to "instrument_sans",
             "Spline+Sans+Mono" to "spline_sans_mono",
         )
         val weights = mapOf(400 to "regular", 500 to "medium", 600 to "semibold", 700 to "bold")
-        val outDir = kagiriFontDir.get().asFile.apply { mkdirs() }
+        val outDir = outputDir.get().asFile.resolve("font").apply { mkdirs() }
         families.forEach { (family, prefix) ->
             val wanted = if (prefix == "spline_sans_mono") listOf(400, 500, 700) else weights.keys.toList()
             val cssUrl = "https://fonts.googleapis.com/css2?family=$family:wght@" +
@@ -64,21 +66,13 @@ val downloadKagiriFonts by tasks.registering {
     }
 }
 
-android {
-    sourceSets {
-        getByName("main") {
-            res.srcDir(layout.buildDirectory.dir("generated/kagiriFonts/res"))
-        }
-    }
+val downloadKagiriFonts = tasks.register<DownloadKagiriFonts>("downloadKagiriFonts") {
+    outputDir.set(layout.buildDirectory.dir("generated/kagiriFonts/res"))
 }
 
-tasks.configureEach {
-    if (name == "preBuild" ||
-        (name.startsWith("merge") && name.endsWith("Resources")) ||
-        (name.startsWith("process") && name.endsWith("Resources")) ||
-        name.contains("Roborazzi")
-    ) {
-        dependsOn(downloadKagiriFonts)
+androidComponents {
+    onVariants { variant ->
+        variant.sources.res?.addGeneratedSourceDirectory(downloadKagiriFonts) { it.outputDir }
     }
 }
 
