@@ -1,16 +1,10 @@
 package ranarth.kagiri.sourceapi
 
-/**
- * Media format provided by a Kagiri external source.
- */
 enum class MediaType {
     MANGA,
     LIGHT_NOVEL,
 }
 
-/**
- * Metadata describing a registered source plugin.
- */
 data class SourceInfo(
     val id: String,
     val name: String,
@@ -21,9 +15,6 @@ data class SourceInfo(
     val mediaTypes: Set<MediaType> = setOf(MediaType.MANGA),
 )
 
-/**
- * Publication status normalized across external sources.
- */
 enum class PublicationStatus {
     UNKNOWN,
     ONGOING,
@@ -32,9 +23,6 @@ enum class PublicationStatus {
     CANCELLED,
 }
 
-/**
- * Book summary returned by search, popular, latest, or detail endpoints.
- */
 data class SourceBook(
     val id: String,
     val title: String,
@@ -48,9 +36,6 @@ data class SourceBook(
     val mediaType: MediaType = MediaType.MANGA,
 )
 
-/**
- * Chapter entry returned by a source, including optional release date and author.
- */
 data class SourceChapter(
     val id: String,
     val title: String,
@@ -61,34 +46,22 @@ data class SourceChapter(
     val author: String? = null,
 )
 
-/**
- * Single image page inside a manga/comic chapter.
- */
 data class SourcePage(
     val index: Int,
     val imageUrl: String,
     val headers: Map<String, String> = emptyMap(),
 )
 
-/**
- * Content payload for a chapter.
- */
 sealed interface ChapterContent {
     data class MangaPages(val pages: List<SourcePage>) : ChapterContent
     data class NovelHtml(val html: String) : ChapterContent
 }
 
-/**
- * Paginated list wrapper for catalog and search responses.
- */
 data class PagedResult<T>(
     val items: List<T>,
     val hasNextPage: Boolean,
 )
 
-/**
- * Descriptor for a Lua plugin catalog entry (per-language index.yaml format).
- */
 data class SourcePluginDescriptor(
     val id: String,
     val name: String,

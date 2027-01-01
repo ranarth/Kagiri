@@ -58,7 +58,6 @@ fun BookDetailScreen(
         contentPadding = PaddingValues(bottom = 48.dp),
     ) {
         item {
-            // Zoomed, blurred cover backdrop hero fading into the page background
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

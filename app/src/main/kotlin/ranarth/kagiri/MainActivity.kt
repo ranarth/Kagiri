@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
                         is StartupState.Failed -> StartupError(state.cause.message ?: "Startup failed")
                         is StartupState.Ready -> {
                             val repository = remember {
-                                KagiriRepository(this, settingsStore, app.database!!)
+                                KagiriRepository(this@MainActivity, settingsStore, app.database!!)
                             }
                             KagiriAppHost(
                                 settingsStore = settingsStore,

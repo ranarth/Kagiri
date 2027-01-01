@@ -53,12 +53,6 @@ import ranarth.kagiri.ui.components.KagiriSecondaryButton
 import ranarth.kagiri.ui.theme.KagiriDimens
 import ranarth.kagiri.ui.theme.LocalKagiriColors
 
-/**
- * Manga reader overlay shell:
- * - Bottom dock has 2 buttons only: Translation (hidden in lite flavor) and Settings
- * - Floating Up/Down navigation (manga only): Down stops exactly at the active chapter bottom
- * - Settings sheet uses Double tap (Zoom / Nothing), no deprecated Display section
- */
 @Composable
 fun MangaReaderScreen(
     chapterTitle: String,
@@ -124,7 +118,6 @@ fun MangaReaderScreen(
             }
         }
 
-        // Floating Up/Down navigation (manga only). Down stops strictly at bottom of active chapter.
         if (floatingNavEnabled) {
             Column(
                 modifier = Modifier
@@ -222,7 +215,6 @@ fun MangaReaderScreen(
             }
         }
 
-        // Bottom dock: two buttons only — Translation (hidden in lite) and Settings
         AnimatedVisibility(
             visible = showOverlay,
             enter = fadeIn(),
@@ -351,12 +343,6 @@ fun MangaReaderScreen(
     }
 }
 
-/**
- * Light Novel reader overlay shell:
- * - Five dock buttons: TOC, TTS, Translation, Aa Style, Settings
- * - Chapter progress bar default OFF
- * - No floating Up/Down navigation (manga only)
- */
 @Composable
 fun NovelReaderScreen(
     chapterTitle: String,

@@ -10,9 +10,6 @@ import java.io.IOException
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
-/**
- * Supported DNS over HTTPS providers.
- */
 enum class DohProvider(
     val displayName: String,
     val url: String? = null,

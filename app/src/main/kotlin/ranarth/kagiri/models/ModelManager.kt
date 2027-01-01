@@ -94,10 +94,6 @@ object ModelSha256 {
     }
 }
 
-/**
- * Manages runtime download, SHA-256 verification, activation, and deletion of
- * packages defined by `ranarth/Kagiri-Models` release manifests.
- */
 class ModelManager(
     private val modelsDir: File,
     private val httpClient: OkHttpClient,

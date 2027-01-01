@@ -48,9 +48,6 @@ enum class KagiriBlurSource { AMBIENT, CONTENT }
 val LocalKagiriAmbientHazeState = compositionLocalOf<HazeState?> { null }
 val LocalKagiriContentHazeState = compositionLocalOf<HazeState?> { null }
 
-/**
- * Full-screen ambient background with closer, tuned indigo and cyan glows behind glass cards.
- */
 @Composable
 fun KagiriAmbientBackdrop(
     backgroundMode: KagiriBackgroundMode = KagiriBackgroundMode.AURORA,
@@ -121,13 +118,6 @@ fun KagiriAmbientBackdrop(
     }
 }
 
-/**
- * Kagiri's single frosted-glass surface wrapper so backdrop-blur engines (e.g. Haze) can be
- * swapped in one place without touching feature screens.
- *
- * Uses specular top hairline, vertical tint gradient, and animated fallback when blur is Off
- * or battery saver is active under Auto mode.
- */
 @Composable
 fun KagiriGlassSurface(
     modifier: Modifier = Modifier,
@@ -198,9 +188,6 @@ fun KagiriGlassSurface(
     )
 }
 
-/**
- * Active gradient button (secondary-container to primary with cyan 30% border).
- */
 @Composable
 fun KagiriPrimaryButton(
     text: String,

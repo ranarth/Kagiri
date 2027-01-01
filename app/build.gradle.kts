@@ -61,7 +61,6 @@ android {
 
     buildTypes {
         debug {
-            // App labels are defined per source set in strings.xml.
             isMinifyEnabled = false
         }
         release {

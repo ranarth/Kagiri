@@ -291,7 +291,6 @@ fun GlossarySettingsScreen(
                 .padding(horizontal = KagiriDimens.PageMargin),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Segmented This book (count) / Global (count)
             KagiriGlassSurface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
@@ -392,7 +391,6 @@ fun GlossarySettingsScreen(
             }
         }
 
-        // Footer buttons side by side in one row: Add term (left) and Close (right)
         Row(
             modifier = Modifier
                 .fillMaxWidth()

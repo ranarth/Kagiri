@@ -8,10 +8,6 @@ import kotlinx.coroutines.launch
 import ranarth.kagiri.core.AppBootstrapState
 import ranarth.kagiri.data.db.KagiriDatabase
 
-/**
- * Application entry point performing non-blocking async bootstrap on an app scope.
- * Never calls `runBlocking` on the main thread.
- */
 class KagiriApplication : Application() {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val bootstrap = AppBootstrapState()

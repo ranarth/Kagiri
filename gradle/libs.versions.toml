@@ -1,15 +1,12 @@
 [versions]
-# Toolchain
 agp = "8.13.0"
 kotlin = "2.2.20"
 ksp = "2.2.20-2.0.4"
 
-# Android SDK
 compileSdk = "36"
 targetSdk = "35"
 minSdk = "31"
 
-# AndroidX & Compose (Stage 1 foundation catalog; UI/DB wired in later stages)
 coreKtx = "1.15.0"
 lifecycle = "2.8.7"
 activityCompose = "1.9.3"
@@ -17,11 +14,9 @@ composeBom = "2025.08.00"
 room = "2.7.2"
 workManager = "2.10.0"
 
-# Networking & Media
 okhttp = "4.12.0"
 coil = "3.0.4"
 
-# Coroutines
 coroutines = "1.9.0"
 haze = "1.7.2"
 
