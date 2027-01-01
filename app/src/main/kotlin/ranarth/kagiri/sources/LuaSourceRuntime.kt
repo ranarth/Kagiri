@@ -14,7 +14,7 @@ import org.luaj.vm2.Globals
 import org.luaj.vm2.LuaTable
 import org.luaj.vm2.LuaValue
 import org.luaj.vm2.Varargs
-import org.luaj.vm2.lib.VarargsFunction
+import org.luaj.vm2.lib.VarArgFunction
 import org.luaj.vm2.lib.jse.JsePlatform
 import ranarth.kagiri.sourceapi.ChapterContent
 import ranarth.kagiri.sourceapi.KagiriSource
@@ -81,8 +81,8 @@ class LuaSourceRuntime(
         return g
     }
 
-    private fun fn(block: (Varargs) -> Varargs): VarargsFunction =
-        object : VarargsFunction() {
+    private fun fn(block: (Varargs) -> Varargs): VarArgFunction =
+        object : VarArgFunction() {
             override fun invoke(args: Varargs): Varargs = block(args)
         }
 
