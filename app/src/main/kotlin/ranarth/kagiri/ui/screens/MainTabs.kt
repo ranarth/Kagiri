@@ -234,7 +234,7 @@ fun DashboardScreen(
                             BookCoverStub(
                                 title = book.title,
                                 isLightNovel = book.isLightNovel,
-                                modifier = Modifier.fillMaxWidth().height(if (columns >= 4) 116.dp else if (columns == 3) 140.dp else 172.dp),
+                                modifier = Modifier.fillMaxWidth().height(162.dp),
                             )
                             Text(book.title, color = colors.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
