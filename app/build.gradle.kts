@@ -47,9 +47,10 @@ val downloadKagiriFonts by tasks.registering {
             }.getInputStream().bufferedReader().readText()
             val blocks = Regex("""font-weight: (\d+);[^}]*url\((https://[^)]+\.ttf)\)""")
                 .findAll(css)
-            var found = 0
+            val seen = mutableSetOf<Int>()
             blocks.forEach { match ->
                 val weight = match.groupValues[1].toInt()
+                if (!seen.add(weight)) return@forEach
                 val name = weights[weight] ?: return@forEach
                 val target = outDir.resolve("${prefix}_$name.ttf")
                 if (!target.exists() || target.length() == 0L) {
@@ -57,9 +58,8 @@ val downloadKagiriFonts by tasks.registering {
                         target.outputStream().use { input.copyTo(it) }
                     }
                 }
-                found++
             }
-            check(found == wanted.size) { "Font download incomplete for $family: $found/${wanted.size}" }
+            check(seen.size == wanted.size) { "Font download incomplete for $family: ${seen.size}/${wanted.size}" }
         }
     }
 }
@@ -73,6 +73,14 @@ android {
 }
 
 tasks.named("preBuild") { dependsOn(downloadKagiriFonts) }
+tasks.configureEach {
+    if ((name.startsWith("merge") && name.endsWith("Resources")) ||
+        (name.startsWith("process") && name.endsWith("Resources")) ||
+        name.contains("Roborazzi")
+    ) {
+        dependsOn(downloadKagiriFonts)
+    }
+}
 
 android {
     namespace = "ranarth.kagiri"
