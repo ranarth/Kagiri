@@ -508,8 +508,8 @@ class KagiriScreenshotTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Installed").assertExists()
-        composeRule.onNodeWithText("Repository").assertExists()
+        composeRule.onNodeWithText("Installed (2)").assertExists()
+        composeRule.onNodeWithText("Repository (2)").assertExists()
         if (openFilters) {
             composeRule.onNodeWithContentDescription("Filters").performClick()
             composeRule.waitForIdle()
@@ -561,7 +561,7 @@ class KagiriScreenshotTest {
                         MangaReaderScreen(
                             chapterTitle = "Ch. 1",
                             bookTitle = "Fixture Manga",
-                            pageUrls = emptyList(),
+                            pageUrls = listOf("https://example.invalid/page-1.jpg", "https://example.invalid/page-2.jpg"),
                             onBack = {},
                         )
                     }
