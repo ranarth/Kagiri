@@ -33,6 +33,7 @@ import ranarth.kagiri.ui.screens.DownloadsScreen
 import ranarth.kagiri.ui.screens.FinderScreen
 import ranarth.kagiri.ui.screens.GlossarySettingsScreen
 import ranarth.kagiri.ui.screens.LibraryScreen
+import ranarth.kagiri.ui.screens.ManageExtensionsScreen
 import ranarth.kagiri.ui.screens.MangaReaderScreen
 import ranarth.kagiri.ui.screens.NetworkSettingsScreen
 import ranarth.kagiri.ui.screens.NovelReaderScreen
@@ -110,6 +111,7 @@ private fun KagiriAppHost(
     val glossary = remember { mutableStateListOf(*InitialSampleGlossary.toTypedArray()) }
     val downloads = remember { mutableStateListOf(*InitialSampleDownloads.toTypedArray()) }
     var currentRoute by remember { mutableStateOf<KagiriRoute>(KagiriRoute.Tab(KagiriTab.DASHBOARD)) }
+    var installedSources by remember { mutableStateOf(settingsStore.installedSources) }
 
     BackHandler(enabled = currentRoute !is KagiriRoute.Tab) {
         currentRoute = when (currentRoute) {
@@ -119,6 +121,7 @@ private fun KagiriAppHost(
             is KagiriRoute.SettingsTracker,
             is KagiriRoute.Downloads,
             -> KagiriRoute.Tab(KagiriTab.SETTINGS)
+            is KagiriRoute.ManageExtensions -> KagiriRoute.Tab(KagiriTab.FINDER)
             is KagiriRoute.MangaReader -> KagiriRoute.BookDetail((currentRoute as KagiriRoute.MangaReader).bookId)
             is KagiriRoute.NovelReader -> KagiriRoute.BookDetail((currentRoute as KagiriRoute.NovelReader).bookId)
             else -> KagiriRoute.Tab(KagiriTab.LIBRARY)
@@ -145,8 +148,8 @@ private fun KagiriAppHost(
                     onOpenBook = { currentRoute = KagiriRoute.BookDetail(it) },
                 )
                 KagiriTab.FINDER -> FinderScreen(
-                    books = books,
-                    onOpenBook = { currentRoute = KagiriRoute.BookDetail(it) },
+                    installedSources = installedSources,
+                    onOpenExtensions = { currentRoute = KagiriRoute.ManageExtensions },
                 )
                 KagiriTab.SETTINGS -> SettingsScreen(
                     themeMode = themeMode,
@@ -218,6 +221,14 @@ private fun KagiriAppHost(
             )
             is KagiriRoute.SettingsTracker -> TrackerSettingsScreen(
                 onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
+            )
+            is KagiriRoute.ManageExtensions -> ManageExtensionsScreen(
+                installedSources = installedSources,
+                onToggleInstalled = { name, install ->
+                    installedSources = if (install) installedSources + name else installedSources - name
+                    settingsStore.installedSources = installedSources
+                },
+                onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.FINDER) },
             )
             is KagiriRoute.Downloads -> DownloadsScreen(
                 items = downloads,

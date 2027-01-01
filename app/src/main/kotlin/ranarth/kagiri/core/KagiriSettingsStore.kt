@@ -45,6 +45,10 @@ class KagiriSettingsStore(context: Context) {
         get() = prefs.getInt(KEY_DOWNLOAD_DELAY, 2000)
         set(value) = prefs.edit().putInt(KEY_DOWNLOAD_DELAY, value).apply()
 
+    var installedSources: Set<String>
+        get() = prefs.getStringSet(KEY_INSTALLED_SOURCES, emptySet()) ?: emptySet()
+        set(value) = prefs.edit().putStringSet(KEY_INSTALLED_SOURCES, value).apply()
+
     private inline fun <reified T : Enum<T>> enumOrDefault(name: String?, default: T): T =
         enumValues<T>().firstOrNull { it.name == name } ?: default
 
@@ -58,5 +62,6 @@ class KagiriSettingsStore(context: Context) {
         const val KEY_TIMEOUT = "request_timeout_seconds"
         const val KEY_AUTO_RETRY = "auto_retry"
         const val KEY_DOWNLOAD_DELAY = "download_delay_ms"
+        const val KEY_INSTALLED_SOURCES = "installed_sources"
     }
 }

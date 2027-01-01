@@ -44,6 +44,7 @@ sealed interface KagiriRoute {
     data object SettingsTranslation : KagiriRoute
     data object SettingsTracker : KagiriRoute
     data object Downloads : KagiriRoute
+    data object ManageExtensions : KagiriRoute
 }
 
 @Composable

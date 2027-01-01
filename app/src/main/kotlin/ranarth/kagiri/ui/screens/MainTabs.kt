@@ -360,30 +360,33 @@ fun LibraryScreen(
     }
 }
 
+
+data class SourceEntry(val name: String, val language: String, val kind: String, val detail: String)
+
+val SourceCatalog = listOf(
+    SourceEntry("Komiku", "ID", "Manga", "komiku.org"),
+    SourceEntry("BacaKomik", "ID", "Manga", "Indonesian manga"),
+    SourceEntry("Kiryuu", "ID", "Manga", "Indonesian manga"),
+    SourceEntry("Shinigami", "ID", "Manga", "Indonesian manga"),
+    SourceEntry("Softkomik", "ID", "Manga", "Indonesian manga"),
+    SourceEntry("AsuraScans", "EN", "Manga", "English manga"),
+    SourceEntry("Comix", "EN", "Manga", "English manga"),
+    SourceEntry("Royal Road", "EN", "Novel", "English web novels"),
+    SourceEntry("NovelBin", "EN", "Novel", "English light novels"),
+    SourceEntry("ScribbleHub", "EN", "Novel", "English web novels"),
+)
+
 @Composable
 fun FinderScreen(
-    books: List<SampleBookUi>,
-    onOpenBook: (String) -> Unit,
+    installedSources: Set<String>,
+    onOpenExtensions: () -> Unit,
 ) {
     val colors = LocalKagiriColors.current
     var lang by remember { mutableStateOf("ID") }
     var type by remember { mutableStateOf("All") }
     var query by remember { mutableStateOf("") }
 
-    data class SourceEntry(val name: String, val language: String, val kind: String, val detail: String)
-    val allSources = listOf(
-        SourceEntry("Komiku", "ID", "Manga", "komiku.org"),
-        SourceEntry("BacaKomik", "ID", "Manga", "Indonesian manga"),
-        SourceEntry("Kiryuu", "ID", "Manga", "Indonesian manga"),
-        SourceEntry("Shinigami", "ID", "Manga", "Indonesian manga"),
-        SourceEntry("Softkomik", "ID", "Manga", "Indonesian manga"),
-        SourceEntry("AsuraScans", "EN", "Manga", "English manga"),
-        SourceEntry("Comix", "EN", "Manga", "English manga"),
-        SourceEntry("Royal Road", "EN", "Novel", "English web novels"),
-        SourceEntry("NovelBin", "EN", "Novel", "English light novels"),
-        SourceEntry("ScribbleHub", "EN", "Novel", "English web novels"),
-    )
-    val sources = allSources.filter { it.language == lang && (type == "All" || it.kind == type) && (query.isBlank() || it.name.contains(query, ignoreCase = true)) }
+    val sources = SourceCatalog.filter { it.name in installedSources && it.language == lang && (type == "All" || it.kind == type) && (query.isBlank() || it.name.contains(query, ignoreCase = true)) }
 
     LazyColumn(
         modifier = Modifier
@@ -429,7 +432,7 @@ fun FinderScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Source Directory", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("Installed Sources", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("ID", "EN").forEach { code ->
                         FilterPill(label = code, selected = lang == code, onClick = { lang = code })
@@ -438,9 +441,29 @@ fun FinderScreen(
             }
         }
 
-        if (sources.isEmpty()) {
+        if (installedSources.isEmpty()) {
             item {
-                Text("No $type sources for $lang yet.", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(KagiriIcons.Compass, contentDescription = null, tint = colors.cyan, modifier = Modifier.size(40.dp))
+                        Text("No sources installed", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                        Text(
+                            "Install a source from Manage Extensions to start browsing manga and novels.",
+                            color = colors.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                        KagiriPrimaryButton(text = "Manage Extensions", onClick = onOpenExtensions)
+                    }
+                }
+            }
+        } else if (sources.isEmpty()) {
+            item {
+                Text("No installed $type sources for $lang.", color = colors.onSurfaceVariant, fontSize = 12.sp)
             }
         }
 
@@ -750,6 +773,124 @@ fun BookCoverStub(
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
             )
+        }
+    }
+}
+
+@Composable
+fun ManageExtensionsScreen(
+    installedSources: Set<String>,
+    onToggleInstalled: (String, Boolean) -> Unit,
+    onBack: () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    var query by remember { mutableStateOf("") }
+    var lang by remember { mutableStateOf("All") }
+    val visible = SourceCatalog.filter {
+        (lang == "All" || it.language == lang) &&
+            (query.isBlank() || it.name.contains(query, ignoreCase = true))
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(
+            start = KagiriDimens.PageMargin,
+            end = KagiriDimens.PageMargin,
+            top = 12.dp,
+            bottom = 32.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(colors.glassSurface)
+                        .border(0.75.dp, colors.glassBorder, CircleShape)
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(KagiriIcons.ArrowBack, contentDescription = "Back", tint = colors.onSurface, modifier = Modifier.size(20.dp))
+                }
+                Column {
+                    Text("Manage Extensions", color = colors.onSurface, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Text("Repository and plugins", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search extensions", color = colors.onSurfaceVariant) },
+                leadingIcon = { Icon(KagiriIcons.Search, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.cyan.copy(alpha = 0.6f),
+                    unfocusedBorderColor = colors.glassBorder,
+                    focusedTextColor = colors.onSurface,
+                    unfocusedTextColor = colors.onSurface,
+                    focusedContainerColor = colors.glassSurface,
+                    unfocusedContainerColor = colors.glassSurface,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("All", "ID", "EN").forEach { code ->
+                    FilterPill(label = code, selected = lang == code, onClick = { lang = code })
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Installed (${installedSources.size}) · Repository (${SourceCatalog.size})",
+                color = colors.onSurfaceVariant,
+                fontSize = 12.sp,
+            )
+        }
+
+        items(visible, key = { it.name }) { src ->
+            val installed = src.name in installedSources
+            KagiriGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Brush.linearGradient(listOf(colors.secondaryContainer, colors.primary))),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(src.name.take(1), color = Color(0xFFF5F7FF), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(src.name, color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "${src.language} · ${src.kind} · ${if (installed) "Installed" else "Not installed"}",
+                            color = colors.onSurfaceVariant,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    FilterPill(
+                        label = if (installed) "Remove" else "Install",
+                        selected = !installed,
+                        onClick = { onToggleInstalled(src.name, !installed) },
+                    )
+                }
+            }
         }
     }
 }
