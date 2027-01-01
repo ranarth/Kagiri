@@ -32,9 +32,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import ranarth.kagiri.ui.theme.GlassBlurMode
@@ -152,12 +154,17 @@ fun KagiriGlassSurface(
         KagiriBlurSource.CONTENT -> LocalKagiriContentHazeState.current
     }
     val glassModifier = if (useGlass && hazeState != null) {
-        Modifier.hazeEffect(hazeState) {
-            blurRadius = 20.dp
-            backgroundColor = colors.backgroundDeep
-            tints = listOf(HazeTint(colors.glassSurface.copy(alpha = 0.55f)))
-            noiseFactor = 0f
-        }
+        Modifier.hazeBlur(
+            input = HazeInput.Sources(hazeState),
+            style = HazeBlurStyle {
+                blurRadius(20.dp)
+                backgroundColor(colors.backgroundDeep)
+                colorEffects(
+                    listOf(HazeColorEffect.tint(colors.glassSurface.copy(alpha = 0.55f))),
+                )
+                noiseFactor(0f)
+            },
+        )
     } else {
         Modifier.background(
             brush = Brush.verticalGradient(
