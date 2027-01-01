@@ -1,6 +1,22 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.ksp)
+}
+
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use(::load)
+    }
+}
+
+fun readSecret(propertyName: String, envName: String): String {
+    val fromLocal = localProperties.getProperty(propertyName)?.trim()
+    if (!fromLocal.isNullOrEmpty()) return fromLocal
+    return System.getenv(envName)?.trim().orEmpty()
 }
 
 val abiSplitsEnabled = providers.gradleProperty("abiSplits")
@@ -17,6 +33,15 @@ android {
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 1
         versionName = "0.1.0"
+
+        // Tracker credentials come only from local.properties or CI secrets (never bundled).
+        buildConfigField("String", "ANILIST_CLIENT_ID", "\"${readSecret("kagiri.anilist.clientId", "KAGIRI_ANILIST_CLIENT_ID")}\"")
+        buildConfigField("String", "MAL_CLIENT_ID", "\"${readSecret("kagiri.mal.clientId", "KAGIRI_MAL_CLIENT_ID")}\"")
+        buildConfigField("String", "MANGAUPDATES_CLIENT_ID", "\"${readSecret("kagiri.mangaupdates.clientId", "KAGIRI_MANGAUPDATES_CLIENT_ID")}\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     flavorDimensions += "tier"
@@ -68,4 +93,16 @@ android {
 dependencies {
     implementation(project(":source-api"))
     "kagiriImplementation"(project(":kagiri-vision"))
+
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.kotlinx.coroutines.android)
+
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.ktx)
+    ksp(libs.androidx.room.compiler)
+
+    implementation(libs.androidx.work.runtime.ktx)
+
+    implementation(libs.okhttp)
+    implementation(libs.okhttp.dnsoverhttps)
 }

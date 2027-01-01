@@ -1,0 +1,135 @@
+package ranarth.kagiri.data.db
+
+import androidx.room.Dao
+import androidx.room.Delete
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface BookDao {
+    @Query("SELECT * FROM books WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): BookEntity?
+
+    @Query("SELECT * FROM books WHERE sourceId = :sourceId AND externalId = :externalId LIMIT 1")
+    suspend fun getBySourceKey(sourceId: String, externalId: String): BookEntity?
+
+    @Query("SELECT * FROM books ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<BookEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(book: BookEntity): Long
+
+    @Update
+    suspend fun update(book: BookEntity)
+
+    @Delete
+    suspend fun delete(book: BookEntity)
+}
+
+@Dao
+interface ChapterDao {
+    @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterNumber DESC, id DESC")
+    fun observeByBook(bookId: Long): Flow<List<ChapterEntity>>
+
+    @Query("SELECT * FROM chapters WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): ChapterEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(chapters: List<ChapterEntity>)
+
+    @Update
+    suspend fun update(chapter: ChapterEntity)
+
+    @Query("UPDATE chapters SET isRead = :isRead, updatedAt = :updatedAt WHERE id = :chapterId")
+    suspend fun markRead(chapterId: Long, isRead: Boolean, updatedAt: Long)
+
+    @Query("UPDATE chapters SET isDownloaded = :isDownloaded, updatedAt = :updatedAt WHERE id = :chapterId")
+    suspend fun markDownloaded(chapterId: Long, isDownloaded: Boolean, updatedAt: Long)
+
+    @Delete
+    suspend fun delete(chapter: ChapterEntity)
+}
+
+@Dao
+interface LibraryDao {
+    @Query("SELECT * FROM library_entries ORDER BY lastOpenedAt DESC, addedAt DESC")
+    fun observeAll(): Flow<List<LibraryEntryEntity>>
+
+    @Query("SELECT * FROM library_entries WHERE bookId = :bookId LIMIT 1")
+    suspend fun getByBookId(bookId: Long): LibraryEntryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: LibraryEntryEntity)
+
+    @Query("DELETE FROM library_entries WHERE bookId = :bookId")
+    suspend fun remove(bookId: Long)
+}
+
+@Dao
+interface DownloadQueueDao {
+    @Query("SELECT * FROM download_queue ORDER BY createdAt ASC")
+    fun observeQueue(): Flow<List<DownloadQueueEntity>>
+
+    @Query("SELECT * FROM download_queue WHERE status = :status ORDER BY createdAt ASC")
+    suspend fun getByStatus(status: String): List<DownloadQueueEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun enqueue(item: DownloadQueueEntity): Long
+
+    @Query("UPDATE download_queue SET status = :status, progress = :progress, errorMessage = :errorMessage, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateStatus(
+        id: Long,
+        status: String,
+        progress: Int,
+        errorMessage: String?,
+        updatedAt: Long,
+    )
+
+    @Query("DELETE FROM download_queue WHERE id = :id")
+    suspend fun remove(id: Long)
+
+    @Query("DELETE FROM download_queue WHERE status = :status")
+    suspend fun clearByStatus(status: String)
+}
+
+@Dao
+interface HistoryDao {
+    @Query("SELECT * FROM history ORDER BY lastReadAt DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 50): Flow<List<HistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: HistoryEntity): Long
+
+    @Query("DELETE FROM history WHERE bookId = :bookId")
+    suspend fun deleteByBook(bookId: Long)
+
+    @Query("DELETE FROM history")
+    suspend fun clearAll()
+}
+
+@Dao
+interface GlossaryDao {
+    @Query("SELECT * FROM glossary_entries WHERE bookId IS NULL ORDER BY sourceTerm ASC")
+    fun observeGlobal(): Flow<List<GlossaryEntryEntity>>
+
+    @Query("SELECT * FROM glossary_entries WHERE bookId = :bookId ORDER BY sourceTerm ASC")
+    fun observeForBook(bookId: Long): Flow<List<GlossaryEntryEntity>>
+
+    @Query("SELECT * FROM glossary_entries WHERE bookId IS NULL OR bookId = :bookId ORDER BY sourceTerm ASC")
+    suspend fun getEffectiveForBook(bookId: Long): List<GlossaryEntryEntity>
+
+    @Query("SELECT COUNT(*) FROM glossary_entries WHERE bookId IS NULL")
+    fun observeGlobalCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM glossary_entries WHERE bookId = :bookId")
+    fun observeBookCount(bookId: Long): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: GlossaryEntryEntity): Long
+
+    @Delete
+    suspend fun delete(entry: GlossaryEntryEntity)
+}
