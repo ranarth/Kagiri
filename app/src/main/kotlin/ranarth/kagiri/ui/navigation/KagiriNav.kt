@@ -41,6 +41,7 @@ sealed interface KagiriRoute {
     data object SettingsNetwork : KagiriRoute
     data object SettingsGlossary : KagiriRoute
     data object SettingsTranslation : KagiriRoute
+    data object SettingsTracker : KagiriRoute
     data object Downloads : KagiriRoute
 }
 

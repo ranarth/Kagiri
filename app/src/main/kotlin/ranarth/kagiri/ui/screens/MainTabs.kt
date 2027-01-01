@@ -389,6 +389,7 @@ fun SettingsScreen(
     onOpenNetwork: () -> Unit,
     onOpenGlossary: () -> Unit,
     onOpenTranslation: () -> Unit,
+    onOpenTracker: () -> Unit,
     onOpenDownloads: () -> Unit,
 ) {
     val colors = LocalKagiriColors.current
@@ -489,6 +490,13 @@ fun SettingsScreen(
                         subtitle = "DNS over HTTPS & Custom URL",
                         icon = KagiriIcons.Globe,
                         onClick = onOpenNetwork,
+                    )
+                    SettingsDivider()
+                    SettingsNavRow(
+                        title = "Tracker",
+                        subtitle = "AniList, MyAnimeList & MangaUpdates",
+                        icon = KagiriIcons.BookOpen,
+                        onClick = onOpenTracker,
                     )
                     SettingsDivider()
                     SettingsNavRow(

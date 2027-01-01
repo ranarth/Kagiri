@@ -36,6 +36,7 @@ import ranarth.kagiri.ui.screens.MangaReaderScreen
 import ranarth.kagiri.ui.screens.NetworkSettingsScreen
 import ranarth.kagiri.ui.screens.NovelReaderScreen
 import ranarth.kagiri.ui.screens.SettingsScreen
+import ranarth.kagiri.ui.screens.TrackerSettingsScreen
 import ranarth.kagiri.ui.screens.TranslationSettingsScreen
 import ranarth.kagiri.ui.theme.GlassBlurMode
 import ranarth.kagiri.ui.theme.KagiriBackgroundMode
@@ -111,6 +112,7 @@ private fun KagiriAppHost(
             is KagiriRoute.SettingsNetwork,
             is KagiriRoute.SettingsGlossary,
             is KagiriRoute.SettingsTranslation,
+            is KagiriRoute.SettingsTracker,
             is KagiriRoute.Downloads,
             -> KagiriRoute.Tab(KagiriTab.SETTINGS)
             is KagiriRoute.MangaReader -> KagiriRoute.BookDetail((currentRoute as KagiriRoute.MangaReader).bookId)
@@ -152,6 +154,7 @@ private fun KagiriAppHost(
                     onOpenNetwork = { currentRoute = KagiriRoute.SettingsNetwork },
                     onOpenGlossary = { currentRoute = KagiriRoute.SettingsGlossary },
                     onOpenTranslation = { currentRoute = KagiriRoute.SettingsTranslation },
+                    onOpenTracker = { currentRoute = KagiriRoute.SettingsTracker },
                     onOpenDownloads = { currentRoute = KagiriRoute.Downloads },
                 )
             }
@@ -199,6 +202,9 @@ private fun KagiriAppHost(
                 onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
             )
             is KagiriRoute.SettingsTranslation -> TranslationSettingsScreen(
+                onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
+            )
+            is KagiriRoute.SettingsTracker -> TrackerSettingsScreen(
                 onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
             )
             is KagiriRoute.Downloads -> DownloadsScreen(

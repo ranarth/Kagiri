@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ranarth.kagiri.BuildConfig
 import ranarth.kagiri.network.DohProvider
 import ranarth.kagiri.network.DohValidationResult
 import ranarth.kagiri.network.DohValidator
@@ -457,6 +458,31 @@ fun TranslationSettingsScreen(onBack: () -> Unit) {
                             }
                         }
                     }
+                    item {
+                        KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
+                            var selectedTuning by remember { mutableStateOf("Natural") }
+                            var fallbackEnabled by remember { mutableStateOf(true) }
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Translation tuning", color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf("Literal", "Natural", "Localized").forEach { style ->
+                                        FilterPill(label = style, selected = selectedTuning == style, onClick = { selectedTuning = style })
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Fallback models", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                        Text("Retry secondary provider on rate limits", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                                    }
+                                    Switch(checked = fallbackEnabled, onCheckedChange = { fallbackEnabled = it })
+                                }
+                            }
+                        }
+                    }
                 }
                 "Manga" -> {
                     item {
@@ -517,9 +543,15 @@ fun TranslationSettingsScreen(onBack: () -> Unit) {
                 "Setup" -> {
                     item {
                         KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
+                            var selectedPreset by remember { mutableStateOf("Balanced") }
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Limit Template", color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                 Text("Presets for requests, context budget, and fallback models.", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf("Conservative", "Balanced", "Fast").forEach { preset ->
+                                        FilterPill(label = preset, selected = selectedPreset == preset, onClick = { selectedPreset = preset })
+                                    }
+                                }
                                 KagiriSecondaryButton(
                                     text = "Delete Kagiri Vision",
                                     onClick = { showDeleteVisionDialog = true },
@@ -577,6 +609,51 @@ fun DownloadsScreen(
                             )
                             Text("${item.progressPercent}%", color = colors.onSurfaceVariant, fontSize = 11.sp)
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TrackerSettingsScreen(onBack: () -> Unit) {
+    val colors = LocalKagiriColors.current
+    val trackers = listOf(
+        Triple("AniList", "kagiri://auth/anilist", BuildConfig.ANILIST_CLIENT_ID.isNotBlank()),
+        Triple("MyAnimeList", "kagiri://auth/myanimelist", BuildConfig.MAL_CLIENT_ID.isNotBlank()),
+        Triple("MangaUpdates", "kagiri://auth/mangaupdates", BuildConfig.MANGAUPDATES_CLIENT_ID.isNotBlank()),
+    )
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        SubScreenHeader("Tracker", onBack)
+        LazyColumn(
+            contentPadding = PaddingValues(horizontal = KagiriDimens.PageMargin, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                Text(
+                    text = "OAuth Client IDs are injected only from local.properties or Actions Secrets via BuildConfig.",
+                    color = colors.onSurfaceVariant,
+                    fontSize = 12.sp,
+                )
+            }
+            items(trackers) { (name, redirectUri, isConfigured) ->
+                KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(name, color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            SmallChip(
+                                label = if (isConfigured) "Ready" else "Not configured",
+                                background = if (isConfigured) colors.secondaryContainer else colors.glassFallback,
+                                textColor = if (isConfigured) colors.cyan else colors.onSurfaceVariant,
+                            )
+                        }
+                        Text("Redirect: $redirectUri", color = colors.onSurfaceVariant, fontSize = 12.sp)
                     }
                 }
             }
