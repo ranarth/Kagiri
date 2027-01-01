@@ -2,6 +2,7 @@ package ranarth.kagiri
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import ranarth.kagiri.data.db.TranslationLogEntity
 import ranarth.kagiri.data.formatTranslationLogExport
@@ -9,6 +10,9 @@ import ranarth.kagiri.ui.EnglishStrings
 import ranarth.kagiri.ui.IndonesianStrings
 
 class AboutLogExportTest {
+    @get:Rule
+    val ciFailureRule = CiFailureAnnotationRule()
+
 
     @Test
     fun logExportIncludesDiagnosticsWithoutBookText() {

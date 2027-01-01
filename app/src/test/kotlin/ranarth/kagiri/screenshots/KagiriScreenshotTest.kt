@@ -37,6 +37,7 @@ import ranarth.kagiri.ui.screens.BookDetailScreen
 import ranarth.kagiri.ui.screens.DashboardScreen
 import ranarth.kagiri.ui.screens.FinderScreen
 import ranarth.kagiri.ui.screens.LibraryScreen
+import ranarth.kagiri.CiFailureAnnotationRule
 import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.ui.screens.SettingsScreen
 import ranarth.kagiri.ui.screens.TranslationSettingsScreen
@@ -51,6 +52,9 @@ class KagiriScreenshotTest {
 
     @get:Rule
     val composeRule = createComposeRule()
+
+    @get:Rule
+    val ciFailureRule = CiFailureAnnotationRule()
 
     private fun capture(
         name: String,

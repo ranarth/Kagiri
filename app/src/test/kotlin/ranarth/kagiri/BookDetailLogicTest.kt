@@ -3,6 +3,7 @@ package ranarth.kagiri
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import ranarth.kagiri.data.SourceCatalogEntry
 import ranarth.kagiri.data.db.BookEntity
@@ -15,6 +16,9 @@ import ranarth.kagiri.ui.screens.continueChapterFor
 import ranarth.kagiri.ui.screens.hasActualReadingProgress
 
 class BookDetailLogicTest {
+    @get:Rule
+    val ciFailureRule = CiFailureAnnotationRule()
+
     private fun chapter(
         number: Int,
         isRead: Boolean = false,
