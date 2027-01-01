@@ -425,7 +425,7 @@ class LuaSourceRuntime(
             if (!fn.isfunction()) {
                 throw IllegalStateException("Source ${info.name} does not provide $name")
             }
-            fn.invoke(LuaValue.varargsOf(args)).arg1()
+            fn.invoke(LuaValue.varargsOf(args.copyOf())).arg1()
         }
 
     private fun parseBookTable(table: LuaTable): SourceBook? {

@@ -145,7 +145,7 @@ object ImportMetadataParser {
         } ?: entries.keys.firstOrNull { it.endsWith(".opf", ignoreCase = true) }
         val opf = opfPath?.let { entries[it] } ?: return fallback
         val fields = parseOpf(opf)
-        val opfDir = opfPath.substringBeforeLast('/', "")
+        val opfDir = opfPath?.substringBeforeLast('/', "") ?: ""
         val coverHref = fields["coverHref"]
         val coverEntry = coverHref?.let { href ->
             val decoded = runCatching { java.net.URLDecoder.decode(href, "UTF-8") }.getOrDefault(href)
