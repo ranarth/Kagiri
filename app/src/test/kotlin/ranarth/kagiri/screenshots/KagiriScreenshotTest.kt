@@ -344,7 +344,10 @@ class KagiriScreenshotTest {
         capture("library_badge_alignment_dark", KagiriThemeMode.FROSTED_DARK, showNav = true, activeTab = KagiriTab.LIBRARY) { Library(true) }
         val source = composeRule.onAllNodesWithText("Komiku").fetchSemanticsNodes().first().boundsInRoot
         val total = composeRule.onAllNodesWithText("14").fetchSemanticsNodes().first().boundsInRoot
-        assert(total.right > source.right + 60f) {
+        assert(source.left in 30f..34f) {
+            "source should align with the first cover left edge: source=$source"
+        }
+        assert(total.left > source.left + 120f) {
             "chapter badge should sit at the card right edge: source=$source total=$total"
         }
         assert(total.right in 230f..260f) {
