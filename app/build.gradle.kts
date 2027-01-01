@@ -1,3 +1,4 @@
+import java.net.URI as NetUri
 import java.util.Properties
 
 plugins {
@@ -39,7 +40,7 @@ val downloadKagiriFonts by tasks.registering {
             val wanted = if (prefix == "spline_sans_mono") listOf(400, 500, 700) else weights.keys.toList()
             val cssUrl = "https://fonts.googleapis.com/css2?family=$family:wght@" +
                 wanted.joinToString(";") + "&display=swap"
-            val css = java.net.URI(cssUrl).toURL().openConnection().apply {
+            val css = NetUri(cssUrl).toURL().openConnection().apply {
                 setRequestProperty("User-Agent", "curl/8.0")
                 connectTimeout = 15_000
                 readTimeout = 15_000
@@ -52,7 +53,7 @@ val downloadKagiriFonts by tasks.registering {
                 val name = weights[weight] ?: return@forEach
                 val target = outDir.resolve("${prefix}_$name.ttf")
                 if (!target.exists() || target.length() == 0L) {
-                    java.net.URI(match.groupValues[2]).toURL().openStream().use { input ->
+                    NetUri(match.groupValues[2]).toURL().openStream().use { input ->
                         target.outputStream().use { input.copyTo(it) }
                     }
                 }
