@@ -1,10 +1,11 @@
 package ranarth.kagiri.ui.navigation
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -17,11 +18,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import ranarth.kagiri.ui.components.KagiriGlassSurface
 import ranarth.kagiri.ui.components.KagiriIcons
 import ranarth.kagiri.ui.theme.KagiriDimens
 import ranarth.kagiri.ui.theme.LocalKagiriColors
@@ -52,16 +53,37 @@ fun KagiriBottomNav(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalKagiriColors.current
+    val shape = RoundedCornerShape(28.dp)
     Box(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = KagiriDimens.PageMargin, vertical = KagiriDimens.NavBarBottomPadding),
     ) {
-        KagiriGlassSurface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(28.dp),
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            colors.glassFallback.copy(alpha = 0.96f),
+                            colors.glassFallback.copy(alpha = 0.92f),
+                        ),
+                    ),
+                )
+                .border(
+                    width = 0.75.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            colors.specularTop,
+                            colors.glassBorder,
+                            colors.glassBorder.copy(alpha = colors.glassBorder.alpha * 0.5f),
+                        ),
+                    ),
+                    shape = shape,
+                )
+                .padding(horizontal = 8.dp, vertical = 8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

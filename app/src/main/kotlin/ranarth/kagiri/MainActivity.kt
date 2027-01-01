@@ -159,30 +159,37 @@ private fun KagiriAppHost(
                 )
             }
             is KagiriRoute.BookDetail -> {
-                val book = books.firstOrNull { it.id == route.bookId } ?: books.first()
-                BookDetailScreen(
-                    book = book,
-                    onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.LIBRARY) },
-                    onReadChapter = { chapterTitle ->
-                        currentRoute = if (book.isLightNovel) {
-                            KagiriRoute.NovelReader(book.id, chapterTitle)
-                        } else {
-                            KagiriRoute.MangaReader(book.id, chapterTitle)
-                        }
-                    },
-                    onDownloadChapter = { chapterTitle ->
-                        downloads.add(
-                            0,
-                            ranarth.kagiri.ui.DownloadItemUi(
-                                id = System.currentTimeMillis(),
-                                bookTitle = book.title,
-                                chapterTitle = chapterTitle,
-                                status = "PENDING",
-                                progressPercent = 0,
-                            ),
-                        )
-                    },
-                )
+                val book = books.firstOrNull { it.id == route.bookId }
+                if (book == null) {
+                    LibraryScreen(
+                        books = books,
+                        onOpenBook = { currentRoute = KagiriRoute.BookDetail(it) },
+                    )
+                } else {
+                    BookDetailScreen(
+                        book = book,
+                        onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.LIBRARY) },
+                        onReadChapter = { chapterTitle ->
+                            currentRoute = if (book.isLightNovel) {
+                                KagiriRoute.NovelReader(book.id, chapterTitle)
+                            } else {
+                                KagiriRoute.MangaReader(book.id, chapterTitle)
+                            }
+                        },
+                        onDownloadChapter = { chapterTitle ->
+                            downloads.add(
+                                0,
+                                ranarth.kagiri.ui.DownloadItemUi(
+                                    id = System.currentTimeMillis(),
+                                    bookTitle = book.title,
+                                    chapterTitle = chapterTitle,
+                                    status = "PENDING",
+                                    progressPercent = 0,
+                                ),
+                            )
+                        },
+                    )
+                }
             }
             is KagiriRoute.MangaReader -> MangaReaderScreen(
                 chapterTitle = route.chapterTitle,

@@ -39,10 +39,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import ranarth.kagiri.BuildConfig
 import ranarth.kagiri.ui.SampleBookUi
 import ranarth.kagiri.ui.components.KagiriGlassSurface
 import ranarth.kagiri.ui.components.KagiriIcons
@@ -70,69 +70,57 @@ fun DashboardScreen(
             start = KagiriDimens.PageMargin,
             end = KagiriDimens.PageMargin,
             top = 12.dp,
-            bottom = 112.dp,
+            bottom = 120.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            Brush.linearGradient(listOf(colors.indigo, colors.cyan)),
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                Brush.linearGradient(listOf(colors.indigo, colors.cyan)),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("K", color = Color(0xFF0A0E1B), fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
-                    }
-                    Column {
-                        Text("Kagiri", color = colors.onSurface, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = if (BuildConfig.HAS_KAGIRI_VISION) "Full Vision" else "Lite Reader",
-                            color = colors.onSurfaceVariant,
-                            fontSize = 11.sp,
-                        )
-                    }
+                    Text("K", color = Color(0xFF0A0E1B), fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
                 }
+                Text("Kagiri", color = colors.onSurface, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             }
         }
 
-        item {
-            KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Reading Activity", color = colors.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Row(
+        if (books.isEmpty()) {
+            item {
+                KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Bottom,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column {
-                            Text("42 min", color = colors.onSurface, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                            Text("Today · 3 chapters read", color = colors.cyan, fontSize = 12.sp)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
-                            listOf(18, 28, 12, 34, 24, 42, 30).forEachIndexed { idx, h ->
-                                Box(
-                                    modifier = Modifier
-                                        .width(8.dp)
-                                        .height(h.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(
-                                            if (idx == 5) colors.cyan else colors.indigo.copy(alpha = 0.55f),
-                                        ),
-                                )
-                            }
-                        }
+                        Icon(
+                            KagiriIcons.BookOpen,
+                            contentDescription = null,
+                            tint = colors.cyan,
+                            modifier = Modifier.size(40.dp),
+                        )
+                        Text(
+                            "No books yet",
+                            color = colors.onSurface,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            "Find a title in Finder or import local books from Library. Your reading activity will appear here.",
+                            color = colors.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                        )
                     }
                 }
             }
@@ -175,37 +163,37 @@ fun DashboardScreen(
                     }
                 }
             }
-        }
 
-        item {
-            Text("Latest Updates", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        }
+            item {
+                Text("Latest Updates", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            }
 
-        items(books) { book ->
-            KagiriGlassSurface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenBook(book.id) },
-                contentPadding = PaddingValues(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            items(books) { book ->
+                KagiriGlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenBook(book.id) },
+                    contentPadding = PaddingValues(12.dp),
                 ) {
-                    BookCoverStub(
-                        title = book.title,
-                        isLightNovel = book.isLightNovel,
-                        modifier = Modifier
-                            .width(48.dp)
-                            .height(68.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(book.title, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${book.author} · ${book.source}", color = colors.onSurfaceVariant, fontSize = 12.sp)
-                        Text(book.chapters.firstOrNull()?.let { "${it.number} · ${it.releaseDate}" } ?: "", color = colors.cyan, fontSize = 11.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BookCoverStub(
+                            title = book.title,
+                            isLightNovel = book.isLightNovel,
+                            modifier = Modifier
+                                .width(48.dp)
+                                .height(68.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(book.title, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${book.author} · ${book.source}", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                            Text(book.chapters.firstOrNull()?.let { "${it.number} · ${it.releaseDate}" } ?: "", color = colors.cyan, fontSize = 11.sp)
+                        }
+                        Icon(KagiriIcons.ChevronRight, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                     }
-                    Icon(KagiriIcons.ChevronRight, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -265,7 +253,6 @@ fun LibraryScreen(
 
         Spacer(Modifier.height(10.dp))
 
-        // Import Local Books inline with Completed filter
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -281,36 +268,70 @@ fun LibraryScreen(
                 FilterPill(
                     label = "Import local books",
                     selected = false,
-                    onClick = { /* Wired to Storage Access Framework in Stage 4 */ },
+                    onClick = { },
                 )
             }
         }
 
         Spacer(Modifier.height(14.dp))
 
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 112.dp),
-        ) {
-            items(filtered, key = { it.id }) { book ->
-                KagiriGlassSurface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenBook(book.id) },
-                    contentPadding = PaddingValues(10.dp),
+        if (filtered.isEmpty()) {
+            KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BookCoverStub(
-                            title = book.title,
-                            isLightNovel = book.isLightNovel,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(152.dp),
-                        )
-                        Text(book.title, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text("${book.source} · ${book.status}", color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
+                    Icon(
+                        KagiriIcons.Library,
+                        contentDescription = null,
+                        tint = colors.cyan,
+                        modifier = Modifier.size(40.dp),
+                    )
+                    Text(
+                        if (books.isEmpty()) "Your library is empty" else "No matching books",
+                        color = colors.onSurface,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        if (books.isEmpty()) {
+                            "Add a title from Finder or import local books to start reading."
+                        } else {
+                            "Try a different search or filter."
+                        },
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(bottom = 120.dp),
+            ) {
+                items(filtered, key = { it.id }) { book ->
+                    KagiriGlassSurface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenBook(book.id) },
+                        contentPadding = PaddingValues(10.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BookCoverStub(
+                                title = book.title,
+                                isLightNovel = book.isLightNovel,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(152.dp),
+                            )
+                            Text(book.title, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("${book.source} · ${book.status}", color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
+                        }
                     }
                 }
             }
@@ -342,7 +363,7 @@ fun FinderScreen(
             start = KagiriDimens.PageMargin,
             end = KagiriDimens.PageMargin,
             top = 12.dp,
-            bottom = 112.dp,
+            bottom = 120.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -402,7 +423,7 @@ fun SettingsScreen(
             start = KagiriDimens.PageMargin,
             end = KagiriDimens.PageMargin,
             top = 12.dp,
-            bottom = 112.dp,
+            bottom = 120.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -410,7 +431,6 @@ fun SettingsScreen(
             Text("Settings", color = colors.onSurface, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         }
 
-        // App group
         item {
             SettingsGroupHeader("App")
             Spacer(Modifier.height(8.dp))
@@ -456,7 +476,6 @@ fun SettingsScreen(
             }
         }
 
-        // Reading group
         item {
             SettingsGroupHeader("Reading")
             Spacer(Modifier.height(8.dp))
@@ -479,7 +498,6 @@ fun SettingsScreen(
             }
         }
 
-        // System group
         item {
             SettingsGroupHeader("System")
             Spacer(Modifier.height(8.dp))
@@ -598,9 +616,10 @@ fun BookCoverStub(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalKagiriColors.current
+    val shape = RoundedCornerShape(14.dp)
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(shape)
             .background(
                 Brush.linearGradient(
                     if (isLightNovel) {
@@ -610,14 +629,21 @@ fun BookCoverStub(
                     },
                 ),
             )
-            .border(0.75.dp, colors.glassBorder, RoundedCornerShape(14.dp))
-            .padding(8.dp),
+            .border(0.75.dp, colors.glassBorder, shape),
+        contentAlignment = Alignment.Center,
     ) {
+        Icon(
+            KagiriIcons.BookOpen,
+            contentDescription = title,
+            tint = Color(0xFFF5F7FF).copy(alpha = 0.85f),
+            modifier = Modifier.size(28.dp),
+        )
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
+                .padding(6.dp)
                 .clip(CircleShape)
-                .background(Color(0x55000000))
+                .background(Color(0x66000000))
                 .padding(horizontal = 6.dp, vertical = 2.dp),
         ) {
             Text(
@@ -627,14 +653,5 @@ fun BookCoverStub(
                 fontWeight = FontWeight.Bold,
             )
         }
-        Text(
-            text = title.take(18),
-            color = Color(0xFFF5F7FF),
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.align(Alignment.BottomStart),
-        )
     }
 }

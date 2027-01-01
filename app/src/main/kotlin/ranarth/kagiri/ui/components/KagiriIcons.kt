@@ -8,9 +8,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 
-/**
- * Lightweight Lucide-style stroke vector icons (no emoji UI icons).
- */
 object KagiriIcons {
     private fun strokeIcon(name: String, block: ImageVector.Builder.() -> Unit): ImageVector =
         ImageVector.Builder(
@@ -20,8 +17,6 @@ object KagiriIcons {
             viewportWidth = 24f,
             viewportHeight = 24f,
         ).apply(block).build()
-
-    private fun ImageVector.Builder.lucidePath(pathData: ImageVector.Builder.() -> Unit) = pathData()
 
     private fun stroke(
         builder: ImageVector.Builder,
@@ -54,12 +49,14 @@ object KagiriIcons {
     val Library: ImageVector by lazy {
         strokeIcon("Library") {
             stroke(this) {
-                moveTo(4f, 4f)
-                lineTo(4f, 20f)
-                moveTo(9f, 4f)
-                lineTo(9f, 20f)
-                moveTo(14f, 5f)
-                lineTo(19f, 19f)
+                moveTo(4f, 3f)
+                lineTo(4f, 21f)
+                moveTo(9f, 3f)
+                lineTo(9f, 21f)
+                moveTo(13.5f, 4f)
+                lineTo(18.5f, 20f)
+                moveTo(2f, 21f)
+                lineTo(22f, 21f)
             }
         }
     }
@@ -81,24 +78,24 @@ object KagiriIcons {
     val Settings: ImageVector by lazy {
         strokeIcon("Settings") {
             stroke(this) {
-                moveTo(12f, 8.5f)
-                arcTo(3.5f, 3.5f, 0f, true, true, 11.99f, 8.5f)
-                moveTo(12f, 3f)
-                lineTo(12f, 5.5f)
-                moveTo(12f, 18.5f)
-                lineTo(12f, 21f)
+                moveTo(3f, 6f)
+                lineTo(9f, 6f)
+                moveTo(15f, 6f)
+                lineTo(21f, 6f)
+                moveTo(12f, 3.8f)
+                arcTo(2.2f, 2.2f, 0f, true, true, 11.99f, 3.8f)
                 moveTo(3f, 12f)
-                lineTo(5.5f, 12f)
-                moveTo(18.5f, 12f)
+                lineTo(5f, 12f)
+                moveTo(11f, 12f)
                 lineTo(21f, 12f)
-                moveTo(5.6f, 5.6f)
-                lineTo(7.4f, 7.4f)
-                moveTo(16.6f, 16.6f)
-                lineTo(18.4f, 18.4f)
-                moveTo(18.4f, 5.6f)
-                lineTo(16.6f, 7.4f)
-                moveTo(7.4f, 16.6f)
-                lineTo(5.6f, 18.4f)
+                moveTo(8f, 9.8f)
+                arcTo(2.2f, 2.2f, 0f, true, true, 7.99f, 9.8f)
+                moveTo(3f, 18f)
+                lineTo(13f, 18f)
+                moveTo(19f, 18f)
+                lineTo(21f, 18f)
+                moveTo(16f, 15.8f)
+                arcTo(2.2f, 2.2f, 0f, true, true, 15.99f, 15.8f)
             }
         }
     }
