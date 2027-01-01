@@ -203,7 +203,6 @@ class KagiriScreenshotTest {
     fun bookDetailLight() = capture("book_detail_light", KagiriThemeMode.FROSTED_LIGHT) { BookDetail() }
 
     @Test
-    @Test
     fun libraryImportOverlayDark() = importOverlay("library_import_overlay_dark", KagiriThemeMode.FROSTED_DARK)
 
     @Test
