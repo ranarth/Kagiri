@@ -15,4 +15,11 @@ object VisionPageTranslator {
     ): Result<Bitmap> = Result.failure(
         IllegalStateException("Kagiri Vision is not included in the Lite build."),
     )
+
+    suspend fun deleteRenderedPages(
+        context: Context,
+        pageUrls: List<String>,
+        settingsStore: KagiriSettingsStore,
+        bookId: Long? = null,
+    ): Int = 0
 }

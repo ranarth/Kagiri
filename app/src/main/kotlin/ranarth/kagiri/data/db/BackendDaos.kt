@@ -64,6 +64,12 @@ interface TranslationCacheDao {
     )
     suspend fun deletePartialsForUnit(bookId: Long?, chapterId: Long?, unitKey: String): Int
 
+    @Query(
+        "DELETE FROM translation_partial_cache " +
+            "WHERE bookId = :bookId AND chapterId IN (:chapterIds)",
+    )
+    suspend fun deletePartialsForChapters(bookId: Long, chapterIds: List<Long>): Int
+
     @Query("DELETE FROM translation_partial_cache")
     suspend fun clearAllPartials(): Int
 
@@ -87,6 +93,12 @@ interface TranslationCacheDao {
 
     @Query("DELETE FROM translation_final_cache WHERE bookId = :bookId")
     suspend fun deleteFinalsForBook(bookId: Long): Int
+
+    @Query(
+        "DELETE FROM translation_final_cache " +
+            "WHERE bookId = :bookId AND chapterId IN (:chapterIds)",
+    )
+    suspend fun deleteFinalsForChapters(bookId: Long, chapterIds: List<Long>): Int
 
     @Query("DELETE FROM translation_final_cache")
     suspend fun clearAllFinals(): Int
@@ -128,6 +140,9 @@ interface DownloadControlDao {
 
     @Query("DELETE FROM download_queue WHERE status = :status")
     suspend fun clearByStatus(status: String): Int
+
+    @Query("DELETE FROM download_queue WHERE chapterId IN (:chapterIds)")
+    suspend fun deleteByChapterIds(chapterIds: List<Long>): Int
 }
 
 @Dao

@@ -63,6 +63,7 @@ import ranarth.kagiri.ui.navigation.KagiriTab
 import ranarth.kagiri.ui.screens.AboutSettingsScreen
 import ranarth.kagiri.ui.screens.AppearanceSettingsScreen
 import ranarth.kagiri.ui.screens.BookDetailScreen
+import ranarth.kagiri.ui.screens.ChapterRangeAction
 import ranarth.kagiri.ui.screens.DataStorageSettingsScreen
 import ranarth.kagiri.ui.screens.LibrarySettingsScreen
 import ranarth.kagiri.ui.screens.ReaderSettingsScreen
@@ -86,6 +87,7 @@ import ranarth.kagiri.ui.theme.KagiriBackgroundMode
 import ranarth.kagiri.ui.theme.KagiriTheme
 import ranarth.kagiri.ui.theme.KagiriThemeMode
 import ranarth.kagiri.ui.theme.LocalKagiriColors
+import ranarth.kagiri.visionapp.VisionPageTranslator
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -320,6 +322,180 @@ private fun KagiriAppHost(
         }
     }
 
+    fun applyChapterRangeAction(
+        book: SampleBookUi,
+        action: ChapterRangeAction,
+        chapters: List<SampleChapterUi>,
+    ) {
+        val selected = chapters.filter { it.dbId != 0L }
+        if (book.dbId == 0L || selected.isEmpty()) {
+            importMessage = "Those chapters are not saved in the library yet."
+            return
+        }
+        scope.launch {
+            when (action) {
+                ChapterRangeAction.MARK_READ,
+                ChapterRangeAction.MARK_UNREAD -> {
+                    val isRead = action == ChapterRangeAction.MARK_READ
+                    selected.forEach { repository.markChapterRead(it.dbId, isRead) }
+                    if (isRead) {
+                        repository.autoSyncTrackers(
+                            bookId = book.dbId,
+                            trigger = "marked_read",
+                        )
+                    }
+                    importMessage = if (isRead) {
+                        "Marked ${selected.size} chapters as read"
+                    } else {
+                        "Marked ${selected.size} chapters as unread"
+                    }
+                }
+                ChapterRangeAction.DOWNLOAD -> {
+                    selected.forEach { chapter ->
+                        repository.enqueueDownload(book.dbId, chapter.dbId)
+                    }
+                    importMessage = "Queued ${selected.size} chapters for download"
+                    repository.processDownloadQueue(sourceCatalog)
+                }
+                ChapterRangeAction.DELETE_DOWNLOADS -> {
+                    val deleted = repository.deleteChapterDownloads(
+                        book.dbId,
+                        selected.map { it.dbId },
+                    )
+                    importMessage = "Deleted downloads for $deleted chapters"
+                }
+                ChapterRangeAction.DELETE_TRANSLATIONS -> {
+                    var renderedDeleted = 0
+                    var pageLoadFailures = 0
+                    if (!book.isLightNovel) {
+                        val entry = sourceCatalog.firstOrNull { it.id == book.sourceId }
+                        selected.forEach { chapter ->
+                            val content = when {
+                                book.sourceId == "local" ->
+                                    repository.loadLocalChapterContent(
+                                        book.dbId,
+                                        chapter.dbId,
+                                    )
+                                entry != null && chapter.url.isNotBlank() ->
+                                    repository.loadChapterContent(entry, chapter.url)
+                                else -> Result.failure(
+                                    IllegalStateException("Source is not installed"),
+                                )
+                            }
+                            val pages = (content.getOrNull()
+                                as? ChapterContent.MangaPages)
+                                ?.pages?.map { it.imageUrl }.orEmpty()
+                            if (pages.isEmpty()) {
+                                pageLoadFailures++
+                            } else {
+                                renderedDeleted += VisionPageTranslator
+                                    .deleteRenderedPages(
+                                        context = settingsStore.appContext,
+                                        pageUrls = pages,
+                                        settingsStore = settingsStore,
+                                        bookId = book.dbId,
+                                    )
+                            }
+                        }
+                    }
+                    val cachedDeleted = repository.deleteChapterTranslations(
+                        book.dbId,
+                        selected.map { it.dbId },
+                    )
+                    importMessage = buildString {
+                        append("Deleted translations for ${selected.size} chapters")
+                        append(" ($cachedDeleted cached, $renderedDeleted rendered pages)")
+                        if (pageLoadFailures > 0) {
+                            append("; $pageLoadFailures chapter page lists could not load")
+                        }
+                    }
+                }
+                ChapterRangeAction.TRANSLATE -> {
+                    importMessage = "Translating ${selected.size} chapters..."
+                    var translatedChapters = 0
+                    var failedChapters = 0
+                    var firstError: String? = null
+                    val entry = sourceCatalog.firstOrNull { it.id == book.sourceId }
+                    selected.forEach { chapter ->
+                        val contentResult = when {
+                            book.sourceId == "local" ->
+                                repository.loadLocalChapterContent(
+                                    book.dbId,
+                                    chapter.dbId,
+                                )
+                            entry != null && chapter.url.isNotBlank() ->
+                                repository.loadChapterContent(entry, chapter.url)
+                            else -> Result.failure(
+                                IllegalStateException(
+                                    "Source is not installed, reinstall it " +
+                                        "from Extensions to translate.",
+                                ),
+                            )
+                        }
+                        val content = contentResult.getOrNull()
+                        if (content == null) {
+                            failedChapters++
+                            if (firstError == null) {
+                                firstError = contentResult.exceptionOrNull()?.message
+                            }
+                            return@forEach
+                        }
+                        val chapterResult = runCatching {
+                            when (content) {
+                                is ChapterContent.MangaPages -> {
+                                    if (content.pages.isEmpty()) {
+                                        throw IllegalStateException(
+                                            "No pages returned for this chapter",
+                                        )
+                                    }
+                                    content.pages.forEach { page ->
+                                        VisionPageTranslator.translateCurrentPage(
+                                            context = settingsStore.appContext,
+                                            pageUrl = page.imageUrl,
+                                            settingsStore = settingsStore,
+                                            forceRetranslate = false,
+                                            bookId = book.dbId,
+                                            chapterId = chapter.dbId,
+                                        ).getOrThrow()
+                                    }
+                                }
+                                is ChapterContent.NovelHtml -> {
+                                    val paragraphs = htmlToParagraphs(content.html)
+                                    if (paragraphs.isEmpty()) {
+                                        throw IllegalStateException(
+                                            "No text returned for this chapter",
+                                        )
+                                    }
+                                    paragraphs.forEach { paragraph ->
+                                        repository.translate(
+                                            paragraph,
+                                            bookId = book.dbId,
+                                            chapterId = chapter.dbId,
+                                        ).getOrThrow()
+                                    }
+                                }
+                            }
+                        }
+                        chapterResult
+                            .onSuccess { translatedChapters++ }
+                            .onFailure { error ->
+                                failedChapters++
+                                if (firstError == null) firstError = error.message
+                            }
+                    }
+                    importMessage = buildString {
+                        append("Translated $translatedChapters of ")
+                        append("${selected.size} chapters")
+                        if (failedChapters > 0) {
+                            append(", $failedChapters failed")
+                            firstError?.let { append(": $it") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     BackHandler(enabled = currentRoute !is KagiriRoute.Tab) {
         currentRoute = when (currentRoute) {
             is KagiriRoute.SettingsAppearance,
@@ -442,6 +618,9 @@ private fun KagiriAppHost(
                         onOpenReader = { currentRoute = KagiriRoute.SettingsReader },
                         onOpenTracker = { currentRoute = KagiriRoute.SettingsTracker },
                         onOpenTranslation = { currentRoute = KagiriRoute.SettingsTranslation },
+                        onChapterRangeAction = { action, chapters ->
+                            applyChapterRangeAction(book, action, chapters)
+                        },
                         onOpenGlossary = { currentRoute = KagiriRoute.SettingsGlossary },
                         onOpenNetwork = { currentRoute = KagiriRoute.SettingsNetwork },
                         onOpenDataStorage = { currentRoute = KagiriRoute.SettingsDataStorage },
@@ -607,6 +786,14 @@ private fun KagiriAppHost(
             }
             is KagiriRoute.MangaReader -> MangaReaderScreen(
                 chapterTitle = route.chapterTitle,
+                bookTitle = books.firstOrNull { it.id == route.bookId }?.title ?: "",
+                chapters = books.firstOrNull { it.id == route.bookId }?.chapters
+                    ?: emptyList(),
+                onSelectChapter = { index ->
+                    val book = books.firstOrNull { it.id == route.bookId }
+                    val chapter = book?.chapters?.getOrNull(index)
+                    if (book != null && chapter != null) openReader(book, chapter)
+                },
                 pageUrls = (chapterContent as? ChapterContent.MangaPages)
                     ?.pages?.map { it.imageUrl } ?: emptyList(),
                 isLoading = chapterLoading,

@@ -89,6 +89,13 @@ class TranslationCacheStore(
     suspend fun deleteFinalsForBook(bookId: Long): Int =
         database.translationCacheDao().deleteFinalsForBook(bookId)
 
+    suspend fun deleteForChapters(bookId: Long, chapterIds: List<Long>): Int {
+        if (chapterIds.isEmpty()) return 0
+        val dao = database.translationCacheDao()
+        return dao.deleteFinalsForChapters(bookId, chapterIds) +
+            dao.deletePartialsForChapters(bookId, chapterIds)
+    }
+
     suspend fun clearAllFinals(): Int = database.translationCacheDao().clearAllFinals()
 
     suspend fun getPartial(unit: TranslationUnit, chunkIndex: Int): String? {

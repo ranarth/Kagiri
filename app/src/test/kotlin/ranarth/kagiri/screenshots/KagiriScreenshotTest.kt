@@ -10,6 +10,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import org.junit.Rule
@@ -201,6 +204,67 @@ class KagiriScreenshotTest {
 
     @Test
     fun bookDetailLight() = capture("book_detail_light", KagiriThemeMode.FROSTED_LIGHT) { BookDetail() }
+
+    @Test
+    fun selectChaptersOverlayDark() {
+        composeRule.setContent {
+            val overlayHostState = androidx.compose.runtime.remember {
+                KagiriOverlayHostState()
+            }
+            KagiriTheme(
+                themeMode = KagiriThemeMode.FROSTED_DARK,
+                glassBlurMode = GlassBlurMode.ON,
+            ) {
+                CompositionLocalProvider(
+                    LocalKagiriStrings provides EnglishStrings,
+                    LocalKagiriOverlayHost provides overlayHostState,
+                ) {
+                    KagiriAmbientBackdrop {
+                        KagiriContentHazeSource(modifier = Modifier.fillMaxSize()) {
+                            BookDetail()
+                        }
+                        KagiriOverlayHost(overlayHostState)
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Select").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        captureScreenRoboImage("select_chapters_overlay_dark.png")
+    }
+
+    @Test
+    fun chapterSelectedOverlayDark() {
+        composeRule.setContent {
+            val overlayHostState = androidx.compose.runtime.remember {
+                KagiriOverlayHostState()
+            }
+            KagiriTheme(
+                themeMode = KagiriThemeMode.FROSTED_DARK,
+                glassBlurMode = GlassBlurMode.ON,
+            ) {
+                CompositionLocalProvider(
+                    LocalKagiriStrings provides EnglishStrings,
+                    LocalKagiriOverlayHost provides overlayHostState,
+                ) {
+                    KagiriAmbientBackdrop {
+                        KagiriContentHazeSource(modifier = Modifier.fillMaxSize()) {
+                            BookDetail()
+                        }
+                        KagiriOverlayHost(overlayHostState)
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Chapter 14")
+            .performScrollTo()
+            .performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("1 chapter selected").assertExists()
+        captureScreenRoboImage("book_detail_chapter_selected_dark.png")
+    }
 
     @Test
     fun libraryImportOverlayDark() = importOverlay("library_import_overlay_dark", KagiriThemeMode.FROSTED_DARK)

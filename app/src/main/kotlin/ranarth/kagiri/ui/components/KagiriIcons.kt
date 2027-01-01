@@ -224,12 +224,43 @@ object KagiriIcons {
         }
     }
 
+    val Close: ImageVector by lazy {
+        strokeIcon("Close") {
+            stroke(this) {
+                moveTo(6f, 6f)
+                lineTo(18f, 18f)
+                moveTo(18f, 6f)
+                lineTo(6f, 18f)
+            }
+        }
+    }
+
     val Check: ImageVector by lazy {
         strokeIcon("Check") {
             stroke(this) {
                 moveTo(5f, 13f)
                 lineTo(10f, 18f)
                 lineTo(19f, 6f)
+            }
+        }
+    }
+
+    val CheckCircle: ImageVector by lazy {
+        strokeIcon("CheckCircle") {
+            stroke(this) {
+                moveTo(21f, 12f); arcTo(9f, 9f, 0f, true, true, 3f, 12f)
+                moveTo(3f, 12f); arcTo(9f, 9f, 0f, true, true, 21f, 12f)
+                moveTo(8.5f, 12.5f); lineTo(11f, 15f); lineTo(15.5f, 9.5f)
+            }
+        }
+    }
+
+    val MinusCircle: ImageVector by lazy {
+        strokeIcon("MinusCircle") {
+            stroke(this) {
+                moveTo(21f, 12f); arcTo(9f, 9f, 0f, true, true, 3f, 12f)
+                moveTo(3f, 12f); arcTo(9f, 9f, 0f, true, true, 21f, 12f)
+                moveTo(8f, 12f); lineTo(16f, 12f)
             }
         }
     }

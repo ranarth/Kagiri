@@ -2,7 +2,10 @@ package ranarth.kagiri.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,10 +16,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -42,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,12 +67,65 @@ import ranarth.kagiri.ui.SampleChapterUi
 import ranarth.kagiri.ui.components.KagiriBlurSource
 import ranarth.kagiri.ui.components.KagiriGlassDialogOverlay
 import ranarth.kagiri.ui.components.KagiriGlassSurface
+import ranarth.kagiri.ui.components.KagiriInWindowOverlay
 import ranarth.kagiri.ui.components.KagiriIcons
 import ranarth.kagiri.ui.theme.KagiriDimens
 import ranarth.kagiri.ui.theme.LocalKagiriColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+enum class ChapterRangeAction {
+    TRANSLATE,
+    DELETE_TRANSLATIONS,
+    DOWNLOAD,
+    DELETE_DOWNLOADS,
+    MARK_READ,
+    MARK_UNREAD,
+}
+
+internal fun chapterNumberValue(chapter: SampleChapterUi, fallbackIndex: Int): Double =
+    chapter.number.removePrefix("Ch. ").trim().toDoubleOrNull()
+        ?: Regex("""\d+(?:\.\d+)?""").find(chapter.title)?.value?.toDoubleOrNull()
+        ?: (fallbackIndex + 1).toDouble()
+
+internal fun chaptersInRange(
+    chapters: List<SampleChapterUi>,
+    from: Double,
+    to: Double,
+): List<SampleChapterUi> {
+    if (!from.isFinite() || !to.isFinite() || from > to) return emptyList()
+    return chapters.withIndex()
+        .filter { (index, chapter) ->
+            chapterNumberValue(chapter, index) in from..to
+        }
+        .map { it.value }
+}
+
+internal fun formatChapterRangeValue(value: Double): String =
+    if (value % 1.0 == 0.0) value.toInt().toString() else value.toString()
+
+internal fun chapterSelectionKey(chapter: SampleChapterUi): String =
+    listOf(
+        chapter.dbId.toString(),
+        chapter.url,
+        chapter.number,
+        chapter.title,
+    ).joinToString("|")
+
+internal fun toggleChapterSelection(
+    selectedKeys: Set<String>,
+    chapter: SampleChapterUi,
+): Set<String> {
+    val key = chapterSelectionKey(chapter)
+    return if (key in selectedKeys) selectedKeys - key else selectedKeys + key
+}
+
+internal fun selectedChaptersInBookOrder(
+    chapters: List<SampleChapterUi>,
+    selectedKeys: Set<String>,
+): List<SampleChapterUi> =
+    chapters.filter { chapterSelectionKey(it) in selectedKeys }
 
 @Composable
 fun BookDetailScreen(
@@ -75,6 +135,7 @@ fun BookDetailScreen(
     onDownloadChapter: (SampleChapterUi) -> Unit,
     onRemoveFromLibrary: () -> Unit = {},
     onMarkChaptersRead: (List<SampleChapterUi>, Boolean) -> Unit = { _, _ -> },
+    onChapterRangeAction: (ChapterRangeAction, List<SampleChapterUi>) -> Unit = { _, _ -> },
     onOpenGlossary: () -> Unit = {},
     onRefreshChapters: (() -> Unit)? = null,
     rating: Float? = null,
@@ -129,8 +190,13 @@ fun BookDetailScreen(
     var chapterFilter by remember { mutableStateOf("All") }
     var chapterQuery by remember { mutableStateOf("") }
     var newestFirst by remember { mutableStateOf(true) }
-    var selectionMode by remember { mutableStateOf(false) }
-    var selectedChapterIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var showSelectChapters by remember { mutableStateOf(false) }
+    var chapterSelectionMode by remember(book.title, book.source) {
+        mutableStateOf(false)
+    }
+    var selectedChapterKeys by remember(book.title, book.source) {
+        mutableStateOf<Set<String>>(emptySet())
+    }
     var showTools by remember { mutableStateOf(false) }
     var synopsisExpanded by remember { mutableStateOf(false) }
     var showGlossaryOverlay by remember { mutableStateOf(false) }
@@ -155,6 +221,14 @@ fun BookDetailScreen(
             chapter.number.contains(chapterQuery, ignoreCase = true)
         matchesFilter && matchesQuery
     }
+    val selectedChapters = selectedChaptersInBookOrder(
+        book.chapters,
+        selectedChapterKeys,
+    )
+    BackHandler(enabled = chapterSelectionMode) {
+        chapterSelectionMode = false
+        selectedChapterKeys = emptySet()
+    }
     val continueChapter = book.chapters.firstOrNull { !it.isRead }
         ?: book.chapters.lastOrNull()
     val hasReadingProgress = book.lastReadAt > 0L || book.progressPercent > 0 ||
@@ -170,7 +244,7 @@ fun BookDetailScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 48.dp),
+        contentPadding = PaddingValues(bottom = if (chapterSelectionMode) 264.dp else 48.dp),
     ) {
         item {
             Box(modifier = Modifier.fillMaxWidth()) {
@@ -184,10 +258,11 @@ fun BookDetailScreen(
                         model = book.coverUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        alpha = if (colors.isDark) 0.92f else 0.88f,
                         modifier = Modifier
                             .fillMaxSize()
-                            .scale(1.15f)
-                            .blur(22.dp),
+                            .scale(1.06f)
+                            .blur(9.dp),
                     )
                 } else {
                     Box(
@@ -209,11 +284,21 @@ fun BookDetailScreen(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(
-                                    colors.backgroundDeep.copy(alpha = 0.25f),
-                                    colors.backgroundDeep.copy(alpha = 0.55f),
-                                    colors.backgroundDeep,
-                                ),
+                                colorStops = if (colors.isDark) {
+                                    arrayOf(
+                                        0f to colors.backgroundDeep.copy(alpha = 0.18f),
+                                        0.45f to colors.backgroundDeep.copy(alpha = 0.42f),
+                                        0.78f to colors.backgroundDeep.copy(alpha = 0.86f),
+                                        1f to colors.backgroundDeep,
+                                    )
+                                } else {
+                                    arrayOf(
+                                        0f to colors.backgroundDeep.copy(alpha = 0.30f),
+                                        0.45f to colors.backgroundDeep.copy(alpha = 0.58f),
+                                        0.78f to colors.backgroundDeep.copy(alpha = 0.92f),
+                                        1f to colors.backgroundDeep,
+                                    )
+                                },
                             ),
                         ),
                 )
@@ -684,57 +769,11 @@ fun BookDetailScreen(
                         }
                         Spacer(Modifier.weight(1f))
                         FilterPill(
-                            label = if (selectionMode) strings.done else strings.select,
-                            selected = selectionMode,
+                            label = strings.select,
+                            selected = false,
                             icon = KagiriIcons.Check,
-                            onClick = {
-                                selectionMode = !selectionMode
-                                if (!selectionMode) selectedChapterIds = emptySet()
-                            },
+                            onClick = { showSelectChapters = true },
                         )
-                    }
-                    if (selectionMode && selectedChapterIds.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterPill(
-                                label = strings.markRead,
-                                selected = false,
-                                onClick = {
-                                    onMarkChaptersRead(
-                                        book.chapters.filter {
-                                            it.dbId in selectedChapterIds
-                                        },
-                                        true,
-                                    )
-                                    selectedChapterIds = emptySet()
-                                    selectionMode = false
-                                },
-                            )
-                            FilterPill(
-                                label = strings.markUnread,
-                                selected = false,
-                                onClick = {
-                                    onMarkChaptersRead(
-                                        book.chapters.filter {
-                                            it.dbId in selectedChapterIds
-                                        },
-                                        false,
-                                    )
-                                    selectedChapterIds = emptySet()
-                                    selectionMode = false
-                                },
-                            )
-                            FilterPill(
-                                label = strings.download,
-                                selected = false,
-                                onClick = {
-                                    book.chapters.filter {
-                                        it.dbId in selectedChapterIds
-                                    }.forEach(onDownloadChapter)
-                                    selectedChapterIds = emptySet()
-                                    selectionMode = false
-                                },
-                            )
-                        }
                     }
                     if (visibleChapters.isEmpty()) {
                         Text(
@@ -755,19 +794,23 @@ fun BookDetailScreen(
                         }
                         ChapterRow(
                             chapter = chapter,
-                            selectionMode = selectionMode,
-                            selected = chapter.dbId in selectedChapterIds,
+                            selectionMode = chapterSelectionMode,
+                            selected = chapterSelectionKey(chapter) in
+                                selectedChapterKeys,
                             onClick = {
-                                if (selectionMode) {
-                                    selectedChapterIds =
-                                        if (chapter.dbId in selectedChapterIds) {
-                                            selectedChapterIds - chapter.dbId
-                                        } else {
-                                            selectedChapterIds + chapter.dbId
-                                        }
+                                if (chapterSelectionMode) {
+                                    selectedChapterKeys = toggleChapterSelection(
+                                        selectedChapterKeys,
+                                        chapter,
+                                    )
                                 } else {
                                     onReadChapter(chapter)
                                 }
+                            },
+                            onLongClick = {
+                                chapterSelectionMode = true
+                                selectedChapterKeys = selectedChapterKeys +
+                                    chapterSelectionKey(chapter)
                             },
                             onDownload = { onDownloadChapter(chapter) },
                         )
@@ -777,6 +820,47 @@ fun BookDetailScreen(
         }
     }
 
+    if (chapterSelectionMode) {
+        KagiriInWindowOverlay {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 16.dp),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                ChapterSelectionPanel(
+                    selectedCount = selectedChapters.size,
+                    onClose = {
+                        chapterSelectionMode = false
+                        selectedChapterKeys = emptySet()
+                    },
+                    onSelectAll = {
+                        selectedChapterKeys = selectedChapterKeys +
+                            visibleChapters.map(::chapterSelectionKey)
+                    },
+                    onClear = { selectedChapterKeys = emptySet() },
+                    onAction = { action ->
+                        if (selectedChapters.isNotEmpty()) {
+                            onChapterRangeAction(action, selectedChapters)
+                            chapterSelectionMode = false
+                            selectedChapterKeys = emptySet()
+                        }
+                    },
+                )
+            }
+        }
+    }
+    if (showSelectChapters) {
+        SelectChaptersOverlay(
+            chapters = book.chapters,
+            onDismiss = { showSelectChapters = false },
+            onApply = { action, chapters ->
+                showSelectChapters = false
+                onChapterRangeAction(action, chapters)
+            },
+        )
+    }
     if (showGlossaryOverlay) {
         BookGlossaryOverlay(
             book = book,
@@ -808,12 +892,14 @@ fun BookDetailScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChapterRow(
     chapter: SampleChapterUi,
-    selectionMode: Boolean,
-    selected: Boolean,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     onDownload: () -> Unit,
 ) {
     val colors = LocalKagiriColors.current
@@ -832,10 +918,58 @@ private fun ChapterRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 9.dp),
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (selectionMode && selected) {
+                    colors.cyan.copy(alpha = 0.12f)
+                } else {
+                    Color.Transparent
+                },
+            )
+            .border(
+                0.75.dp,
+                if (selectionMode && selected) {
+                    colors.cyan.copy(alpha = 0.35f)
+                } else {
+                    Color.Transparent
+                },
+                RoundedCornerShape(8.dp),
+            )
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(
+                horizontal = if (selectionMode && selected) 12.dp else 8.dp,
+                vertical = if (selectionMode) 12.dp else 9.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selectionMode) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) colors.cyan else Color.Transparent)
+                    .border(
+                        if (selected) 0.dp else 2.dp,
+                        if (selected) {
+                            Color.Transparent
+                        } else {
+                            colors.onSurface.copy(alpha = 0.40f)
+                        },
+                        CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        KagiriIcons.Check,
+                        contentDescription = null,
+                        tint = colors.backgroundDeep,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+        }
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -869,16 +1003,6 @@ private fun ChapterRow(
         }
         Spacer(Modifier.width(8.dp))
         when {
-            selectionMode -> Icon(
-                KagiriIcons.Check,
-                contentDescription = null,
-                tint = if (selected) {
-                    colors.cyan
-                } else {
-                    colors.onSurfaceVariant.copy(alpha = 0.35f)
-                },
-                modifier = Modifier.size(19.dp),
-            )
             chapter.isRead -> Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1113,11 +1237,12 @@ private fun OverlayTextField(
     onValueChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
+    keyboardType: KeyboardType = KeyboardType.Text,
 ) {
     val colors = LocalKagiriColors.current
     Box(
         modifier = modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = if (immediateStyle) 44.dp else 40.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(colors.glassSurface)
             .border(0.75.dp, colors.glassBorder, RoundedCornerShape(14.dp))
@@ -1139,8 +1264,356 @@ private fun OverlayTextField(
             singleLine = true,
             textStyle = TextStyle(color = colors.onSurface, fontSize = 13.sp),
             cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.cyan),
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+
+@Composable
+private fun ChapterSelectionPanel(
+    selectedCount: Int,
+    onClose: () -> Unit,
+    onSelectAll: () -> Unit,
+    onClear: () -> Unit,
+    onAction: (ChapterRangeAction) -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    val strings = LocalKagiriStrings.current
+    KagiriGlassSurface(
+        modifier = Modifier
+            .widthIn(max = 362.dp)
+            .fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        contentPadding = PaddingValues(16.dp),
+        borderWidth = 1.dp,
+        blurSource = KagiriBlurSource.CONTENT,
+        blurRadius = 24.dp,
+        tintAlpha = 0.28f,
+        frostingAlphaFactor = 0.18f,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    KagiriIcons.Close,
+                    contentDescription = strings.close,
+                    tint = colors.onSurface,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onClose)
+                        .padding(5.dp),
+                )
+                Text(
+                    text = "$selectedCount " + if (selectedCount == 1) {
+                        strings.chapterSelected
+                    } else {
+                        strings.chaptersSelected
+                    },
+                    color = colors.onSurface,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    strings.selectAll,
+                    color = colors.cyan,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 50))
+                        .clickable(onClick = onSelectAll)
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                )
+                Text(
+                    strings.clear,
+                    color = colors.cyan,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 50))
+                        .clickable(onClick = onClear)
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.75.dp)
+                    .background(colors.onSurface.copy(alpha = 0.12f)),
+            )
+            ChapterActionGrid(
+                selectedAction = null,
+                enabled = selectedCount > 0,
+                immediateStyle = true,
+                onAction = onAction,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChapterActionGrid(
+    selectedAction: ChapterRangeAction?,
+    enabled: Boolean = true,
+    immediateStyle: Boolean = false,
+    onAction: (ChapterRangeAction) -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    val strings = LocalKagiriStrings.current
+    val actions = listOf(
+        ChapterRangeAction.TRANSLATE to
+            (strings.translate to KagiriIcons.Translate),
+        ChapterRangeAction.DELETE_TRANSLATIONS to
+            (strings.deleteTranslations to KagiriIcons.Trash),
+        ChapterRangeAction.DOWNLOAD to
+            (strings.download to KagiriIcons.Download),
+        ChapterRangeAction.DELETE_DOWNLOADS to
+            (strings.deleteDownloads to KagiriIcons.Trash),
+        ChapterRangeAction.MARK_READ to
+            (strings.markRead to KagiriIcons.CheckCircle),
+        ChapterRangeAction.MARK_UNREAD to
+            (strings.markUnread to KagiriIcons.MinusCircle),
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(if (immediateStyle) 10.dp else 10.dp)) {
+        actions.chunked(2).forEach { rowActions ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                rowActions.forEach { (candidate, labelAndIcon) ->
+                    val (label, icon) = labelAndIcon
+                    val isSelected = selectedAction == candidate
+                    val destructive = candidate ==
+                        ChapterRangeAction.DELETE_TRANSLATIONS ||
+                        candidate == ChapterRangeAction.DELETE_DOWNLOADS
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(percent = 50))
+                            .background(
+                                when {
+                                    isSelected -> Brush.horizontalGradient(
+                                        listOf(
+                                            colors.cyan.copy(alpha = 0.55f),
+                                            colors.primary,
+                                        ),
+                                    )
+                                    immediateStyle && destructive ->
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                colors.danger.copy(alpha = 0.10f),
+                                                colors.danger.copy(alpha = 0.10f),
+                                            ),
+                                        )
+                                    immediateStyle -> Brush.horizontalGradient(
+                                        listOf(
+                                            colors.onSurface.copy(alpha = 0.06f),
+                                            colors.onSurface.copy(alpha = 0.06f),
+                                        ),
+                                    )
+                                    else -> Brush.horizontalGradient(
+                                        listOf(
+                                            colors.glassSurface,
+                                            colors.glassSurface,
+                                        ),
+                                    )
+                                },
+                            )
+                            .border(
+                                0.75.dp,
+                                when {
+                                    isSelected -> colors.cyan.copy(alpha = 0.65f)
+                                    immediateStyle && destructive ->
+                                        colors.danger.copy(alpha = 0.30f)
+                                    immediateStyle &&
+                                        candidate != ChapterRangeAction.MARK_UNREAD ->
+                                        colors.cyan.copy(alpha = 0.40f)
+                                    immediateStyle ->
+                                        colors.onSurface.copy(alpha = 0.22f)
+                                    else -> colors.glassBorder
+                                },
+                                RoundedCornerShape(percent = 50),
+                            )
+                            .clickable(enabled = enabled) { onAction(candidate) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    ) {
+                        Icon(
+                            icon,
+                            contentDescription = null,
+                            tint = when {
+                                !enabled -> colors.onSurfaceVariant.copy(alpha = 0.45f)
+                                isSelected -> Color(0xFFF5F7FF)
+                                destructive -> colors.danger.copy(alpha = 0.85f)
+                                immediateStyle -> colors.cyan
+                                else -> colors.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            label,
+                            color = when {
+                                !enabled -> colors.onSurfaceVariant.copy(alpha = 0.45f)
+                                isSelected -> Color(0xFFF5F7FF)
+                                destructive -> colors.danger
+                                else -> colors.onSurface
+                            },
+                            fontSize = if (immediateStyle && destructive) 12.sp else 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectChaptersOverlay(
+    chapters: List<SampleChapterUi>,
+    onDismiss: () -> Unit,
+    onApply: (ChapterRangeAction, List<SampleChapterUi>) -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    val strings = LocalKagiriStrings.current
+    val numbers = remember(chapters) {
+        chapters.mapIndexed { index, chapter -> chapterNumberValue(chapter, index) }
+    }
+    var fromText by remember(chapters) {
+        mutableStateOf(formatChapterRangeValue(numbers.minOrNull() ?: 1.0))
+    }
+    var toText by remember(chapters) {
+        mutableStateOf(formatChapterRangeValue(numbers.maxOrNull() ?: 1.0))
+    }
+    var action by remember { mutableStateOf(ChapterRangeAction.MARK_READ) }
+    val from = fromText.trim().toDoubleOrNull()
+    val to = toText.trim().toDoubleOrNull()
+    val rangeValid = from != null && to != null && from.isFinite() &&
+        to.isFinite() && from <= to
+    val selected = if (rangeValid) {
+        chaptersInRange(chapters, from!!, to!!)
+    } else {
+        emptyList()
+    }
+    val error = when {
+        !rangeValid -> strings.invalidChapterRange
+        selected.isEmpty() -> strings.noChaptersInRange
+        else -> null
+    }
+
+    KagiriGlassDialogOverlay(onDismiss = onDismiss) {
+        KagiriGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            contentPadding = PaddingValues(18.dp),
+            borderWidth = 1.dp,
+            blurSource = KagiriBlurSource.CONTENT,
+            blurRadius = 24.dp,
+            tintAlpha = 0.52f,
+            frostingAlphaFactor = 0.25f,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        strings.selectChapters,
+                        color = colors.onSurface,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        strings.selectChaptersHint,
+                        color = colors.onSurfaceVariant,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            strings.fromChapterNo,
+                            color = colors.onSurfaceVariant,
+                            fontSize = 11.sp,
+                        )
+                        OverlayTextField(
+                            value = fromText,
+                            onValueChange = { value ->
+                                fromText = value.filter {
+                                    it.isDigit() || it == '.'
+                                }
+                            },
+                            placeholder = "1",
+                            keyboardType = KeyboardType.Decimal,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            strings.toChapterNo,
+                            color = colors.onSurfaceVariant,
+                            fontSize = 11.sp,
+                        )
+                        OverlayTextField(
+                            value = toText,
+                            onValueChange = { value ->
+                                toText = value.filter {
+                                    it.isDigit() || it == '.'
+                                }
+                            },
+                            placeholder = "1",
+                            keyboardType = KeyboardType.Decimal,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                Text(
+                    strings.action,
+                    color = colors.onSurfaceVariant,
+                    fontSize = 11.sp,
+                )
+                ChapterActionGrid(
+                    selectedAction = action,
+                    onAction = { action = it },
+                )
+                error?.let {
+                    Text(
+                        it,
+                        color = colors.danger,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OverlaySecondaryButton(
+                        label = strings.close,
+                        modifier = Modifier.weight(1f),
+                        onClick = onDismiss,
+                    )
+                    OverlayPrimaryButton(
+                        label = strings.apply,
+                        enabled = error == null,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        onApply(action, selected)
+                    }
+                }
+            }
+        }
     }
 }
 

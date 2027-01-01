@@ -205,6 +205,20 @@ data class KagiriStrings(
     val deviceStorage: String,
     val noTitlesReturned: String,
     val couldNotLoad: String,
+    val selectChapters: String,
+    val selectChaptersHint: String,
+    val fromChapterNo: String,
+    val toChapterNo: String,
+    val action: String,
+    val translate: String,
+    val deleteTranslations: String,
+    val deleteDownloads: String,
+    val apply: String,
+    val invalidChapterRange: String,
+    val noChaptersInRange: String,
+    val chapterSelected: String,
+    val chaptersSelected: String,
+    val selectAll: String,
 )
 
 val EnglishStrings = KagiriStrings(
@@ -408,6 +422,20 @@ val EnglishStrings = KagiriStrings(
     deviceStorage = "Device storage",
     noTitlesReturned = "No titles returned by",
     couldNotLoad = "Could not load",
+    selectChapters = "Select chapters",
+    selectChaptersHint = "Set a chapter range and one action \u2014 no need to tap chapters one by one",
+    fromChapterNo = "From chapter \u2116",
+    toChapterNo = "To chapter \u2116",
+    action = "Action",
+    translate = "Translate",
+    deleteTranslations = "Delete translations",
+    deleteDownloads = "Delete downloads",
+    apply = "Apply",
+    invalidChapterRange = "Enter a valid range, with From not after To.",
+    noChaptersInRange = "No chapters fall in that range.",
+    chapterSelected = "chapter selected",
+    chaptersSelected = "chapters selected",
+    selectAll = "Select all",
 )
 
 val IndonesianStrings = KagiriStrings(
@@ -611,6 +639,20 @@ val IndonesianStrings = KagiriStrings(
     deviceStorage = "Penyimpanan perangkat",
     noTitlesReturned = "Tidak ada judul dari",
     couldNotLoad = "Tidak dapat memuat",
+    selectChapters = "Pilih bab",
+    selectChaptersHint = "Atur rentang bab dan satu aksi \u2014 tidak perlu mengetuk bab satu per satu",
+    fromChapterNo = "Dari bab \u2116",
+    toChapterNo = "Sampai bab \u2116",
+    action = "Aksi",
+    translate = "Terjemahkan",
+    deleteTranslations = "Hapus terjemahan",
+    deleteDownloads = "Hapus unduhan",
+    apply = "Terapkan",
+    invalidChapterRange = "Masukkan rentang yang valid, Dari tidak boleh setelah Sampai.",
+    noChaptersInRange = "Tidak ada bab dalam rentang itu.",
+    chapterSelected = "bab dipilih",
+    chaptersSelected = "bab dipilih",
+    selectAll = "Pilih semua",
 )
 
 fun kagiriStringsFor(language: String): KagiriStrings =

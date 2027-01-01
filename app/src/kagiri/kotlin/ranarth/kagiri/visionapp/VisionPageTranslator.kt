@@ -135,6 +135,61 @@ object VisionPageTranslator {
         }
     }
 
+    suspend fun deleteRenderedPages(
+        context: Context,
+        pageUrls: List<String>,
+        settingsStore: KagiriSettingsStore,
+        bookId: Long? = null,
+    ): Int = withContext(Dispatchers.IO) {
+        if (pageUrls.isEmpty()) return@withContext 0
+        val appContext = context.applicationContext
+        val database = (appContext as? KagiriApplication)?.database
+        val glossaryTerms = runCatching {
+            if (bookId != null) {
+                database?.glossaryDao()?.getEffectiveForBook(bookId)
+            } else {
+                database?.glossaryDao()?.getEffectiveForBook(0L)
+                    ?.filter { it.bookId == null }
+            }
+        }.getOrNull().orEmpty()
+        val glossaryFingerprint = glossaryTerms
+            .sortedWith(
+                compareByDescending<ranarth.kagiri.data.db.GlossaryEntryEntity> {
+                    it.bookId != null
+                }.thenBy { it.sourceTerm },
+            )
+            .joinToString("\u0000") { term ->
+                listOf(term.sourceTerm, term.targetTerm, term.caseSensitive.toString())
+                    .joinToString("\u0001")
+            }
+            .hashCode()
+            .toString()
+        val configuredSource = settingsStore.translationSourceLang.trim().lowercase()
+        val sourceLanguages = (
+            listOf(configuredSource, "ja", "ko", "zh", "en", "id")
+                .filter { it.isNotBlank() && it != "auto" }
+            ).distinct()
+        val targetLanguage = settingsStore.translationTargetLang.trim().ifBlank { "id" }
+        val cache = RenderedPageCache(
+            File(appContext.cacheDir, KagiriVision.RENDERED_CACHE_DIR_NAME),
+        )
+        var deleted = 0
+        pageUrls.distinct().forEach { pageUrl ->
+            sourceLanguages.forEach { sourceLanguage ->
+                val cacheKey = listOf(
+                    pageUrl,
+                    sourceLanguage,
+                    targetLanguage,
+                    settingsStore.translationProvider,
+                    bookId?.toString() ?: "global",
+                    glossaryFingerprint,
+                ).joinToString("|")
+                if (cache.delete(cacheKey)) deleted++
+            }
+        }
+        deleted
+    }
+
     private fun loadPageBitmap(
         context: Context,
         pageUrl: String,

@@ -593,6 +593,35 @@ class KagiriRepository(
         database.downloadQueueDao().remove(id)
     }
 
+    suspend fun deleteChapterDownloads(bookId: Long, chapterIds: List<Long>): Int {
+        val ids = chapterIds.filter { it != 0L }.distinct()
+        if (bookId == 0L || ids.isEmpty()) return 0
+        ids.forEach { chapterId ->
+            database.downloadControlDao().getByChapterId(chapterId)?.let { item ->
+                if (item.status != DownloadQueueEntity.DownloadStatus.COMPLETED &&
+                    item.status != DownloadQueueEntity.DownloadStatus.CANCELLED
+                ) {
+                    downloadControl.cancel(item.id, deleteFiles = false)
+                }
+            }
+            File(appContext.filesDir, "downloads/$bookId/$chapterId")
+                .deleteRecursively()
+            database.chapterDao().markDownloaded(
+                chapterId,
+                false,
+                System.currentTimeMillis(),
+            )
+        }
+        database.downloadControlDao().deleteByChapterIds(ids)
+        return ids.size
+    }
+
+    suspend fun deleteChapterTranslations(bookId: Long, chapterIds: List<Long>): Int =
+        translationCache.deleteForChapters(
+            bookId,
+            chapterIds.filter { it != 0L }.distinct(),
+        )
+
     suspend fun clearCompletedDownloads() {
         database.downloadQueueDao()
             .clearByStatus(DownloadQueueEntity.DownloadStatus.COMPLETED)
