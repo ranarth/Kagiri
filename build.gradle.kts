@@ -6,6 +6,7 @@ plugins {
     alias(libs.plugins.roborazzi) apply false
 }
 
+println("::warning title=Root evaluated::ok")
 gradle.buildFinished {
     val failure = result.failure
     if (failure != null) {
