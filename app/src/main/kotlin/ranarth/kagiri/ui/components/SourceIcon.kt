@@ -18,7 +18,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
 import coil3.compose.SubcomposeAsyncImage
+import coil3.request.ImageRequest
+import coil3.request.maxBitmapSize
+import coil3.size.Precision
+import coil3.size.Scale
+import coil3.size.Size
 import ranarth.kagiri.ui.theme.KagiriDisplayFontFamily
 import ranarth.kagiri.ui.theme.LocalKagiriColors
 
@@ -43,8 +49,16 @@ fun SourceIcon(
         if (iconUrl.isNullOrBlank()) {
             SourceIconFallback(name, size)
         } else {
+            val iconPx = with(LocalDensity.current) { size.roundToPx() }
             SubcomposeAsyncImage(
-                model = iconUrl,
+                model = ImageRequest.Builder(
+                    androidx.compose.ui.platform.LocalContext.current,
+                ).data(iconUrl)
+                    .size(Size(iconPx, iconPx))
+                    .scale(Scale.FILL)
+                    .precision(Precision.EXACT)
+                    .maxBitmapSize(Size(iconPx, iconPx))
+                    .build(),
                 contentDescription = name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -62,15 +76,13 @@ private fun SourceIconFallback(name: String, size: Dp) {
         modifier = Modifier
             .fillMaxSize()
             .background(
-                colors.solidInLight(
-                    Brush.linearGradient(listOf(colors.secondaryContainer, colors.primary)),
-                ),
+                if (colors.isDark) colors.contentSurfaceElevated else Color(0xFFDCE3EC),
             ),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             name.take(1).uppercase().ifBlank { "?" },
-            color = Color(0xFFF5F7FF),
+            color = colors.onSurfaceVariant,
             fontFamily = KagiriDisplayFontFamily,
             fontSize = (size.value * 0.42f).sp,
             lineHeight = (size.value * 0.42f).sp,

@@ -44,6 +44,62 @@ class LuaSourceRuntimeTest {
         return "http://127.0.0.1:${server.localPort}"
     }
 
+
+    private fun serveBytes(
+        responses: List<ByteArray>,
+        contentType: String,
+        captured: MutableList<String>,
+    ): String {
+        val server = ServerSocket(0)
+        thread(isDaemon = true) {
+            server.use { socket ->
+                for (body in responses) {
+                    socket.accept().use { client ->
+                        val input = client.getInputStream().buffered()
+                        val header = StringBuilder()
+                        var contentLength = 0
+                        while (true) {
+                            val line = buildString {
+                                while (true) {
+                                    val b = input.read()
+                                    if (b < 0 || b == '\n'.code) break
+                                    if (b != '\r'.code) append(b.toChar())
+                                }
+                            }
+                            if (line.isEmpty()) break
+                            header.append(line).append('\n')
+                            if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                contentLength =
+                                    line.substringAfter(':').trim().toIntOrNull() ?: 0
+                            }
+                        }
+                        val requestBody = ByteArray(contentLength)
+                        var read = 0
+                        while (read < contentLength) {
+                            val n = input.read(requestBody, read, contentLength - read)
+                            if (n < 0) break
+                            read += n
+                        }
+                        synchronized(captured) {
+                            captured += header.toString() +
+                                String(requestBody, Charsets.ISO_8859_1)
+                        }
+                        client.getOutputStream().apply {
+                            write(
+                                ("HTTP/1.1 200 OK\r\nContent-Type: $contentType\r\n" +
+                                    "Content-Length: ${body.size}\r\n" +
+                                    "Connection: close\r\n\r\n").toByteArray(),
+                            )
+                            write(body)
+                            flush()
+                        }
+                    }
+                }
+            }
+        }
+        return "http://127.0.0.1:${server.localPort}"
+    }
+
     private fun runtime(script: String): LuaSourceRuntime {
         val dir = Files.createTempDirectory("kagiri-lua").toFile()
         val file = File(dir, "fixture.lua").apply { writeText(script) }
@@ -137,5 +193,55 @@ class LuaSourceRuntimeTest {
             runBlocking { runtime.popular(1) }
         }
         assertTrue(error.message.orEmpty().contains("HTTP 403"))
+    }
+
+    @Test
+    fun gbkSiteDecodesAndSearchPostsGbkBytes() = runBlocking {
+        val gbk = charset("GBK")
+        val page = "<html><body><a class=\"t\" href=\"/book/1\">"
+            .toByteArray(Charsets.US_ASCII) +
+            "飘天文学".toByteArray(gbk) +
+            "</a></body></html>".toByteArray(Charsets.US_ASCII)
+        val captured = mutableListOf<String>()
+        // No charset in the header and no <meta>: plugin declaration and
+        // the per-call charset are the only signals.
+        val base = serveBytes(listOf(page, page), "text/html", captured)
+        val runtime = runtime(
+            """
+            local info = {
+                id = "fixture",
+                charset = "GBK",
+            }
+            local function parse(body)
+                local items = {}
+                for i, el in ipairs(html_select(body, "a.t")) do
+                    items[#items + 1] = {
+                        title = string_clean(el.text),
+                        url = url_resolve("$base/", el.href),
+                    }
+                end
+                return { items = items, hasNext = false }
+            end
+            function getCatalogList(page)
+                local res = http_get("$base/list")
+                if res.charset ~= "GBK" then error("charset " .. tostring(res.charset)) end
+                return parse(res.body)
+            end
+            function getCatalogSearch(page, query)
+                local res = http_post(
+                    "$base/search",
+                    "searchkey=" .. url_encode(query, "GBK"),
+                    nil,
+                    "GBK"
+                )
+                return parse(res.body)
+            end
+            """.trimIndent(),
+        )
+        assertEquals("飘天文学", runtime.popular(1).items.single().title)
+        assertEquals("飘天文学", runtime.search("飘天", 1).items.single().title)
+        val post = synchronized(captured) { captured[1] }
+        assertTrue(post, post.contains("searchkey=%C6%AE%CC%EC"))
+        assertTrue(post, post.contains("charset=GBK", ignoreCase = true))
     }
 }

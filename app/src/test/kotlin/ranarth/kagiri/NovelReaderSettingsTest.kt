@@ -19,6 +19,8 @@ import ranarth.kagiri.core.encodeNovelStyle
 import ranarth.kagiri.core.encodeNovelTranslationOverride
 import ranarth.kagiri.core.encodeNovelTts
 import ranarth.kagiri.core.updatedRecentLanguagePairs
+import ranarth.kagiri.core.TranslationLanguages
+import ranarth.kagiri.core.normalizeTranslationLanguageCode
 import ranarth.kagiri.core.NovelBlock
 import ranarth.kagiri.ui.screens.novelPages
 
@@ -95,6 +97,15 @@ class NovelReaderSettingsTest {
         )
         assertEquals(listOf("ja" to "id", "en" to "id"), updated)
         assertEquals(updated, decodeLanguagePairs(encodeLanguagePairs(updated)))
+    }
+
+    @Test
+    fun languageCatalogIsFullAndCodesNormalize() {
+        assertEquals(32, TranslationLanguages.size)
+        assertEquals("ja", normalizeTranslationLanguageCode("jp"))
+        assertEquals("zh", normalizeTranslationLanguageCode("zh-CN"))
+        assertEquals("id", normalizeTranslationLanguageCode("in"))
+        assertEquals("auto", normalizeTranslationLanguageCode(""))
     }
 
     @Test

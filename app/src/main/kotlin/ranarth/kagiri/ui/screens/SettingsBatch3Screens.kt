@@ -31,7 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -87,7 +86,9 @@ import ranarth.kagiri.core.normalizeAutoscrollSpeedDpPerSec
 import ranarth.kagiri.core.LibraryCardStyle
 import ranarth.kagiri.core.normalizeLibraryColumns
 import ranarth.kagiri.core.scheduleUpdatesCheck
+import ranarth.kagiri.ui.components.BoundedAsyncImage
 import ranarth.kagiri.ui.components.KagiriGlassBottomSheetOverlay
+import ranarth.kagiri.ui.components.kagiriSliderColors
 import ranarth.kagiri.ui.components.KagiriSwitch
 import ranarth.kagiri.ui.components.kagiriSwitchColors
 import ranarth.kagiri.ui.components.KagiriGlassSurface
@@ -164,11 +165,7 @@ private fun ScaleSlider(label: String, percent: Int, onChange: (Int) -> Unit) {
             onValueChange = { onChange((it / 5f).toInt() * 5) },
             valueRange = 50f..150f,
             steps = 19,
-            colors = SliderDefaults.colors(
-                thumbColor = Color(0xFFF5F7FF),
-                activeTrackColor = colors.indigo,
-                inactiveTrackColor = colors.glassBorder,
-            ),
+            colors = kagiriSliderColors(),
         )
     }
 }
@@ -240,7 +237,7 @@ fun AppearanceSettingsScreen(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(colors.primary.copy(alpha = 0.28f)),
+                                    .background(if (colors.isDark) colors.contentSurfaceElevated else colors.primary.copy(alpha = 0.28f)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(KagiriIcons.Globe, contentDescription = null, tint = colors.cyan, modifier = Modifier.size(20.dp))
@@ -274,12 +271,6 @@ fun AppearanceSettingsScreen(
                                     }
                                 }
                             }
-                            Text(
-                                tr("Interface language applies immediately."),
-                                color = colors.onSurfaceVariant,
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
                         }
                     }
                 }
@@ -313,7 +304,7 @@ fun AppearanceSettingsScreen(
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             items(KagiriThemeMode.entries) { mode ->
                                 ThemePreviewCard(
-                                    label = when (mode) { KagiriThemeMode.FROSTED_DARK -> "iOS Liquid Glass Dark"; KagiriThemeMode.FROSTED_LIGHT -> "iOS Frosted Glass"; KagiriThemeMode.SYSTEM -> tr("System") },
+                                    label = tr(mode.label),
                                     dark = mode != KagiriThemeMode.FROSTED_LIGHT,
                                     selected = themeMode == mode,
                                     onClick = { onThemeModeChange(mode) },
@@ -384,13 +375,11 @@ fun AppearanceSettingsScreen(
                                     .border(0.75.dp, colors.glassBorder, RoundedCornerShape(16.dp)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                val bitmap = remember(customPath) {
-                                    customPath.takeIf { it.isNotBlank() }
-                                        ?.let { runCatching { BitmapFactory.decodeFile(it) }.getOrNull() }
-                                }
-                                if (bitmap != null) {
-                                    Image(
-                                        bitmap = bitmap.asImageBitmap(),
+                                if (customPath.isNotBlank()) {
+                                    BoundedAsyncImage(
+                                        data = File(customPath),
+                                        widthPx = 512,
+                                        heightPx = 512,
                                         contentDescription = tr("Custom background"),
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize(),
@@ -434,6 +423,7 @@ private fun ThemePreviewCard(label: String, dark: Boolean, selected: Boolean, on
     Column(
         modifier = Modifier
             .width(132.dp)
+            .height(92.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(cardBg)
             .border(
@@ -485,6 +475,7 @@ private fun ThemePreviewCard(label: String, dark: Boolean, selected: Boolean, on
                 color = if (dark) Color(0xFFF5F7FF) else Color(0xFF18202C),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
                 modifier = Modifier.weight(1f),
             )
             if (selected) {
@@ -648,10 +639,10 @@ private fun CardStylePreview(style: LibraryCardStyle, selected: Boolean, onClick
                     .fillMaxWidth()
                     .height(118.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Brush.linearGradient(listOf(colors.secondaryContainer, colors.indigo))),
+                    .background(if (colors.isDark) colors.contentSurfaceElevated else Color(0xFFDCE3EC)),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("B", color = Color(0xFFF5F7FF), fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("B", color = colors.onSurfaceVariant, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 Box(
                     modifier = Modifier.align(Alignment.TopStart).padding(5.dp).size(18.dp)
                         .clip(RoundedCornerShape(5.dp)).background(Color(0xBF000000)),
@@ -761,11 +752,7 @@ fun LibrarySettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                 },
                                 valueRange = 2f..6f,
                                 steps = 3,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = colors.cyan,
-                                    activeTrackColor = colors.cyan,
-                                    inactiveTrackColor = colors.glassBorder,
-                                ),
+                                colors = kagiriSliderColors(),
                             )
                         }
                         LibrarySettingsDivider()
@@ -1009,11 +996,7 @@ private fun ReaderSettingsSliderRow(
             onValueChange = onValueChange,
             valueRange = range,
             steps = steps,
-            colors = SliderDefaults.colors(
-                thumbColor = Color(0xFFF5F7FF),
-                activeTrackColor = colors.indigo,
-                inactiveTrackColor = colors.glassBorder,
-            ),
+            colors = kagiriSliderColors(),
         )
     }
 }
@@ -1191,8 +1174,10 @@ fun ReaderSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit)
                             )
                         }
                         if (style.customBackgroundPath.isNotBlank()) {
-                            AsyncImage(
-                                model = File(style.customBackgroundPath),
+                            BoundedAsyncImage(
+                                data = File(style.customBackgroundPath),
+                                widthPx = 1080,
+                                heightPx = 1080,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.matchParentSize(),
@@ -2093,11 +2078,7 @@ private fun BackupSliderRow(
                     onValueChangeFinished = onValueChangeFinished,
                     valueRange = valueRange.first.toFloat()..valueRange.last.toFloat(),
                     steps = valueRange.last - valueRange.first - 1,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color(0xFFF5F7FF),
-                        activeTrackColor = colors.indigo,
-                        inactiveTrackColor = colors.glassBorder,
-                    ),
+                    colors = kagiriSliderColors(),
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
@@ -2606,7 +2587,7 @@ fun AboutSettingsScreen(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(colors.primary.copy(alpha = 0.28f)),
+                    .background(if (colors.isDark) colors.contentSurfaceElevated else colors.primary.copy(alpha = 0.28f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

@@ -36,13 +36,15 @@ import ranarth.kagiri.sourceapi.SourceFilterOption
 import ranarth.kagiri.sourceapi.SourceFilterSelection
 import java.io.File
 import java.net.URI
-import java.net.URLDecoder
-import java.net.URLEncoder
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.text.SimpleDateFormat
 import java.util.Locale
+import ranarth.kagiri.core.pluginDefaultLinkAddress
+import ranarth.kagiri.core.pluginHostsFromScript
+import ranarth.kagiri.core.rewriteHtmlToLinkAddress
+import ranarth.kagiri.core.rewriteUrlToLinkAddress
 import ranarth.kagiri.ui.KagiriLocale
 
 class LuaSourceRuntime(
@@ -50,6 +52,9 @@ class LuaSourceRuntime(
     private val clientProvider: () -> OkHttpClient,
     fallbackInfo: SourceInfo,
     private val cloudflareBypassProvider: () -> Boolean = { true },
+    private val challengeSolver: (ChallengeAsk) -> ChallengeOutcome =
+        { ask -> KagiriChallengeSolver.solveBlocking(ask) },
+    private val linkAddressProvider: () -> String? = { null },
 ) : KagiriSource {
 
     @Volatile
@@ -67,6 +72,26 @@ class LuaSourceRuntime(
     )
 
     override val info: SourceInfo = fallbackInfo
+
+    private val scriptText: String by lazy {
+        runCatching { scriptFile.readText(Charsets.UTF_8) }.getOrDefault("")
+    }
+    private val pluginHosts: Set<String> by lazy { pluginHostsFromScript(scriptText) }
+
+    /** Optional `charset = "GBK"` in the plugin info table: decode fallback. */
+    private val pluginCharset: String? by lazy {
+        Regex("(?m)^\\s*charset\\s*=\\s*[\"']([^\"']+)[\"']")
+            .find(scriptText)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    /** Edited link address when set, else the address the plugin declares. */
+    private fun effectiveBaseUrl(): String =
+        linkAddressProvider()?.takeIf { it.isNotBlank() }
+            ?: pluginDefaultLinkAddress(scriptText)
+            .ifBlank { info.baseUrl }
+
+    private fun rewriteLink(url: String): String =
+        rewriteUrlToLinkAddress(url, pluginHosts, linkAddressProvider())
 
     private companion object {
         const val CLOUDFLARE_RETRY_DELAY_MS = 1200L
@@ -110,11 +135,21 @@ class LuaSourceRuntime(
         }
 
     private fun installHostFunctions(g: Globals) {
+        // http_get(url [, headers [, charset]]); the optional charset is
+        // the decode fallback when neither header nor <meta> declares one.
         g.set("http_get", fn { args ->
-            httpResult(args.arg1().optjstring(""), null, args.arg(2))
+            httpResult(
+                args.arg1().optjstring(""), null, args.arg(2),
+                args.arg(3).optjstring("").takeIf { it.isNotBlank() },
+            )
         })
+        // http_post(url, body [, headers [, charset]]); the optional
+        // charset also encodes a form body and sets its Content-Type.
         g.set("http_post", fn { args ->
-            httpResult(args.arg1().optjstring(""), args.arg(2).optjstring(""), args.arg(3))
+            httpResult(
+                args.arg1().optjstring(""), args.arg(2).optjstring(""), args.arg(3),
+                args.arg(4).optjstring("").takeIf { it.isNotBlank() },
+            )
         })
         g.set("http_cookie", fn { args ->
             val name = args.arg1().optjstring("")
@@ -217,17 +252,21 @@ class LuaSourceRuntime(
                 table
             }
         })
+        // url_encode(text [, charset]), e.g. url_encode(query, "GBK").
         g.set("url_encode", fn { args ->
             LuaValue.valueOf(
-                URLEncoder.encode(args.arg1().optjstring(""), Charsets.UTF_8.name())
-                    .replace("+", "%20"),
+                formUrlEncode(
+                    args.arg1().optjstring(""),
+                    args.arg(2).optjstring("").takeIf { it.isNotBlank() },
+                ),
             )
         })
         g.set("url_decode", fn { args ->
             LuaValue.valueOf(
-                runCatching {
-                    URLDecoder.decode(args.arg1().optjstring(""), Charsets.UTF_8.name())
-                }.getOrDefault(args.arg1().optjstring("")),
+                formUrlDecode(
+                    args.arg1().optjstring(""),
+                    args.arg(2).optjstring("").takeIf { it.isNotBlank() },
+                ),
             )
         })
         g.set("url_resolve", fn { args ->
@@ -305,8 +344,10 @@ class LuaSourceRuntime(
         })
         lib.set("urlEncode", fn { args ->
             LuaValue.valueOf(
-                URLEncoder.encode(args.arg1().optjstring(""), Charsets.UTF_8.name())
-                    .replace("+", "%20"),
+                formUrlEncode(
+                    args.arg1().optjstring(""),
+                    args.arg(2).optjstring("").takeIf { it.isNotBlank() },
+                ),
             )
         })
         return lib
@@ -329,8 +370,10 @@ class LuaSourceRuntime(
         })
         lib.set("encode", fn { args ->
             LuaValue.valueOf(
-                URLEncoder.encode(args.arg1().optjstring(""), Charsets.UTF_8.name())
-                    .replace("+", "%20"),
+                formUrlEncode(
+                    args.arg1().optjstring(""),
+                    args.arg(2).optjstring("").takeIf { it.isNotBlank() },
+                ),
             )
         })
         lib.set("origin", fn { args ->
@@ -367,7 +410,7 @@ class LuaSourceRuntime(
 
     private fun setCookie(name: String, value: String, target: String): Boolean {
         if (name.isBlank()) return false
-        val effectiveTarget = target.trim().ifBlank { info.baseUrl.trim() }
+        val effectiveTarget = rewriteLink(target.trim()).ifBlank { effectiveBaseUrl() }
         if (effectiveTarget.isBlank()) return false
         val cookie = runCatching {
             val builder = Cookie.Builder().name(name).value(value).path("/")
@@ -398,7 +441,12 @@ class LuaSourceRuntime(
             clientProvider()
         }
 
-    private fun httpResult(url: String, postBody: String?, headersArg: LuaValue): LuaTable {
+    private fun httpResult(
+        url: String,
+        postBody: String?,
+        headersArg: LuaValue,
+        charsetArg: String? = null,
+    ): LuaTable {
         val table = LuaTable()
         if (url.isBlank()) {
             table.set("success", LuaValue.FALSE)
@@ -407,9 +455,10 @@ class LuaSourceRuntime(
             fillCookies(table, null)
             return table
         }
-        var finalUrl: HttpUrl? = url.toHttpUrlOrNull()
+        val requestUrl = rewriteLink(url)
+        var finalUrl: HttpUrl? = requestUrl.toHttpUrlOrNull()
         return try {
-            val builder = Request.Builder().url(url)
+            val builder = Request.Builder().url(requestUrl)
                 .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
                 .header("Accept-Language", "id-ID,id;q=0.9,en;q=0.8")
             var explicitCookieHeader = false
@@ -424,36 +473,51 @@ class LuaSourceRuntime(
                     ) {
                         explicitCookieHeader = true
                     }
-                    builder.header(headerName, headerValue)
+                    builder.header(
+                        headerName,
+                        if (headerName.equals("Referer", true) ||
+                            headerName.equals("Origin", true)
+                        ) {
+                            rewriteLink(headerValue)
+                        } else {
+                            headerValue
+                        },
+                    )
                     key = headers.next(key).arg1()
                 }
             }
             if (postBody == null) {
                 builder.get()
+            } else if (postBody.trimStart().startsWith("{")) {
+                builder.post(
+                    postBody.toRequestBody("application/json; charset=utf-8".toMediaType()),
+                )
             } else {
-                val contentType = if (postBody.trimStart().startsWith("{")) {
-                    "application/json; charset=utf-8"
-                } else {
-                    "application/x-www-form-urlencoded; charset=utf-8"
-                }
-                builder.post(postBody.toRequestBody(contentType.toMediaType()))
+                val formCharset = resolveCharsetLabel(charsetArg ?: pluginCharset)
+                    ?: Charsets.UTF_8
+                val contentType =
+                    "application/x-www-form-urlencoded; charset=${formCharset.name()}"
+                builder.post(
+                    postBody.toByteArray(formCharset)
+                        .toRequestBody(contentType.toMediaType()),
+                )
             }
             val request = builder.build()
-            var result = executeHttp(request, explicitCookieHeader)
-            if (cloudflareBypassProvider() && isCloudflareChallenge(result)) {
-                Thread.sleep(CLOUDFLARE_RETRY_DELAY_MS)
-                result = executeHttp(request, explicitCookieHeader)
-            }
+            val result = executeWithChallenge(
+                request, explicitCookieHeader, charsetArg ?: pluginCharset,
+            )
             finalUrl = result.finalUrl
-            lastHttpFailure = if (result.code in 200..299) {
-                null
-            } else {
-                KagiriLocale.tr("HTTP %s from %s").format(result.code, result.finalUrl.host)
+            lastHttpFailure = when {
+                result.code in 200..299 -> null
+                result.failureMessage != null -> result.failureMessage
+                else -> KagiriLocale.tr("HTTP %s from %s")
+                    .format(result.code, result.finalUrl.host)
             }
             table.set("success", LuaValue.valueOf(result.code in 200..299))
             table.set("body", LuaValue.valueOf(result.body))
             table.set("code", LuaValue.valueOf(result.code))
             table.set("url", LuaValue.valueOf(result.finalUrl.toString()))
+            table.set("charset", LuaValue.valueOf(result.charset))
             fillCookies(table, finalUrl)
             table
         } catch (e: Exception) {
@@ -472,10 +536,19 @@ class LuaSourceRuntime(
         val code: Int,
         val body: String,
         val finalUrl: HttpUrl,
-        val cfMitigated: String?,
-    )
+        val headers: Map<String, String>,
+        val failureMessage: String? = null,
+        val charset: String = Charsets.UTF_8.name(),
+    ) {
+        val verdict: ChallengeVerdict
+            get() = ChallengeDetection.classify(code, headers, body)
+    }
 
-    private fun executeHttp(request: Request, explicitCookieHeader: Boolean): HttpCallResult =
+    private fun executeHttp(
+        request: Request,
+        explicitCookieHeader: Boolean,
+        fallbackCharset: String? = null,
+    ): HttpCallResult =
         httpClient(useCookieJar = !explicitCookieHeader)
             .newCall(request).execute().use { response ->
                 if (explicitCookieHeader) {
@@ -484,27 +557,119 @@ class LuaSourceRuntime(
                         Cookie.parseAll(response.request.url, response.headers),
                     )
                 }
+                val decoded = decodeHttpBody(
+                    bytes = response.body?.bytes() ?: ByteArray(0),
+                    contentType = response.header("Content-Type"),
+                    fallbackCharsetLabel = fallbackCharset,
+                )
                 HttpCallResult(
                     code = response.code,
-                    body = response.body?.string().orEmpty(),
+                    body = decoded.text,
                     finalUrl = response.request.url,
-                    cfMitigated = response.header("cf-mitigated"),
+                    headers = response.headers.names().associateWith {
+                        response.header(it).orEmpty()
+                    },
+                    charset = decoded.charsetName,
                 )
             }
 
-    private fun isCloudflareChallenge(result: HttpCallResult): Boolean {
-        if (result.code != 403 && result.code != 503) return false
-        if (result.cfMitigated.equals("challenge", ignoreCase = true)) return true
-        val body = result.body
-        return body.contains("challenge-platform") ||
-            body.contains("cf-chl-") ||
-            body.contains("Just a moment...") ||
-            body.contains("Attention Required! | Cloudflare")
+    /**
+     * One solve and one retry per request. A short wait first lets a
+     * non-interactive check clear on its own; only then does the sheet open.
+     */
+    private fun executeWithChallenge(
+        request: Request,
+        explicitCookieHeader: Boolean,
+        fallbackCharset: String? = null,
+    ): HttpCallResult {
+        var result = executeHttp(request, explicitCookieHeader, fallbackCharset)
+        if (result.verdict == ChallengeVerdict.BLOCKED) {
+            return result.copy(
+                failureMessage = KagiriLocale.tr(
+                    "Cloudflare blocked this network for %s. Solving a challenge will not help.",
+                ).format(result.finalUrl.host),
+            )
+        }
+        if (result.verdict != ChallengeVerdict.CHALLENGE ||
+            !cloudflareBypassProvider()
+        ) {
+            return result
+        }
+        Thread.sleep(CLOUDFLARE_RETRY_DELAY_MS)
+        result = executeHttp(request, explicitCookieHeader, fallbackCharset)
+        if (result.verdict != ChallengeVerdict.CHALLENGE) return result
+
+        val ask = ChallengeAsk(info.id, info.name, result.finalUrl.toString())
+        return when (val outcome = challengeSolver(ask)) {
+            ChallengeOutcome.SOLVED -> {
+                cookieJar.reload()
+                val retry = executeHttp(
+                    requestWithFreshCookies(request, explicitCookieHeader),
+                    explicitCookieHeader,
+                    fallbackCharset,
+                )
+                if (retry.verdict == ChallengeVerdict.CHALLENGE) {
+                    KagiriChallengeSolver.noteStillChallenged(ask)
+                    retry.copy(
+                        failureMessage = KagiriLocale.tr(
+                            "Cloudflare verification is still required for %s.",
+                        ).format(retry.finalUrl.host),
+                    )
+                } else {
+                    KagiriChallengeSolver.noteRetrySucceeded(ask)
+                    retry
+                }
+            }
+            else -> result.copy(failureMessage = challengeFailureMessage(outcome, ask))
+        }
+    }
+
+    private fun challengeFailureMessage(
+        outcome: ChallengeOutcome,
+        ask: ChallengeAsk,
+    ): String = when (outcome) {
+        ChallengeOutcome.CANCELLED -> KagiriLocale.tr(
+            "Cloudflare verification for %s was cancelled.",
+        ).format(ask.host)
+        ChallengeOutcome.TIMED_OUT -> KagiriLocale.tr(
+            "Cloudflare verification for %s timed out.",
+        ).format(ask.host)
+        ChallengeOutcome.UNAVAILABLE -> KagiriLocale.tr(
+            "Cloudflare verification for %s needs Kagiri in the foreground. Open Kagiri and try again.",
+        ).format(ask.host)
+        ChallengeOutcome.COOLDOWN -> KagiriLocale.tr(
+            "Cloudflare verification for %s was just attempted. Wait a bit, then try again.",
+        ).format(ask.host)
+        ChallengeOutcome.SOLVED -> KagiriLocale.tr(
+            "Cloudflare verification is still required for %s.",
+        ).format(ask.host)
+    }
+
+    private fun requestWithFreshCookies(
+        request: Request,
+        explicitCookieHeader: Boolean,
+    ): Request {
+        if (!explicitCookieHeader) return request
+        val fresh = cookieJar.snapshot(request.url)
+        if (fresh.isEmpty()) return request
+        val merged = LinkedHashMap<String, String>()
+        request.header("Cookie")?.split(';')?.forEach { part ->
+            val pair = part.trim()
+            val name = pair.substringBefore('=').trim()
+            if (name.isNotEmpty()) merged[name] = pair.substringAfter('=', "").trim()
+        }
+        fresh.forEach { cookie -> merged[cookie.name] = cookie.value }
+        return request.newBuilder()
+            .header(
+                "Cookie",
+                merged.entries.joinToString("; ") { (name, value) -> "$name=$value" },
+            )
+            .build()
     }
 
     private fun rootElement(value: LuaValue): Element? = when {
         value.istable() -> elementOf(value)
-        value.isstring() -> Jsoup.parse(value.tojstring(), info.baseUrl)
+        value.isstring() -> Jsoup.parse(value.tojstring(), effectiveBaseUrl())
         else -> null
     }
 
@@ -523,8 +688,8 @@ class LuaSourceRuntime(
         table.set("html", LuaValue.valueOf(element.html()))
         table.set("outerHtml", LuaValue.valueOf(element.outerHtml()))
         table.set("tag", LuaValue.valueOf(element.tagName()))
-        table.set("href", LuaValue.valueOf(element.attr("abs:href").ifBlank { element.attr("href") }))
-        table.set("src", LuaValue.valueOf(element.attr("abs:src").ifBlank { element.attr("src") }))
+        table.set("href", LuaValue.valueOf(rewriteLink(element.attr("abs:href").ifBlank { element.attr("href") })))
+        table.set("src", LuaValue.valueOf(rewriteLink(element.attr("abs:src").ifBlank { element.attr("src") })))
         table.set("attr", fn { args ->
             val name = when {
                 args.narg() >= 2 -> args.arg(2).optjstring("")
@@ -550,8 +715,13 @@ class LuaSourceRuntime(
 
     private fun resolveUrl(base: String, href: String): String {
         if (href.isBlank()) return ""
-        if (href.startsWith("http://") || href.startsWith("https://")) return href
-        return runCatching { URI(base).resolve(href).toString() }.getOrDefault(href)
+        if (href.startsWith("http://") || href.startsWith("https://")) {
+            return rewriteLink(href)
+        }
+        val effectiveBase = base.ifBlank { effectiveBaseUrl() }
+        val resolved = runCatching { URI(effectiveBase).resolve(href).toString() }
+            .getOrDefault(href)
+        return rewriteLink(resolved)
     }
 
     private fun jsonToLua(value: Any?): LuaValue = when (value) {
@@ -606,11 +776,12 @@ class LuaSourceRuntime(
         if (title.isBlank() || url.isBlank()) return null
         val cover = listOf("cover", "coverUrl", "image", "thumbnail")
             .firstNotNullOfOrNull { table.get(it).optjstring("").takeIf { v -> v.isNotBlank() } }
+        val resolvedUrl = resolveUrl(effectiveBaseUrl(), url)
         return SourceBook(
-            id = url,
+            id = resolvedUrl,
             title = title,
-            url = resolveUrl(info.baseUrl, url),
-            coverUrl = cover?.let { resolveUrl(info.baseUrl, it) },
+            url = resolvedUrl,
+            coverUrl = cover?.let { resolveUrl(effectiveBaseUrl(), it) },
             author = table.get("author").optjstring("").takeIf { it.isNotBlank() },
             description = table.get("description").optjstring("").takeIf { it.isNotBlank() },
             mediaType = info.mediaTypes.firstOrNull() ?: MediaType.MANGA,
@@ -722,7 +893,8 @@ class LuaSourceRuntime(
             )
         }
         return SourceCatalogFilters(
-            siteUrl = table.get("siteUrl").optjstring("").trim(),
+            siteUrl = rewriteLink(table.get("siteUrl").optjstring("").trim())
+                .ifBlank { effectiveBaseUrl() },
             groups = groups,
         )
     }
@@ -797,10 +969,12 @@ class LuaSourceRuntime(
         }
         val statusText = textFn("getBookStatus")?.lowercase().orEmpty()
         return SourceBook(
-            id = bookUrl,
+            id = rewriteLink(bookUrl),
             title = textFn("getBookTitle") ?: bookUrl,
-            url = bookUrl,
-            coverUrl = textFn("getBookCoverImageUrl"),
+            url = rewriteLink(bookUrl),
+            coverUrl = textFn("getBookCoverImageUrl")
+                ?.let { resolveUrl(effectiveBaseUrl(), it) }
+                ?.takeIf { it.isNotBlank() },
             author = textFn("getBookAuthor"),
             description = textFn("getBookDescription"),
             genres = genres,
@@ -835,9 +1009,9 @@ class LuaSourceRuntime(
             if (url.isBlank()) continue
             val title = cleanText(chapter.get("title").optjstring(""))
             chapters += SourceChapter(
-                id = resolveUrl(info.baseUrl, url),
+                id = resolveUrl(effectiveBaseUrl(), url),
                 title = title.ifBlank { KagiriLocale.tr("Chapter %s").format(chapters.size + 1) },
-                url = resolveUrl(info.baseUrl, url),
+                url = resolveUrl(effectiveBaseUrl(), url),
                 number = chapter.get("number").optdouble(Double.NaN)
                     .takeIf { !it.isNaN() }
                     ?: Regex("""(\d+(?:\.\d+)?)""").find(title)?.groupValues?.get(1)?.toDoubleOrNull(),
@@ -955,13 +1129,20 @@ class LuaSourceRuntime(
 
     override suspend fun getChapterContent(chapterUrl: String): ChapterContent {
         val html = withContext(Dispatchers.IO) {
-            val request = Request.Builder().url(chapterUrl).get().build()
-            httpClient().newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IllegalStateException(KagiriLocale.tr("HTTP %s for chapter").format(response.code))
-                }
-                response.body?.string().orEmpty()
+            val request = Request.Builder().url(rewriteLink(chapterUrl))
+                .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+                .header("Accept-Language", "id-ID,id;q=0.9,en;q=0.8")
+                .get().build()
+            val result = executeWithChallenge(
+                request, explicitCookieHeader = false, fallbackCharset = pluginCharset,
+            )
+            if (result.code !in 200..299) {
+                throw IllegalStateException(
+                    result.failureMessage
+                        ?: KagiriLocale.tr("HTTP %s for chapter").format(result.code),
+                )
             }
+            result.body
         }
         val g = engine()
         if (info.mediaTypes.contains(MediaType.LIGHT_NOVEL) &&
@@ -972,7 +1153,9 @@ class LuaSourceRuntime(
                 LuaValue.valueOf(html),
                 LuaValue.valueOf(chapterUrl),
             ).optjstring("")
-            if (text.isNotBlank()) return ChapterContent.NovelHtml(text)
+            if (text.isNotBlank()) return ChapterContent.NovelHtml(
+                rewriteHtmlToLinkAddress(text, pluginHosts, linkAddressProvider()),
+            )
         }
         if (g.get("getPageList").isfunction()) {
             val result = callPlugin(
@@ -1007,7 +1190,9 @@ class LuaSourceRuntime(
                 LuaValue.valueOf(html),
                 LuaValue.valueOf(chapterUrl),
             ).optjstring("")
-            if (text.isNotBlank()) return ChapterContent.NovelHtml(text)
+            if (text.isNotBlank()) return ChapterContent.NovelHtml(
+                rewriteHtmlToLinkAddress(text, pluginHosts, linkAddressProvider()),
+            )
         }
         val failure = lastPluginError?.takeIf { it.isNotBlank() } ?: lastHttpFailure
         throw IllegalStateException(
@@ -1036,6 +1221,7 @@ internal class PersistentSourceCookieJar(
     private val lock = Any()
     private val cookies = mutableListOf<Cookie>()
     private var loaded = false
+    private var loadedModifiedAt = 0L
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if (cookies.isEmpty()) return
@@ -1043,7 +1229,9 @@ internal class PersistentSourceCookieJar(
             ensureLoadedLocked()
             val now = System.currentTimeMillis()
             cookies.forEach { incoming ->
-                this.cookies.removeAll { existing -> sameIdentity(existing, incoming) }
+                this.cookies.removeAll { existing ->
+                    sameIdentity(existing, incoming) || supersededClearance(existing, incoming)
+                }
                 if (incoming.expiresAt > now) this.cookies += incoming
             }
             pruneLocked(now)
@@ -1055,6 +1243,15 @@ internal class PersistentSourceCookieJar(
         ensureLoadedLocked()
         if (pruneLocked(System.currentTimeMillis())) persistLocked()
         sorted(cookies.filter { it.matches(url) })
+    }
+
+    fun reload() {
+        synchronized(lock) {
+            cookies.clear()
+            loaded = false
+            loadedModifiedAt = 0L
+            ensureLoadedLocked()
+        }
     }
 
     fun snapshot(url: HttpUrl?): List<Cookie> = synchronized(lock) {
@@ -1076,7 +1273,9 @@ internal class PersistentSourceCookieJar(
     fun set(cookie: Cookie): Boolean = synchronized(lock) {
         ensureLoadedLocked()
         val now = System.currentTimeMillis()
-        cookies.removeAll { existing -> sameIdentity(existing, cookie) }
+        cookies.removeAll { existing ->
+            sameIdentity(existing, cookie) || supersededClearance(existing, cookie)
+        }
         if (cookie.expiresAt <= now) {
             pruneLocked(now)
             persistLocked()
@@ -1109,6 +1308,12 @@ internal class PersistentSourceCookieJar(
         removed
     }
 
+    private fun supersededClearance(existing: Cookie, incoming: Cookie): Boolean =
+        existing.name == "cf_clearance" && incoming.name == "cf_clearance" &&
+            (existing.domain == incoming.domain ||
+                existing.domain.endsWith(".${incoming.domain}") ||
+                incoming.domain.endsWith(".${existing.domain}"))
+
     private fun sameIdentity(first: Cookie, second: Cookie): Boolean =
         first.name == second.name && first.domain == second.domain &&
             first.path == second.path
@@ -1133,8 +1338,10 @@ internal class PersistentSourceCookieJar(
     }
 
     private fun ensureLoadedLocked() {
-        if (loaded) return
+        val modifiedAt = if (storeFile.isFile) storeFile.lastModified() else 0L
+        if (loaded && modifiedAt == loadedModifiedAt) return
         loaded = true
+        loadedModifiedAt = modifiedAt
         val raw = runCatching {
             if (storeFile.isFile) storeFile.readText(Charsets.UTF_8) else ""
         }.getOrDefault("")
@@ -1193,6 +1400,7 @@ internal class PersistentSourceCookieJar(
                 storeFile.writeText(array.toString(), Charsets.UTF_8)
                 tempFile.delete()
             }
+            loadedModifiedAt = if (storeFile.isFile) storeFile.lastModified() else 0L
         }
     }
 

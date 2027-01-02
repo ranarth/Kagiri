@@ -5,6 +5,13 @@ import java.net.URI
 /** Normalized book address pasted into Finder > Add by link. */
 data class AddByLinkAddress(val url: String, val host: String)
 
+/** One link or a list separated by new lines/commas; duplicates collapse. */
+fun parseAddByLinkInput(input: String): List<String> =
+    input.split('\n', ',')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+
 fun normalizeAddByLinkUrl(raw: String): AddByLinkAddress? {
     var value = raw.trim()
     if (value.isEmpty() || value.any { it.isWhitespace() }) return null
@@ -58,6 +65,39 @@ fun pluginHostsFromScript(script: String): Set<String> {
         .findAll(script)
         .forEach { addUrl(it.groupValues[1]) }
     return hosts
+}
+
+/**
+ * Web address for a source book, or null when there is nothing honest to
+ * open. Absolute http/https and bare-host addresses stand on their own;
+ * relative paths resolve against the first host the plugin declares for
+ * itself. Other schemes (file, content, javascript, ...) never open.
+ */
+fun resolveSourceBookWebUrl(rawUrl: String, pluginScript: String = ""): String? {
+    val value = rawUrl.trim()
+    if (value.isEmpty() || value.any { it.isWhitespace() }) return null
+    fun validWebUrl(candidate: String): String? {
+        val uri = runCatching { URI(candidate) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return null
+        if (!host.contains('.') || host.startsWith(".") || host.endsWith(".")) return null
+        return candidate
+    }
+    if (value.startsWith("//")) return validWebUrl("https:$value")
+    val scheme = Regex("""^([A-Za-z][A-Za-z0-9+.-]*):""").find(value)?.groupValues?.get(1)
+    if (scheme != null) return validWebUrl(value)
+    val firstSegment = value.substringBefore('/')
+    if ('/' in value && firstSegment.contains('.') &&
+        !firstSegment.startsWith(".")
+    ) {
+        return validWebUrl("https://$value")
+    }
+    val host = pluginHostsFromScript(pluginScript).firstOrNull() ?: return null
+    val resolved = runCatching {
+        URI("https://$host/").resolve(value).toASCIIString()
+    }.getOrNull() ?: return null
+    return validWebUrl(resolved)
 }
 
 /** 2 = exact/www match, 1 = subdomain alias match, 0 = no match. */

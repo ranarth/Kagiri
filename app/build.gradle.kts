@@ -90,10 +90,18 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
-        // Tracker credentials come only from local.properties or CI secrets (never bundled).
-        buildConfigField("String", "ANILIST_CLIENT_ID", "\"${readSecret("kagiri.anilist.clientId", "KAGIRI_ANILIST_CLIENT_ID")}\"")
+        // Official Kagiri tracker app credentials from local.properties or CI secrets.
         buildConfigField("String", "MAL_CLIENT_ID", "\"${readSecret("kagiri.mal.clientId", "KAGIRI_MAL_CLIENT_ID")}\"")
-        buildConfigField("String", "MANGAUPDATES_CLIENT_ID", "\"${readSecret("kagiri.mangaupdates.clientId", "KAGIRI_MANGAUPDATES_CLIENT_ID")}\"")
+        buildConfigField("String", "MANGABAKA_CLIENT_ID", "\"${readSecret("kagiri.mangabaka.clientId", "KAGIRI_MANGABAKA_CLIENT_ID")}\"")
+        buildConfigField("String", "ANILIST_CLIENT_ID", "\"${readSecret("kagiri.anilist.clientId", "KAGIRI_ANILIST_CLIENT_ID")}\"")
+        buildConfigField("String", "ANILIST_CLIENT_SECRET", "\"${readSecret("kagiri.anilist.clientSecret", "KAGIRI_ANILIST_CLIENT_SECRET")}\"")
+        buildConfigField("String", "SHIKIMORI_CLIENT_ID", "\"${readSecret("kagiri.shikimori.clientId", "KAGIRI_SHIKIMORI_CLIENT_ID")}\"")
+        buildConfigField("String", "SHIKIMORI_CLIENT_SECRET", "\"${readSecret("kagiri.shikimori.clientSecret", "KAGIRI_SHIKIMORI_CLIENT_SECRET")}\"")
+        buildConfigField("String", "BANGUMI_CLIENT_ID", "\"${readSecret("kagiri.bangumi.clientId", "KAGIRI_BANGUMI_CLIENT_ID")}\"")
+        buildConfigField("String", "BANGUMI_CLIENT_SECRET", "\"${readSecret("kagiri.bangumi.clientSecret", "KAGIRI_BANGUMI_CLIENT_SECRET")}\"")
+        buildConfigField("String", "HIKKA_CLIENT_ID", "\"${readSecret("kagiri.hikka.clientId", "KAGIRI_HIKKA_CLIENT_ID")}\"")
+        buildConfigField("String", "HIKKA_CLIENT_SECRET", "\"${readSecret("kagiri.hikka.clientSecret", "KAGIRI_HIKKA_CLIENT_SECRET")}\"")
+        buildConfigField("String", "COMICK_CLIENT_ID", "\"${readSecret("kagiri.comick.clientId", "KAGIRI_COMICK_CLIENT_ID")}\"")
     }
 
     buildFeatures {

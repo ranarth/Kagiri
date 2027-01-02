@@ -472,6 +472,14 @@ class KagiriSettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_MANGA_FLOATING_NAV, true)
         set(value) = prefs.edit().putBoolean(KEY_MANGA_FLOATING_NAV, value).apply()
 
+    var mangaAutoscrollFloatingEnabled: Boolean
+        get() = prefs.getBoolean(KEY_MANGA_AUTOSCROLL_FLOATING, false)
+        set(value) = prefs.edit().putBoolean(KEY_MANGA_AUTOSCROLL_FLOATING, value).apply()
+
+    var novelAutoscrollFloatingEnabled: Boolean
+        get() = prefs.getBoolean(KEY_NOVEL_AUTOSCROLL_FLOATING, false)
+        set(value) = prefs.edit().putBoolean(KEY_NOVEL_AUTOSCROLL_FLOATING, value).apply()
+
     var mangaDoubleTap: String
         get() = if (prefs.getString(KEY_MANGA_DOUBLE_TAP, null) == "zoom") {
             "zoom"
@@ -622,6 +630,21 @@ class KagiriSettingsStore(context: Context) {
         get() = prefs.getStringSet(KEY_SIDELOADED_SOURCE_ENTRIES, emptySet()) ?: emptySet()
         set(value) = prefs.edit().putStringSet(KEY_SIDELOADED_SOURCE_ENTRIES, value).apply()
 
+    /** Edited link address per source id; survives plugin updates. */
+    fun sourceLinkOverride(sourceId: String): String? =
+        (prefs.getStringSet(KEY_SOURCE_LINK_OVERRIDES, emptySet()) ?: emptySet())
+            .firstOrNull { it.substringBefore('\t') == sourceId }
+            ?.substringAfter('\t', "")
+            ?.takeIf { it.isNotBlank() }
+
+    fun setSourceLinkOverride(sourceId: String, address: String?) {
+        val kept = (prefs.getStringSet(KEY_SOURCE_LINK_OVERRIDES, emptySet()) ?: emptySet())
+            .filterNot { it.substringBefore('\t') == sourceId }
+            .toMutableSet()
+        if (!address.isNullOrBlank()) kept += "$sourceId\t$address"
+        prefs.edit().putStringSet(KEY_SOURCE_LINK_OVERRIDES, kept).apply()
+    }
+
     private inline fun <reified T : Enum<T>> enumOrDefault(name: String?, default: T): T =
         enumValues<T>().firstOrNull { it.name == name } ?: default
 
@@ -703,6 +726,7 @@ class KagiriSettingsStore(context: Context) {
         const val KEY_EXTENSION_REPOSITORIES = "extension_repositories"
         const val KEY_INSTALLED_SOURCE_VERSIONS = "installed_source_versions"
         const val KEY_SIDELOADED_SOURCE_ENTRIES = "sideloaded_source_entries"
+        const val KEY_SOURCE_LINK_OVERRIDES = "source_link_overrides"
         const val KEY_NOVEL_PROGRESS_BAR = "novel_progress_bar_enabled"
         const val KEY_NOVEL_TTS_RATE = "novel_tts_speech_rate_percent"
         const val KEY_READER_FONT_FAMILY = "reader_font_family"
@@ -711,6 +735,8 @@ class KagiriSettingsStore(context: Context) {
         const val KEY_NOVEL_MORE = "novel_reader_more"
         const val KEY_NOVEL_AUTOSCROLL_SPEED = "novel_autoscroll_speed_dp_per_sec"
         const val KEY_MANGA_AUTOSCROLL_SPEED = "manga_autoscroll_speed_dp_per_sec"
+        const val KEY_MANGA_AUTOSCROLL_FLOATING = "manga_autoscroll_floating_enabled"
+        const val KEY_NOVEL_AUTOSCROLL_FLOATING = "novel_autoscroll_floating_enabled"
         const val KEY_NOVEL_TTS = "novel_reader_tts"
         const val KEY_NOVEL_TRANSLATION_PREFIX = "novel_translation_book_"
         const val KEY_RECENT_LANGUAGE_PAIRS = "translation_recent_language_pairs"

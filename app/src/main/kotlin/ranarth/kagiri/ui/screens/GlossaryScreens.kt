@@ -47,6 +47,7 @@ import ranarth.kagiri.core.normalizeGlossaryLanguageCode
 import ranarth.kagiri.core.translationLanguageName
 import ranarth.kagiri.ui.GlossaryItemUi
 import ranarth.kagiri.ui.SampleBookUi
+import ranarth.kagiri.ui.components.BoundedAsyncImage
 import ranarth.kagiri.ui.components.KagiriGlassDialogOverlay
 import ranarth.kagiri.ui.components.kagiriSwitchColors
 import ranarth.kagiri.ui.components.KagiriGlassSurface
@@ -502,8 +503,10 @@ fun GlossarySettingsScreen(
                                     )
                                 }
                             } else {
-                                AsyncImage(
-                                    model = book.coverUrl,
+                                BoundedAsyncImage(
+                                    data = book.coverUrl,
+                                    widthPx = 192,
+                                    heightPx = 288,
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier

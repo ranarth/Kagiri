@@ -1,5 +1,7 @@
 package ranarth.kagiri.auth
 
+import ranarth.kagiri.BuildConfig
+
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -45,10 +47,10 @@ enum class TrackerId(
     COMICK("comick", "CK", "Comick", TrackerAuthKind.OAUTH_PKCE),
     ;
 
-    val redirectUri: String get() = "kagiri://auth/$slug"
+    val redirectUri: String get() = if (this == COMICK) "ranarth.kagiri:/comick-auth" else "kagiri://auth/$slug"
 
     companion object {
-        fun fromSlug(slug: String?): TrackerId? = entries.firstOrNull { it.slug == slug }
+        fun fromSlug(slug: String?): TrackerId? = if (slug == "comick-auth") COMICK else entries.firstOrNull { it.slug == slug }
     }
 }
 
@@ -69,14 +71,33 @@ class TrackerAuthStore(context: Context) {
         .getSharedPreferences("kagiri_tracker_auth", Context.MODE_PRIVATE)
 
     fun userClientId(tracker: TrackerId): String =
-        prefs.getString("${tracker.slug}_client_id", "") ?: ""
+        (prefs.getString("${tracker.slug}_client_id", "") ?: "").ifBlank {
+            when (tracker) {
+                TrackerId.MYANIMELIST -> BuildConfig.MAL_CLIENT_ID
+                TrackerId.MANGABAKA -> BuildConfig.MANGABAKA_CLIENT_ID
+                TrackerId.ANILIST -> BuildConfig.ANILIST_CLIENT_ID
+                TrackerId.SHIKIMORI -> BuildConfig.SHIKIMORI_CLIENT_ID
+                TrackerId.BANGUMI -> BuildConfig.BANGUMI_CLIENT_ID
+                TrackerId.HIKKA -> BuildConfig.HIKKA_CLIENT_ID
+                TrackerId.COMICK -> BuildConfig.COMICK_CLIENT_ID
+                else -> ""
+            }
+        }
 
     fun setUserClientId(tracker: TrackerId, clientId: String) {
         prefs.edit().putString("${tracker.slug}_client_id", clientId.trim()).apply()
     }
 
     fun userClientSecret(tracker: TrackerId): String =
-        prefs.getString("${tracker.slug}_client_secret", "") ?: ""
+        (prefs.getString("${tracker.slug}_client_secret", "") ?: "").ifBlank {
+            when (tracker) {
+                TrackerId.ANILIST -> BuildConfig.ANILIST_CLIENT_SECRET
+                TrackerId.SHIKIMORI -> BuildConfig.SHIKIMORI_CLIENT_SECRET
+                TrackerId.BANGUMI -> BuildConfig.BANGUMI_CLIENT_SECRET
+                TrackerId.HIKKA -> BuildConfig.HIKKA_CLIENT_SECRET
+                else -> ""
+            }
+        }
 
     fun setUserClientSecret(tracker: TrackerId, clientSecret: String) {
         prefs.edit().putString("${tracker.slug}_client_secret", clientSecret.trim()).apply()

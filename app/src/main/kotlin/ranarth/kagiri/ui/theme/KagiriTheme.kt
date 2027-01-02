@@ -86,7 +86,7 @@ fun KagiriTheme(
 
     val colorScheme = if (kagiriColors.isDark) {
         darkColorScheme(
-            primary = kagiriColors.primary,
+            primary = kagiriColors.primaryAction,
             onPrimary = kagiriColors.onPrimaryAction,
             primaryContainer = kagiriColors.secondaryContainer,
             onPrimaryContainer = kagiriColors.cyan,

@@ -28,7 +28,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,7 +47,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.chrisbanes.haze.HazeState
 import java.util.Locale
+import ranarth.kagiri.core.MAX_AUTOSCROLL_SPEED_DP_PER_SEC
+import ranarth.kagiri.core.MIN_AUTOSCROLL_SPEED_DP_PER_SEC
 import ranarth.kagiri.core.NovelMoreSettings
+import ranarth.kagiri.core.normalizeAutoscrollSpeedDpPerSec
 import ranarth.kagiri.core.NovelStyleSettings
 import ranarth.kagiri.core.NovelTtsSettings
 import ranarth.kagiri.core.TranslationLanguages
@@ -58,6 +60,7 @@ import ranarth.kagiri.core.translationLanguageName
 import ranarth.kagiri.core.translationProviderLabel
 import ranarth.kagiri.ui.tr
 import ranarth.kagiri.ui.components.KagiriGlassSurface
+import ranarth.kagiri.ui.components.kagiriSliderColors
 import ranarth.kagiri.ui.components.kagiriSwitchColors
 import ranarth.kagiri.ui.components.KagiriIcons
 import ranarth.kagiri.ui.components.KagiriPrimaryButton
@@ -312,11 +315,7 @@ private fun SliderRow(
             onValueChange = onValueChange,
             valueRange = range,
             steps = steps,
-            colors = SliderDefaults.colors(
-                thumbColor = colors.cyan,
-                activeTrackColor = colors.primary,
-                inactiveTrackColor = colors.onSurface.copy(alpha = 0.16f),
-            ),
+            colors = kagiriSliderColors(),
         )
     }
 }
@@ -389,7 +388,7 @@ internal fun NovelMoreSheet(
                     modifier = Modifier
                         .size(42.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(colors.primary.copy(alpha = 0.28f)),
+                        .background(if (colors.isDark) colors.contentSurfaceElevated else colors.primary.copy(alpha = 0.28f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -429,6 +428,33 @@ internal fun NovelMoreSheet(
             ) { choice ->
                 onDraftChange(
                     draft.copy(readingMode = if (choice == "Pages") "pages" else "feed"),
+                )
+            }
+        }
+        SectionHeader(
+            tr("AUTO SCROLL FLOATING"),
+            expanded == "autoscroll",
+            if (draft.autoscrollFloatingEnabled) "On" else "Off",
+        ) { toggle("autoscroll") }
+        if (expanded == "autoscroll") {
+            ToggleRow(
+                tr("Auto scroll floating"),
+                tr("Show the floating auto scroll button while reading"),
+                draft.autoscrollFloatingEnabled,
+            ) { onDraftChange(draft.copy(autoscrollFloatingEnabled = it)) }
+            SliderRow(
+                title = tr("Autoscroll speed"),
+                valueLabel = "${draft.autoscrollSpeedDpPerSec} dp/s",
+                value = draft.autoscrollSpeedDpPerSec.toFloat(),
+                range = MIN_AUTOSCROLL_SPEED_DP_PER_SEC.toFloat()..
+                    MAX_AUTOSCROLL_SPEED_DP_PER_SEC.toFloat(),
+                steps = 37,
+            ) {
+                onDraftChange(
+                    draft.copy(
+                        autoscrollSpeedDpPerSec =
+                            normalizeAutoscrollSpeedDpPerSec(it.toInt()),
+                    ),
                 )
             }
         }
@@ -751,7 +777,7 @@ private fun RadioRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(
-                if (selected) colors.primary.copy(alpha = 0.24f) else Color.Transparent,
+                if (selected) (if (colors.isDark) colors.primaryAction else colors.primary).copy(alpha = 0.24f) else Color.Transparent,
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 11.dp),

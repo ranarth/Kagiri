@@ -165,6 +165,8 @@ object ImportMetadataParser {
 
     private fun parseOpf(opfBytes: ByteArray): Map<String, String> {
         val result = mutableMapOf<String, String>()
+        val creators = mutableListOf<Triple<String, String, String>>()
+        val refinedRoles = mutableMapOf<String, String>()
         val coverItemIds = mutableSetOf<String>()
         var coverMetaId: String? = null
         val itemsById = mutableMapOf<String, Pair<String, String>>()
@@ -175,12 +177,30 @@ object ImportMetadataParser {
             if (event == XmlPullParser.START_TAG) {
                 when (parser.name.lowercase()) {
                     "title" -> if ("title" !in result) result["title"] = parser.nextText().trim()
-                    "creator" -> if ("creator" !in result) result["creator"] = parser.nextText().trim()
+                    "creator" -> {
+                        val role = parser.getAttributeValue(
+                            "http://www.idpf.org/2007/opf",
+                            "role",
+                        ) ?: parser.getAttributeValue(null, "role") ?: ""
+                        val id = parser.getAttributeValue(null, "id").orEmpty()
+                        parser.nextText().trim()
+                            .takeIf { it.isNotBlank() }
+                            ?.let { creators += Triple(it, role, id) }
+                    }
                     "language" -> if ("language" !in result) result["language"] = parser.nextText().trim()
                     "meta" -> {
                         val name = parser.getAttributeValue(null, "name")
                         val content = parser.getAttributeValue(null, "content")
                         if (name == "cover" && !content.isNullOrBlank()) coverMetaId = content
+                        val property = parser.getAttributeValue(null, "property")
+                        val refines = parser.getAttributeValue(null, "refines")
+                        if (property == "role" && refines != null &&
+                            refines.startsWith("#")
+                        ) {
+                            parser.nextText().trim()
+                                .takeIf { it.isNotBlank() }
+                                ?.let { refinedRoles[refines.removePrefix("#")] = it }
+                        }
                     }
                     "item" -> {
                         val id = parser.getAttributeValue(null, "id").orEmpty()
@@ -195,6 +215,11 @@ object ImportMetadataParser {
             }
             event = parser.next()
         }
+        epubAuthorLine(
+            creators.map { (name, role, id) ->
+                name to role.ifBlank { refinedRoles[id].orEmpty() }
+            },
+        )?.let { result["creator"] = it }
         val coverId = coverItemIds.firstOrNull() ?: coverMetaId
         coverId?.let { itemsById[it]?.first }?.let { result["coverHref"] = it }
         return result

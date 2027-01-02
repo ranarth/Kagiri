@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -58,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -83,6 +85,7 @@ import ranarth.kagiri.ui.MigrationPreviewUi
 import ranarth.kagiri.ui.MigrationSearchUi
 import ranarth.kagiri.ui.SampleBookUi
 import ranarth.kagiri.ui.SampleChapterUi
+import ranarth.kagiri.ui.components.BoundedAsyncImage
 import ranarth.kagiri.ui.components.KagiriBlurSource
 import ranarth.kagiri.ui.components.SourceIcon
 import ranarth.kagiri.ui.components.KagiriGlassDialogOverlay
@@ -105,7 +108,7 @@ enum class ChapterRangeAction {
 }
 
 internal fun chapterNumberValue(chapter: SampleChapterUi, fallbackIndex: Int): Double =
-    chapter.number.removePrefix("Ch. ").trim().toDoubleOrNull()
+    (chapter.sortNumber ?: chapter.number.removePrefix("Ch. ").trim().toDoubleOrNull())
         ?: Regex("""\d+(?:\.\d+)?""").find(chapter.title)?.value?.toDoubleOrNull()
         ?: (fallbackIndex + 1).toDouble()
 
@@ -212,6 +215,7 @@ fun BookDetailScreen(
     onMarkChaptersRead: (List<SampleChapterUi>, Boolean) -> Unit = { _, _ -> },
     onChapterRangeAction: (ChapterRangeAction, List<SampleChapterUi>) -> Unit = { _, _ -> },
     onOpenGlossary: () -> Unit = {},
+    onOpenSourceWebPage: (() -> Unit)? = null,
     onRefreshChapters: (() -> Unit)? = null,
     rating: Float? = null,
     ratingCount: Int? = null,
@@ -355,11 +359,12 @@ fun BookDetailScreen(
         orderChapters(
             chapters = book.chapters,
             newestFirst = newestFirst,
-            number = { it.number.removePrefix("Ch. ").toDoubleOrNull() },
+            number = { it.sortNumber ?: it.number.removePrefix("Ch. ").toDoubleOrNull() },
             tieBreaker = { it.dbId },
         )
     }
-    val visibleChapters = sortedChapters.filter { chapter ->
+    val visibleChapters = remember(sortedChapters, chapterFilter, chapterQuery) {
+        sortedChapters.filter { chapter ->
         val matchesFilter = when (chapterFilter) {
             "Unread" -> !chapter.isRead
             "Read" -> chapter.isRead
@@ -368,7 +373,8 @@ fun BookDetailScreen(
         val matchesQuery = chapterQuery.isBlank() ||
             chapter.title.contains(chapterQuery, ignoreCase = true) ||
             chapter.number.contains(chapterQuery, ignoreCase = true)
-        matchesFilter && matchesQuery
+            matchesFilter && matchesQuery
+        }
     }
     val selectedChapters = selectedChaptersInBookOrder(
         book.chapters,
@@ -407,8 +413,10 @@ fun BookDetailScreen(
                         .fadeBottomEdge(),
                 ) {
                 if (!book.coverUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = book.coverUrl,
+                    BoundedAsyncImage(
+                        data = book.coverUrl,
+                        widthPx = 512,
+                        heightPx = 512,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         alpha = 1f,
@@ -422,13 +430,7 @@ fun BookDetailScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
-                                Brush.linearGradient(
-                                    listOf(
-                                        colors.primary.copy(alpha = 0.75f),
-                                        colors.secondaryContainer,
-                                        colors.backgroundDeep,
-                                    ),
-                                ),
+                                if (colors.isDark) colors.contentSurfaceElevated else Color(0xFFDCE3EC),
                             ),
                     )
                 }
@@ -493,6 +495,10 @@ fun BookDetailScreen(
                                 .padding(top = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            val sourceWebPage = onOpenSourceWebPage?.takeIf {
+                                book.sourceId.isNotBlank() &&
+                                    !book.sourceId.equals("local", ignoreCase = true)
+                            }
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(percent = 50))
@@ -501,6 +507,17 @@ fun BookDetailScreen(
                                         0.75.dp,
                                         colors.glassBorder,
                                         RoundedCornerShape(percent = 50),
+                                    )
+                                    .then(
+                                        if (sourceWebPage != null) {
+                                            Modifier.clickable(
+                                                role = Role.Button,
+                                                onClickLabel = tr("Open source website"),
+                                                onClick = sourceWebPage,
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
                                     )
                                     .padding(horizontal = 10.dp, vertical = 2.dp),
                             ) {
@@ -596,7 +613,7 @@ fun BookDetailScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .weight(1.55f)
+                            .weight(1.35f)
                             .clip(RoundedCornerShape(percent = 50))
                             .background(
                                 colors.primaryActionBrush(
@@ -641,7 +658,7 @@ fun BookDetailScreen(
                     }
                     Box(
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(1.15f)
                             .clip(RoundedCornerShape(percent = 50))
                             .background(colors.glassSurface)
                             .border(
@@ -651,24 +668,24 @@ fun BookDetailScreen(
                             )
                             .clickable(enabled = book.dbId != 0L, onClick = onToggleLibrary)
                             .height(44.dp)
-                            .padding(horizontal = 10.dp),
+                            .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                         ) {
                             Icon(
                                 KagiriIcons.Bookmark,
                                 contentDescription = null,
                                 tint = if (book.isInLibrary) colors.cyan else colors.onSurfaceVariant,
-                                modifier = Modifier.size(15.dp),
+                                modifier = Modifier.size(14.dp),
                             )
                             Text(
                                 if (book.isInLibrary) strings.inLibrary else strings.addToLibrary,
                                 color = colors.onSurface,
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Clip,
@@ -676,8 +693,8 @@ fun BookDetailScreen(
                                     .weight(1f, fill = false)
                                     .basicMarquee(
                                         iterations = Int.MAX_VALUE,
-                                        initialDelayMillis = 700,
-                                        repeatDelayMillis = 900,
+                                        initialDelayMillis = 1800,
+                                        repeatDelayMillis = 1600,
                                         velocity = 28.dp,
                                     ),
                             )
@@ -915,8 +932,12 @@ fun BookDetailScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = KagiriDimens.PageMargin),
-                shape = RoundedCornerShape(24.dp),
-                contentPadding = PaddingValues(16.dp),
+                shape = if (visibleChapters.isEmpty()) {
+                    RoundedCornerShape(24.dp)
+                } else {
+                    RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+                },
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
@@ -1073,16 +1094,38 @@ fun BookDetailScreen(
                             modifier = Modifier.padding(vertical = 10.dp),
                         )
                     }
-                    visibleChapters.forEachIndexed { index, chapter ->
-                        if (index > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(0.75.dp)
-                                    .background(colors.glassBorder.copy(alpha = 0.55f)),
-                            )
-                        }
-                        ChapterRow(
+                }
+            }
+        }
+        // Lazy per-row: composing every chapter at once OOM'd the slot
+        // table on books with hundreds of chapters (Add by link crash).
+        itemsIndexed(
+            visibleChapters,
+            key = { _, chapter -> chapter.dbId.takeIf { it != 0L } ?: chapter.url },
+        ) { index, chapter ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = KagiriDimens.PageMargin)
+                    .clip(
+                        if (index == visibleChapters.lastIndex) {
+                            RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
+                        } else {
+                            RoundedCornerShape(0.dp)
+                        },
+                    )
+                    .background(colors.glassSurface)
+                    .padding(horizontal = 16.dp),
+            ) {
+                if (index > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.75.dp)
+                            .background(colors.glassBorder.copy(alpha = 0.55f)),
+                    )
+                }
+                ChapterRow(
                             chapter = chapter,
                             selectionMode = chapterSelectionMode,
                             selected = chapterSelectionKey(chapter) in
@@ -1102,9 +1145,10 @@ fun BookDetailScreen(
                                 selectedChapterKeys = selectedChapterKeys +
                                     chapterSelectionKey(chapter)
                             },
-                            onDownload = { onDownloadChapter(chapter) },
-                        )
-                    }
+                    onDownload = { onDownloadChapter(chapter) },
+                )
+                if (index == visibleChapters.lastIndex) {
+                    Spacer(Modifier.height(12.dp))
                 }
             }
         }
@@ -1626,7 +1670,8 @@ private fun formatReadTime(totalMinutes: Int): String {
 private fun furthestReadChapter(book: SampleBookUi): Int {
     val fromNumbers = book.chapters.filter { it.isRead }
         .mapNotNull {
-            it.number.removePrefix("Ch. ").trim().toDoubleOrNull()
+            it.sortNumber
+                ?: it.number.removePrefix("Ch. ").trim().toDoubleOrNull()
         }
         .maxOrNull()
     return fromNumbers?.toInt()
@@ -2544,8 +2589,10 @@ private fun BookTrackerOverlay(
                                                 Arrangement.spacedBy(10.dp),
                                         ) {
                                             if (!result.coverUrl.isNullOrBlank()) {
-                                                AsyncImage(
-                                                    model = result.coverUrl,
+                                                BoundedAsyncImage(
+                                                    data = result.coverUrl,
+                                                    widthPx = 144,
+                                                    heightPx = 208,
                                                     contentDescription = null,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier
@@ -2811,7 +2858,7 @@ private fun BookToolTile(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(colors.indigo.copy(alpha = if (enabled) 0.20f else 0.15f)),
+                    .background(if (colors.isDark) colors.contentSurfaceElevated else colors.indigo.copy(alpha = if (enabled) 0.20f else 0.15f)),
                 contentAlignment = Alignment.Center,
             ) {
                 if (icon == null) {
@@ -3026,7 +3073,8 @@ private fun MigrationOverlay(
     var search by remember(book.dbId) { mutableStateOf<MigrationSearchUi?>(null) }
     var preview by remember(book.dbId) { mutableStateOf<MigrationPreviewUi?>(null) }
     var message by remember(book.dbId) { mutableStateOf<String?>(null) }
-    var working by remember(book.dbId) { mutableStateOf(false) }
+    var workingLabel by remember(book.dbId) { mutableStateOf<String?>(null) }
+    val working = workingLabel != null
 
     fun loadCandidates() {
         loading = true
@@ -3099,7 +3147,7 @@ private fun MigrationOverlay(
                             )
                             Text(
                                 if (working) {
-                                    tr("Working…")
+                                    tr(workingLabel ?: "Migrating…")
                                 } else {
                                     tr("Searching installed sources…")
                                 },
@@ -3179,13 +3227,13 @@ private fun MigrationOverlay(
                             tr("Migrate to %s").format(current.candidate.sourceName),
                             primary = true,
                             onClick = {
-                                working = true
+                                workingLabel = "Migrating…"
                                 message = null
                                 scope.launch {
                                     onMigrateBook(current)
                                         .onFailure {
                                             message = it.message ?: tr("Migration failed")
-                                            working = false
+                                            workingLabel = null
                                         }
                                 }
                             },
@@ -3252,7 +3300,7 @@ private fun MigrationOverlay(
                                                 RoundedCornerShape(12.dp),
                                             )
                                             .clickable {
-                                                working = true
+                                                workingLabel = "Loading target chapters…"
                                                 message = null
                                                 scope.launch {
                                                     onPreviewMigration(candidate)
@@ -3261,7 +3309,7 @@ private fun MigrationOverlay(
                                                             message = it.message
                                                                 ?: tr("Could not load target chapters")
                                                         }
-                                                    working = false
+                                                    workingLabel = null
                                                 }
                                             }
                                             .padding(10.dp),

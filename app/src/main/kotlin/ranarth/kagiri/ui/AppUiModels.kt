@@ -45,6 +45,7 @@ data class SampleChapterUi(
     val isCurrent: Boolean = false,
     val downloadStatus: String? = null,
     val downloadProgressPercent: Int = 0,
+    val sortNumber: Double? = null,
 )
 
 @Immutable

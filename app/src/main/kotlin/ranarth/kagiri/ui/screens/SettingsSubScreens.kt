@@ -38,7 +38,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -95,6 +94,8 @@ import ranarth.kagiri.core.TranslationProviderOptions
 import ranarth.kagiri.core.normalizeTranslationFallbackProvider
 import ranarth.kagiri.core.normalizeMangaOcrLanguage
 import ranarth.kagiri.core.normalizeTranslationProvider
+import ranarth.kagiri.core.normalizeTranslationLanguageCode
+import ranarth.kagiri.core.TranslationLanguages
 import ranarth.kagiri.core.translationPromptRowLabel
 import ranarth.kagiri.models.ModelInstallState
 import ranarth.kagiri.models.ModelManager
@@ -110,6 +111,7 @@ import ranarth.kagiri.network.DohValidator
 import ranarth.kagiri.ui.DownloadItemUi
 import ranarth.kagiri.ui.GlossaryItemUi
 import ranarth.kagiri.ui.components.KagiriBlurSource
+import ranarth.kagiri.ui.components.kagiriSliderColors
 import ranarth.kagiri.ui.components.KagiriSwitch
 import ranarth.kagiri.ui.components.KagiriGlassBottomSheetOverlay
 import ranarth.kagiri.ui.components.KagiriGlassDialogOverlay
@@ -426,7 +428,7 @@ fun NetworkSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                         Column {
                             NetworkSwitchRow(
                                 title = tr("Cloudflare bypass"),
-                                subtitle = tr("Solve Cloudflare challenges automatically"),
+                                subtitle = tr("Open a browser check when a source asks for one"),
                                 checked = cloudflareBypass,
                                 onCheckedChange = {
                                     cloudflareBypass = it
@@ -792,19 +794,7 @@ fun NetworkSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                 },
                                 valueRange = 0f..5000f,
                                 steps = 19,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = if (colors.isDark) {
-                                        Color(0xFFF5F7FF)
-                                    } else {
-                                        colors.primaryAction
-                                    },
-                                    activeTrackColor = if (colors.isDark) {
-                                        colors.indigo
-                                    } else {
-                                        colors.primaryAction
-                                    },
-                                    inactiveTrackColor = colors.onSurface.copy(alpha = 0.12f),
-                                ),
+                                colors = kagiriSliderColors(),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -821,7 +811,7 @@ fun NetworkSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                 }
                 NetworkSection(
                     title = tr("Background work"),
-                    subtitle = tr("Needed to download chapters with the screen off. Some phones (MIUI/HyperOS) block the network in the background."),
+                    subtitle = tr("Needed to download chapters and keep text-to-speech playing with the screen off. Some phones (MIUI/HyperOS) block background work."),
                 ) {
                     TranslationCard {
                         Row(
@@ -927,14 +917,15 @@ fun TranslationSettingsScreen(
         mutableStateOf(normalizeTranslationProvider(settingsStore.translationProvider))
     }
     var sourceLang by remember {
-        mutableStateOf(settingsStore.translationSourceLang.trim().ifBlank { "auto" })
+        mutableStateOf(normalizeTranslationLanguageCode(settingsStore.translationSourceLang))
     }
     var targetLang by remember {
-        mutableStateOf(settingsStore.translationTargetLang.trim().ifBlank { "id" })
+        mutableStateOf(normalizeTranslationLanguageCode(settingsStore.translationTargetLang, "id").takeUnless { it == "auto" } ?: "id")
     }
     var apiKeys by remember(selectedProvider) {
         mutableStateOf(settingsStore.translationApiKeysFor(selectedProvider))
     }
+    var languagePicker by remember { mutableStateOf<String?>(null) }
     var showPairEditor by remember(initialSection) {
         mutableStateOf(initialSection == "language")
     }
@@ -1267,23 +1258,15 @@ fun TranslationSettingsScreen(
                                 modifier = Modifier.padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
-                                ProviderDropdown(
+                                ProviderLanguageField(
                                     label = tr("Source language"),
-                                    options = translationLanguageOptions(sourceLang, includeAuto = true),
-                                    selectedKey = sourceLang.lowercase(),
-                                    onSelect = { code ->
-                                        sourceLang = code
-                                        settingsStore.translationSourceLang = code
-                                    },
+                                    code = sourceLang,
+                                    onClick = { languagePicker = "source" },
                                 )
-                                ProviderDropdown(
+                                ProviderLanguageField(
                                     label = tr("Target language"),
-                                    options = translationLanguageOptions(targetLang, includeAuto = false),
-                                    selectedKey = targetLang.lowercase(),
-                                    onSelect = { code ->
-                                        targetLang = code
-                                        settingsStore.translationTargetLang = code
-                                    },
+                                    code = targetLang,
+                                    onClick = { languagePicker = "target" },
                                 )
                             }
                         }
@@ -1346,7 +1329,6 @@ fun TranslationSettingsScreen(
                             TranslationProviderIds.GEMINI,
                             TranslationProviderIds.ANTHROPIC ->
                                 modelName.isNotBlank() && apiKeys.isNotBlank()
-                            TranslationProviderIds.GOOGLE_ADVANCED,
                             TranslationProviderIds.DEEPL,
                             TranslationProviderIds.YANDEX_CLOUD ->
                                 apiKeys.isNotBlank()
@@ -1374,6 +1356,7 @@ fun TranslationSettingsScreen(
                                 tr("Set the model and API key first")
                             selectedProvider !in setOf(
                                 TranslationProviderIds.GOOGLE,
+                                TranslationProviderIds.GOOGLE_ADVANCED,
                                 TranslationProviderIds.YANDEX_FREE,
                             ) && !testReady ->
                                 tr("Set an API key first")
@@ -1644,7 +1627,7 @@ fun TranslationSettingsScreen(
                                             ApiKeysField(
                                                 value = apiKeys,
                                                 placeholder = "API key",
-                                                helper = tr("Your own key. Several keys are rotated round-robin when rate limits are hit."),
+                                                helper = tr("Optional. Empty uses the built-in Google client key. Your own keys are tried first."),
                                                 onValueChange = {
                                                     apiKeys = it
                                                     settingsStore.setTranslationApiKeysFor(
@@ -1804,11 +1787,7 @@ fun TranslationSettingsScreen(
                                     },
                                     valueRange = 0f..10f,
                                     steps = 9,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = colors.primaryAction,
-                                        activeTrackColor = colors.primaryAction,
-                                        inactiveTrackColor = colors.onSurface.copy(alpha = 0.18f),
-                                    ),
+                                    colors = kagiriSliderColors(),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 ProviderDivider()
@@ -1852,32 +1831,9 @@ fun TranslationSettingsScreen(
                                                     languageName = name,
                                                     code = code,
                                                     downloaded = downloaded,
-                                                    selected = lang in enabledOcrLanguages,
+                                                    selected = downloaded && lang in enabledOcrLanguages,
                                                 )
                                             }
-                                        }
-                                    }
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(
-                                            when {
-                                                !BuildConfig.HAS_KAGIRI_VISION -> "Lite"
-                                                modelBusyId == "manifest" -> tr("Checking\u2026")
-                                                visionReady -> tr("Ready")
-                                                needed.isEmpty() -> tr("Not downloaded")
-                                                neededInstalled == 0 -> tr("Not downloaded")
-                                                else -> tr("%s of %s installed").format(neededInstalled, needed.size)
-                                            },
-                                            color = colors.cyan,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                        if (BuildConfig.HAS_KAGIRI_VISION) {
-                                            Icon(
-                                                KagiriIcons.ChevronRight,
-                                                contentDescription = tr("Manage OCR models"),
-                                                tint = colors.cyan,
-                                                modifier = Modifier.size(16.dp),
-                                            )
                                         }
                                     }
                                 }
@@ -2290,15 +2246,17 @@ fun TranslationSettingsScreen(
                                                 languageName = name,
                                                 code = code,
                                                 downloaded = downloaded,
-                                                selected = enabled,
+                                                selected = downloaded && enabled,
                                                 onClick = {
-                                                    enabledOcrLanguages = if (enabled) {
-                                                        enabledOcrLanguages - lang
-                                                    } else {
-                                                        enabledOcrLanguages + lang
+                                                    if (downloaded) {
+                                                        enabledOcrLanguages = if (enabled) {
+                                                            enabledOcrLanguages - lang
+                                                        } else {
+                                                            enabledOcrLanguages + lang
+                                                        }
+                                                        settingsStore.mangaOcrLanguages =
+                                                            enabledOcrLanguages
                                                     }
-                                                    settingsStore.mangaOcrLanguages =
-                                                        enabledOcrLanguages
                                                 },
                                             )
                                         }
@@ -2402,7 +2360,7 @@ fun TranslationSettingsScreen(
                                             }
                                             FilterPill(
                                                 label = when {
-                                                    modelBusyId == pkg.id -> tr("Working\u2026")
+                                                    modelBusyId == pkg.id -> if (status.state == ModelInstallState.INSTALLED) tr("Deleting\u2026") else tr("Downloading\u2026")
                                                     status.state == ModelInstallState.INSTALLED -> tr("Delete")
                                                     status.state == ModelInstallState.NOT_INSTALLED -> "Download"
                                                     else -> tr("Re-download")
@@ -2490,6 +2448,30 @@ fun TranslationSettingsScreen(
                 }
             }
         }
+    }
+    when (languagePicker) {
+        "source" -> GlossaryLanguagePickerOverlay(
+            title = tr("Source language"),
+            selectedCode = sourceLang,
+            includeAuto = true,
+            onSelect = { code ->
+                sourceLang = code
+                settingsStore.translationSourceLang = code
+                languagePicker = null
+            },
+            onDismiss = { languagePicker = null },
+        )
+        "target" -> GlossaryLanguagePickerOverlay(
+            title = tr("Target language"),
+            selectedCode = targetLang,
+            includeAuto = false,
+            onSelect = { code ->
+                targetLang = code
+                settingsStore.translationTargetLang = code
+                languagePicker = null
+            },
+            onDismiss = { languagePicker = null },
+        )
     }
 }
 
@@ -3283,7 +3265,7 @@ private fun TrackerBadge(tracker: TrackerId) {
         TrackerId.BANGUMI -> TrackerBadgeStyle(
             colors.indigo.copy(alpha = 0.25f),
             colors.indigo.copy(alpha = 0.35f),
-            if (colors.isDark) Color(0xFFE6DEFF) else colors.indigo,
+            if (colors.isDark) colors.onSurface else colors.indigo,
             12.5f,
         )
         TrackerId.HIKKA -> TrackerBadgeStyle(
@@ -3792,11 +3774,7 @@ private fun LimitSliderRow(
             onValueChange = onChange,
             valueRange = range,
             steps = steps,
-            colors = SliderDefaults.colors(
-                thumbColor = Color(0xFFF5F7FF),
-                activeTrackColor = colors.indigo,
-                inactiveTrackColor = colors.glassBorder,
-            ),
+            colors = kagiriSliderColors(),
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -4417,41 +4395,41 @@ private fun TestProviderRow(
 }
 
 private fun translationLanguageName(code: String): String =
-    when (code.trim().lowercase()) {
-        "", "auto" -> tr("Auto detect")
-        "en" -> tr("English")
-        "id" -> tr("Indonesian")
-        "ja", "jp" -> tr("Japanese")
-        "ko" -> tr("Korean")
-        "zh" -> tr("Chinese")
-        "ar" -> tr("Arabic")
-        "es" -> tr("Spanish")
-        "fr" -> tr("French")
-        "ru" -> tr("Russian")
-        else -> code.trim().uppercase()
-    }
+    TranslationLanguages.firstOrNull {
+        it.code == normalizeTranslationLanguageCode(code, "")
+    }?.let { tr(it.name) } ?: code.trim().uppercase()
 
-private fun translationLanguageOptions(
-    current: String,
-    includeAuto: Boolean,
-): List<Pair<String, String>> {
-    val base = listOf(
-        "en" to tr("English"),
-        "id" to tr("Indonesian"),
-        "ja" to tr("Japanese"),
-        "ko" to tr("Korean"),
-        "zh" to tr("Chinese"),
-        "ar" to tr("Arabic"),
-        "es" to tr("Spanish"),
-        "fr" to tr("French"),
-        "ru" to tr("Russian"),
-    )
-    val withAuto = if (includeAuto) listOf("auto" to tr("Auto detect")) + base else base
-    val code = current.trim().lowercase()
-    return if (code.isBlank() || withAuto.any { it.first == code }) {
-        withAuto
-    } else {
-        withAuto + (code to translationLanguageName(code))
+@Composable
+private fun ProviderLanguageField(label: String, code: String, onClick: () -> Unit) {
+    val colors = LocalKagiriColors.current
+    ProviderField(label = label) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(colors.backgroundDeep.copy(alpha = 0.6f))
+                .border(1.dp, colors.onSurface.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
+                .clickable(onClick = onClick)
+                .padding(start = 14.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                translationLanguageName(code),
+                color = colors.onSurface,
+                fontSize = 13.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                KagiriIcons.ChevronDown,
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 

@@ -8,17 +8,21 @@ import kotlinx.coroutines.launch
 import ranarth.kagiri.core.AppBootstrapState
 import ranarth.kagiri.core.scheduleUpdatesCheck
 import ranarth.kagiri.data.db.KagiriDatabase
+import ranarth.kagiri.images.KagiriImageLane
+import ranarth.kagiri.images.buildKagiriImageLoader
+import ranarth.kagiri.images.trimKagiriImageMemory
 
 class KagiriApplication : Application(),
     coil3.SingletonImageLoader.Factory {
     override fun newImageLoader(
         context: android.content.Context,
-    ): coil3.ImageLoader = coil3.ImageLoader.Builder(context)
-        .components {
-            add(coil3.svg.SvgDecoder.Factory())
-            add(coil3.network.okhttp.OkHttpNetworkFetcherFactory())
-        }
-        .build()
+    ): coil3.ImageLoader = buildKagiriImageLoader(context)
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        trimKagiriImageMemory(this, level)
+        ranarth.kagiri.ui.screens.trimPageTileCache(level)
+    }
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val bootstrap = AppBootstrapState()
@@ -29,6 +33,7 @@ class KagiriApplication : Application(),
 
     override fun onCreate() {
         super.onCreate()
+        KagiriImageLane.init(this)
         runCatching {
             ranarth.kagiri.ui.KagiriLocale.setLanguage(
                 getSharedPreferences("kagiri_settings", MODE_PRIVATE).getString("app_language", "en") ?: "en",

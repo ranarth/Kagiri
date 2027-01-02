@@ -62,17 +62,12 @@ fun SourceFilterSheet(
     onApply: (String, SourceFilterSelection) -> Unit,
 ) {
     val colors = LocalKagiriColors.current
+    val accentText = if (colors.isDark) colors.cyan else colors.primaryAction
     var draftQuery by remember { mutableStateOf(initialQuery) }
     var draft by remember { mutableStateOf(initialSelection) }
     var presetName by remember { mutableStateOf("") }
     var savingPreset by remember { mutableStateOf(false) }
-    val expanded = remember {
-        mutableStateMapOf<String, Boolean>().apply {
-            groups.forEachIndexed { index, group ->
-                put(group.id, index < 3 || group.id == "genre")
-            }
-        }
-    }
+    var expandedId by remember { mutableStateOf<String?>(null) }
     val genreQueries = remember { mutableStateMapOf<String, String>() }
 
     KagiriGlassBottomSheetOverlay(onDismiss = onDismiss, cornerRadius = 26.dp) {
@@ -149,7 +144,7 @@ fun SourceFilterSheet(
                         )
                         Text(
                             tr("Save current filters"),
-                            color = colors.cyan,
+                            color = accentText,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
@@ -227,14 +222,14 @@ fun SourceFilterSheet(
                 }
 
                 groups.forEach { group ->
-                    val isExpanded = expanded[group.id] == true
+                    val isExpanded = expandedId == group.id
                     val selected = draft[group.id].orEmpty()
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { expanded[group.id] = !isExpanded }
+                                .clickable { expandedId = if (isExpanded) null else group.id }
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -243,21 +238,30 @@ fun SourceFilterSheet(
                                 color = colors.onSurface,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f),
                             )
                             if (!isExpanded) {
-                                val summary = selected.mapNotNull { value ->
+                                val labels = selected.mapNotNull { value ->
                                     group.options.firstOrNull { it.value == value }?.label
-                                }.joinToString(", ")
-                                if (summary.isNotBlank()) {
-                                    Text(
-                                        summary,
-                                        color = colors.onSurfaceVariant,
-                                        fontSize = 13.sp,
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(end = 8.dp),
-                                    )
+                                }.map { tr(it) }
+                                val summary = when {
+                                    labels.isEmpty() -> ""
+                                    labels.size <= 2 -> labels.joinToString(", ")
+                                    else -> labels.take(2).joinToString(", ") +
+                                        " +${labels.size - 2}"
                                 }
+                                Text(
+                                    summary,
+                                    color = accentText,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(start = 12.dp, end = 8.dp),
+                                )
+                            } else {
+                                Spacer(Modifier.weight(1f))
                             }
                             Icon(
                                 KagiriIcons.ChevronRight,
@@ -296,10 +300,10 @@ fun SourceFilterSheet(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(999.dp))
                                                 .background(
-                                                    if (isSelected) {
-                                                        colors.primaryAction
-                                                    } else {
-                                                        Color.Transparent
+                                                    when {
+                                                        isSelected -> colors.primaryAction
+                                                        colors.isDark -> Color.Transparent
+                                                        else -> Color.White.copy(alpha = 0.55f)
                                                     },
                                                 )
                                                 .border(

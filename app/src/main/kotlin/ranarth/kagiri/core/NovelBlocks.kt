@@ -50,7 +50,7 @@ private fun appendNovelBlocks(node: Node, blocks: MutableList<NovelBlock>) {
     val hasBlockOrImageChild = node.children().any { child ->
         child.tagName().lowercase() in novelBlockTags ||
             imageUrlFromElement(child) != null ||
-            child.select("img, image, object, picture, input").isNotEmpty() ||
+            child.select("img, image, object, picture, input, embed").isNotEmpty() ||
             backgroundImageUrl(child) != null
     }
     if (tag in novelBlockTags && !hasBlockOrImageChild) {
@@ -94,6 +94,10 @@ internal fun imageUrlFromElement(element: Element): String? {
                 .orEmpty()
         }
         "source" -> element.attr("src").ifBlank { srcsetUrl(element.attr("srcset")) }
+        "embed" -> element.attr("src").takeIf {
+            element.attr("type").startsWith("image/", ignoreCase = true) ||
+                isNovelImagePath(it)
+        }.orEmpty()
         "input" -> element.attr("src").takeIf {
             element.attr("type").equals("image", ignoreCase = true)
         }.orEmpty()

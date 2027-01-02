@@ -1,6 +1,8 @@
 package ranarth.kagiri.ui
 
 val I18nDictCore: Map<String, String> = mapOf(
+    "Migrating…" to "Memindahkan…",
+    "Loading target chapters…" to "Memuat chapter tujuan…",
     "Downloading %s%%" to "Download %s%%",
     "Download complete" to "Download selesai",
     "Download failed: %s" to "Download gagal: %s",
@@ -111,7 +113,6 @@ val I18nDictCore: Map<String, String> = mapOf(
     "Yandex Translate (unofficial) returned invalid JSON" to "Yandex Translate (unofficial) ngasih JSON yang nggak valid",
     "Yandex Translate (unofficial) failed with code %s" to "Yandex Translate (unofficial) gagal dengan kode %s",
     "Yandex Translate (unofficial) returned no text" to "Yandex Translate (unofficial) nggak ngasih teks apa pun",
-    "Google Translate Advanced needs a key in Settings, or use Google Translate" to "Google Translate Advanced butuh key di Pengaturan, atau pakai Google Translate aja",
     "Google Translate Advanced returned no text" to "Google Translate Advanced nggak ngasih teks apa pun",
     "Google Translate Advanced failed" to "Google Translate Advanced gagal",
     "Unexpected translation response" to "Respons terjemahan nggak sesuai harapan",

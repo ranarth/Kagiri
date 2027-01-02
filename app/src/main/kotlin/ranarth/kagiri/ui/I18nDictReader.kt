@@ -1,6 +1,8 @@
 package ranarth.kagiri.ui
 
 val I18nDictReader: Map<String, String> = mapOf(
+    "Downloading\u2026" to "Mendownload\u2026",
+    "Deleting\u2026" to "Menghapus\u2026",
     " Queue stopped at page %s." to " Antrean berhenti di halaman %s.",
     " Showing the last downloaded manifest." to " Menampilkan manifest terakhir yang didownload.",
     " · %s queued" to " · %s dalam antrean",
@@ -16,6 +18,10 @@ val I18nDictReader: Map<String, String> = mapOf(
     "ALL VOICES" to "SEMUA SUARA",
     "Applies to this book only. Global follows Settings > Translation." to "Cuma berlaku buat buku ini. Global ngikutin Pengaturan > Translation.",
     "Apply" to "Terapkan",
+    "AUTO SCROLL FLOATING" to "AUTO SCROLL FLOATING",
+    "AUTO SCROLL SPEED" to "KECEPATAN AUTO SCROLL",
+    "Auto scroll floating" to "Auto scroll floating",
+    "Show the floating auto scroll button while reading" to "Tampilkan tombol auto scroll melayang saat membaca",
     "Back" to "Kembali",
     "Background" to "Background",
     "Basic quality" to "Kualitas dasar",
@@ -112,6 +118,7 @@ val I18nDictReader: Map<String, String> = mapOf(
     "Medium" to "Sedang",
     "Menu opens with" to "Menu dibuka dengan",
     "MENU OPENS WITH" to "MENU DIBUKA DENGAN",
+    "Loading chapter..." to "Lagi memuat chapter...",
     "Mini player" to "Pemutar mini",
     "Model download failed." to "Download model gagal.",
     "Model manager is still starting. Try again in a moment." to "Pengelola model masih lagi mulai. Coba lagi sebentar lagi.",
@@ -131,6 +138,7 @@ val I18nDictReader: Map<String, String> = mapOf(
     "Not downloaded" to "Belum didownload",
     "Not selected" to "Belum dipilih",
     "Nothing" to "Tanpa aksi",
+    "Notifications are off, so playback controls will not show in the notification shade." to "Notifikasi mati, jadi kontrol playback nggak akan muncul di panel notifikasi.",
     "OCR and core engine packages download from Kagiri-Models and are verified by SHA-256 before use. None are bundled." to "Paket OCR dan engine inti didownload dari Kagiri-Models dan diverifikasi pakai SHA-256 sebelum dipakai. Nggak ada yang dibundel.",
     "OCR models" to "Model OCR",
     "Off" to "Mati",

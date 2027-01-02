@@ -48,10 +48,13 @@ data class NovelMoreSettings(
     val selectableText: Boolean = true,
     val menuTapCount: Int = 1,
     val manualHighlight: Boolean = false,
+    val autoscrollFloatingEnabled: Boolean = false,
+    val autoscrollSpeedDpPerSec: Int = DEFAULT_AUTOSCROLL_SPEED_DP_PER_SEC,
 ) {
     fun normalized() = copy(
         readingMode = if (readingMode == "pages") "pages" else "feed",
         menuTapCount = if (menuTapCount == 2) 2 else 1,
+        autoscrollSpeedDpPerSec = normalizeAutoscrollSpeedDpPerSec(autoscrollSpeedDpPerSec),
     )
 }
 
@@ -177,6 +180,8 @@ fun encodeNovelMore(value: NovelMoreSettings): String = encodeFields(
         "selectable" to value.selectableText.toString(),
         "taps" to value.menuTapCount.toString(),
         "highlight" to value.manualHighlight.toString(),
+        "autoscrollFloating" to value.autoscrollFloatingEnabled.toString(),
+        "autoscrollSpeed" to value.autoscrollSpeedDpPerSec.toString(),
     ),
 )
 
@@ -189,6 +194,11 @@ fun decodeNovelMore(raw: String): NovelMoreSettings {
         selectableText = fields.bool("selectable", true),
         menuTapCount = fields.int("taps", 1),
         manualHighlight = fields.bool("highlight", false),
+        autoscrollFloatingEnabled = fields.bool("autoscrollFloating", false),
+        autoscrollSpeedDpPerSec = fields.int(
+            "autoscrollSpeed",
+            DEFAULT_AUTOSCROLL_SPEED_DP_PER_SEC,
+        ),
     ).normalized()
 }
 
@@ -302,9 +312,23 @@ val TranslationLanguages = listOf(
     TranslationLanguage("tl", "Filipino"),
 )
 
+fun normalizeTranslationLanguageCode(code: String, fallback: String = "auto"): String =
+    when (val normalized = code.trim().lowercase().replace('_', '-')) {
+        "" -> fallback
+        "jp" -> "ja"
+        "kr" -> "ko"
+        "cn", "tw", "hk", "zh-cn", "zh-tw", "zh-hk", "zh-hans", "zh-hant" -> "zh"
+        "in" -> "id"
+        "iw" -> "he"
+        "fil" -> "tl"
+        "nb", "nn" -> "no"
+        else -> normalized.substringBefore('-')
+    }
+
 fun translationLanguageName(code: String): String =
-    TranslationLanguages.firstOrNull { it.code == code.lowercase() }?.name
-        ?: code.uppercase()
+    TranslationLanguages.firstOrNull {
+        it.code == normalizeTranslationLanguageCode(code, "")
+    }?.name ?: code.trim().uppercase()
 
 fun updatedRecentLanguagePairs(
     existing: List<Pair<String, String>>,

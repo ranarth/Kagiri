@@ -6,7 +6,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ranarth.kagiri.core.addByLinkHostScore
 import ranarth.kagiri.core.normalizeAddByLinkUrl
+import ranarth.kagiri.core.parseAddByLinkInput
 import ranarth.kagiri.core.pluginHostsFromScript
+import ranarth.kagiri.core.resolveSourceBookWebUrl
 
 class AddByLinkTest {
     @Test
@@ -55,5 +57,52 @@ class AddByLinkTest {
         assertEquals(0, addByLinkHostScore("komiku.org", "komiku.to"))
         assertEquals(0, addByLinkHostScore("example.com", "komiku.org"))
         assertTrue(addByLinkHostScore("v1.westmanga.top", "v1.westmanga.top") == 2)
+    }
+
+    @Test
+    fun parsesBatchLinksAndCollapsesDuplicates() {
+        assertEquals(
+            listOf("https://a.example/book/1", "https://b.example/book/2"),
+            parseAddByLinkInput(
+                " https://a.example/book/1,\nhttps://b.example/book/2\nhttps://a.example/book/1 ",
+            ),
+        )
+        assertEquals(emptyList<String>(), parseAddByLinkInput(" \n, "))
+    }
+
+    @Test
+    fun resolvesSourceBookWebUrl() {
+        val script = """local BASE = "https://14.voratoon.com""""
+        assertEquals(
+            "https://14.voratoon.com/series/x",
+            resolveSourceBookWebUrl(" https://14.voratoon.com/series/x ", script),
+        )
+        assertEquals(
+            "https://14.voratoon.com/series/x",
+            resolveSourceBookWebUrl("/series/x", script),
+        )
+        assertEquals(
+            "https://14.voratoon.com/series/x",
+            resolveSourceBookWebUrl("series/x", script),
+        )
+        assertEquals(
+            "https://voratoon.co/series/x",
+            resolveSourceBookWebUrl("//voratoon.co/series/x"),
+        )
+        assertEquals(
+            "https://voratoon.co/series/x",
+            resolveSourceBookWebUrl("voratoon.co/series/x"),
+        )
+    }
+
+    @Test
+    fun rejectsNonWebBookUrls() {
+        assertNull(resolveSourceBookWebUrl(""))
+        assertNull(resolveSourceBookWebUrl("/series/x"))
+        assertNull(resolveSourceBookWebUrl("file:///data/book.epub"))
+        assertNull(resolveSourceBookWebUrl("content://media/book"))
+        assertNull(resolveSourceBookWebUrl("javascript:alert(1)"))
+        assertNull(resolveSourceBookWebUrl("https://localhost/series/x"))
+        assertNull(resolveSourceBookWebUrl("bukan link"))
     }
 }

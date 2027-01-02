@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -78,6 +79,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.StrokeCap
@@ -95,6 +97,9 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -125,9 +130,16 @@ import ranarth.kagiri.ui.components.KagiriIcons
 import ranarth.kagiri.ui.components.KagiriLogo
 import ranarth.kagiri.ui.components.KagiriPrimaryButton
 import ranarth.kagiri.ui.components.KagiriSecondaryButton
-import ranarth.kagiri.core.normalizeAddByLinkUrl
+import ranarth.kagiri.core.SourceLinkAddress
+import ranarth.kagiri.core.normalizeSourceLinkAddress
+import ranarth.kagiri.core.parseAddByLinkInput
+import ranarth.kagiri.data.AddByLinkCheck
+import ranarth.kagiri.data.AddByLinkStatus
+import kotlinx.coroutines.delay
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.input.KeyboardType
+import ranarth.kagiri.images.evictKagiriImageCache
+import ranarth.kagiri.ui.components.BoundedAsyncImage
 import ranarth.kagiri.ui.components.SourceIcon
 import ranarth.kagiri.ui.theme.KagiriDimens
 import ranarth.kagiri.ui.theme.KagiriBodyFontFamily
@@ -148,6 +160,7 @@ fun DashboardScreen(
     hasInstalledSource: Boolean = false,
     cardStyle: LibraryCardStyle = LibraryCardStyle.MAT,
     onRefreshUpdates: (suspend () -> Result<UpdatesCheckReport>)? = null,
+    onSeeAllUpdates: (String) -> Unit = {},
 ) {
     val colors = LocalKagiriColors.current
     val strings = LocalKagiriStrings.current
@@ -169,16 +182,7 @@ fun DashboardScreen(
         books.filter { it.lastReadAt > 0L }.sortedByDescending { it.lastReadAt }
     }
     val continueBook = history.firstOrNull()
-    val updates = remember(books) {
-        books.filter { it.isInLibrary }.flatMap { book ->
-            book.chapters
-                .filter { it.releaseDateMillis != null }
-                .map { chapter -> book to chapter }
-        }.sortedByDescending { it.second.releaseDateMillis ?: 0L }.take(30)
-    }
-    val updateGroups = remember(updates) {
-        updates.groupBy { (book, chapter) -> book.source to dayGroupLabel(chapter.releaseDateMillis ?: 0L, strings.today, strings.yesterday) }
-    }
+    val updateStacks = remember(books) { buildSourceUpdateStacks(books) }
 
     LazyColumn(
         modifier = Modifier
@@ -395,7 +399,7 @@ fun DashboardScreen(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            if (updateGroups.isEmpty()) {
+            if (updateStacks.isEmpty()) {
                 KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -421,68 +425,13 @@ fun DashboardScreen(
                 }
             }
         }
-        updateGroups.forEach { (groupKey, entries) ->
-            val (source, dayLabel) = groupKey
-            item(key = "updates-$source-$dayLabel") {
-                KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(colors.secondaryContainer),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(KagiriIcons.BookOpen, contentDescription = null, tint = colors.cyan, modifier = Modifier.size(16.dp))
-                            }
-                            Text(source, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.secondaryContainer)
-                                    .border(0.75.dp, colors.activeBorder, CircleShape)
-                                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                            ) {
-                                Text("${entries.size} ${strings.newLabel}", color = colors.cyan, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            Spacer(Modifier.weight(1f))
-                            Text(dayLabel, color = colors.onSurfaceVariant, fontSize = 11.sp)
-                        }
-                        entries.forEach { (book, chapter) ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onOpenBook(book.id) },
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                BookCoverStub(
-                                    title = book.title,
-                                    isLightNovel = book.isLightNovel,
-                                coverUrl = book.coverUrl,
-                                    modifier = Modifier.width(42.dp).height(60.dp),
-                                )
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(book.title, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        "${chapter.number} \u00b7 ${relativeTimeLabel(chapter.releaseDateMillis ?: 0L, strings.justNow)}",
-                                        color = colors.onSurfaceVariant,
-                                        fontSize = 11.sp,
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(colors.secondaryContainer)
-                                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                                ) {
-                                    Text("+1", color = colors.cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
-                }
+        updateStacks.forEach { stack ->
+            item(key = "updates-${stack.sourceKey}") {
+                SourceUpdateStackCard(
+                    stack = stack,
+                    onOpenBook = onOpenBook,
+                    onSeeAllUpdates = onSeeAllUpdates,
+                )
             }
         }
     }
@@ -899,7 +848,7 @@ private fun GoalToggle(
 private fun continueChapterOf(book: SampleBookUi): SampleChapterUi? =
     continueChapterFor(book)
 
-private fun relativeTimeLabel(millis: Long, justNow: String): String {
+internal fun relativeTimeLabel(millis: Long, justNow: String): String {
     if (millis <= 0L) return ""
     val minutes = (System.currentTimeMillis() - millis) / 60_000L
     return when {
@@ -911,7 +860,7 @@ private fun relativeTimeLabel(millis: Long, justNow: String): String {
     }
 }
 
-private fun dayGroupLabel(millis: Long, todayLabel: String, yesterdayLabel: String): String {
+internal fun dayGroupLabel(millis: Long, todayLabel: String, yesterdayLabel: String): String {
     if (millis <= 0L) return ""
     val startOfDay = { time: Long ->
         Calendar.getInstance().apply {
@@ -2114,8 +2063,23 @@ private fun sourceVersionLabel(version: String): String {
 }
 
 @OptIn(ExperimentalFoundationApi::class)
+class FinderSession {
+    var globalQuery by mutableStateOf<String?>(null)
+    var globalSearching by mutableStateOf(false)
+    var globalResults by mutableStateOf<List<Pair<SourceCatalogEntry, List<SourceBook>>>>(emptyList())
+    var globalErrors by mutableStateOf<Map<String, String>>(emptyMap())
+    var lang by mutableStateOf<String?>(null)
+    var type by mutableStateOf("All")
+    var query by mutableStateOf("")
+    var showMoreLangs by mutableStateOf(false)
+    var selectedSourceId by mutableStateOf<String?>(null)
+    val listState = LazyListState()
+    val searchScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+}
+
 @Composable
 fun FinderScreen(
+    session: FinderSession,
     installedCatalog: List<SourceCatalogEntry>,
     savedCounts: Map<String, Int>,
     spotlightBooks: List<SampleBookUi>,
@@ -2126,24 +2090,24 @@ fun FinderScreen(
     onBrowseSource: (SourceCatalogEntry) -> Unit = {},
     onGlobalSearch: (suspend (SourceCatalogEntry, String) -> Result<PagedResult<SourceBook>>)? = null,
     onOpenSourceBook: ((SourceCatalogEntry, SourceBook) -> Unit)? = null,
-    onAddByLink: (suspend (String) -> Result<Unit>)? = null,
+    onCheckAddByLink: (suspend (String) -> List<AddByLinkCheck>)? = null,
+    onAddCheckedLinks: (suspend (List<AddByLinkCheck>) -> Int)? = null,
+    onAddedByLink: () -> Unit = {},
     columns: Int = 3,
     cardStyle: LibraryCardStyle = LibraryCardStyle.MAT,
 ) {
     val colors = LocalKagiriColors.current
     val strings = LocalKagiriStrings.current
     val scope = rememberCoroutineScope()
-    var globalQuery by remember { mutableStateOf<String?>(null) }
-    var globalSearching by remember { mutableStateOf(false) }
-    var globalResults by remember {
-        mutableStateOf<List<Pair<SourceCatalogEntry, List<SourceBook>>>>(emptyList())
-    }
-    var globalErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var lang by remember { mutableStateOf<String?>(null) }
-    var type by remember { mutableStateOf("All") }
-    var query by remember { mutableStateOf("") }
-    var showMoreLangs by remember { mutableStateOf(false) }
-    var selectedSourceId by remember { mutableStateOf<String?>(null) }
+    var globalQuery by session::globalQuery
+    var globalSearching by session::globalSearching
+    var globalResults by session::globalResults
+    var globalErrors by session::globalErrors
+    var lang by session::lang
+    var type by session::type
+    var query by session::query
+    var showMoreLangs by session::showMoreLangs
+    var selectedSourceId by session::selectedSourceId
     var showAddByLink by remember { mutableStateOf(false) }
 
     val pinned = installedCatalog.filter { it.id in pinnedSourceIds }
@@ -2176,7 +2140,7 @@ fun FinderScreen(
         globalSearching = true
         globalResults = emptyList()
         globalErrors = emptyMap()
-        scope.launch {
+        session.searchScope.launch {
             val outcomes = coroutineScope {
                 globalTargets.map { entry ->
                     async { entry to search(entry, submitted) }
@@ -2195,6 +2159,7 @@ fun FinderScreen(
     }
 
     LazyColumn(
+        state = session.listState,
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
@@ -2695,7 +2660,12 @@ fun FinderScreen(
     if (showAddByLink) {
         AddByLinkSheet(
             onDismiss = { showAddByLink = false },
-            onAdd = onAddByLink,
+            onCheck = onCheckAddByLink,
+            onAdd = onAddCheckedLinks,
+            onAdded = {
+                showAddByLink = false
+                onAddedByLink()
+            },
         )
     }
 }
@@ -2703,16 +2673,39 @@ fun FinderScreen(
 @Composable
 private fun AddByLinkSheet(
     onDismiss: () -> Unit,
-    onAdd: (suspend (String) -> Result<Unit>)?,
+    onCheck: (suspend (String) -> List<AddByLinkCheck>)?,
+    onAdd: (suspend (List<AddByLinkCheck>) -> Int)?,
+    onAdded: () -> Unit,
 ) {
     val colors = LocalKagiriColors.current
     val strings = LocalKagiriStrings.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
-    var url by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    var input by remember { mutableStateOf("") }
+    var checks by remember { mutableStateOf<List<AddByLinkCheck>?>(null) }
+    var checking by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val valid = normalizeAddByLinkUrl(url) != null
+
+    LaunchedEffect(input) {
+        if (parseAddByLinkInput(input).isEmpty()) {
+            checks = null
+            checking = false
+            return@LaunchedEffect
+        }
+        checking = true
+        error = null
+        delay(400)
+        checks = onCheck?.invoke(input)
+        checking = false
+    }
+
+    val plan = checks
+    val blocking = plan?.filter { it.status == AddByLinkStatus.BLOCKING }.orEmpty()
+    val ready = plan?.filter { it.status == AddByLinkStatus.READY }.orEmpty()
+    val canAdd = plan != null && plan.isNotEmpty() && blocking.isEmpty() &&
+        !checking && !adding && onAdd != null
 
     KagiriGlassBottomSheetOverlay(
         onDismiss = { if (!adding) onDismiss() },
@@ -2722,6 +2715,7 @@ private fun AddByLinkSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -2746,16 +2740,19 @@ private fun AddByLinkSheet(
                     .background(colors.onSurface.copy(alpha = if (colors.isDark) 0.08f else 0.05f))
                     .border(
                         1.dp,
-                        if (error != null) colors.danger.copy(alpha = 0.6f)
-                        else colors.glassBorder,
+                        if (blocking.isNotEmpty() || error != null) {
+                            colors.danger.copy(alpha = 0.6f)
+                        } else {
+                            colors.glassBorder
+                        },
                         RoundedCornerShape(16.dp),
                     )
-                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Box(modifier = Modifier.weight(1f)) {
-                    if (url.isEmpty()) {
+                    if (input.isEmpty()) {
                         Text(
                             "https://...",
                             color = colors.onSurfaceVariant,
@@ -2764,12 +2761,14 @@ private fun AddByLinkSheet(
                         )
                     }
                     BasicTextField(
-                        value = url,
+                        value = input,
                         onValueChange = {
-                            url = it
+                            input = it
                             error = null
                         },
-                        singleLine = true,
+                        singleLine = false,
+                        minLines = 3,
+                        maxLines = 6,
                         enabled = !adding,
                         textStyle = androidx.compose.ui.text.TextStyle(
                             color = colors.onSurface,
@@ -2778,10 +2777,7 @@ private fun AddByLinkSheet(
                             lineHeight = 20.sp,
                         ),
                         cursorBrush = SolidColor(colors.cyan),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri,
-                            imeAction = ImeAction.Done,
-                        ),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -2792,7 +2788,7 @@ private fun AddByLinkSheet(
                         .clickable(enabled = !adding) {
                             clipboard.getText()?.text?.trim()?.let { pasted ->
                                 if (pasted.isNotEmpty()) {
-                                    url = pasted
+                                    input = pasted
                                     error = null
                                 }
                             }
@@ -2810,6 +2806,90 @@ private fun AddByLinkSheet(
             if (error != null) {
                 Text(error.orEmpty(), color = colors.danger, fontSize = 12.5.sp, lineHeight = 17.sp)
             }
+            when {
+                checking -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        color = colors.cyan,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        tr("Checking the link..."),
+                        color = colors.onSurfaceVariant,
+                        fontSize = 13.sp,
+                    )
+                }
+                plan != null -> {
+                    if (blocking.isNotEmpty()) {
+                        Text(
+                            tr("Fix these links first:"),
+                            color = colors.danger,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        blocking.forEach { blocked ->
+                            Text(
+                                "• ${blocked.message.orEmpty()}",
+                                color = colors.danger,
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp,
+                            )
+                        }
+                    }
+                    if (ready.isNotEmpty()) {
+                        Text(
+                            tr("Ready to add: %s").format(ready.size),
+                            color = colors.cyan,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        ready.take(4).forEach { item ->
+                            val book = item.book ?: return@forEach
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        colors.onSurface.copy(
+                                            alpha = if (colors.isDark) 0.07f else 0.05f,
+                                        ),
+                                    )
+                                    .padding(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                BookCoverStub(
+                                    title = book.title,
+                                    isLightNovel = false,
+                                    coverUrl = book.coverUrl,
+                                    cornerRadius = 8.dp,
+                                    modifier = Modifier
+                                        .width(44.dp)
+                                        .aspectRatio(1f / 1.45f),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        book.title,
+                                        color = colors.onSurface,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 18.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                    )
+                                    Text(
+                                        tr("Found in %s").format(item.entry?.name.orEmpty()),
+                                        color = colors.cyan,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2823,19 +2903,35 @@ private fun AddByLinkSheet(
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     KagiriPrimaryButton(
                         text = if (adding) tr("Adding...") else strings.addToLibrary,
-                        enabled = valid && !adding && onAdd != null,
+                        enabled = canAdd,
                         onClick = {
                             val add = onAdd ?: return@KagiriPrimaryButton
+                            val current = plan ?: return@KagiriPrimaryButton
+                            if (adding || blocking.isNotEmpty()) return@KagiriPrimaryButton
                             adding = true
                             error = null
                             scope.launch {
-                                add(url)
-                                    .onSuccess { onDismiss() }
-                                    .onFailure {
-                                        error = it.message
-                                            ?: tr("Could not add that link.")
-                                    }
+                                val addable = current.filter { it.canAdd }
+                                val added = try {
+                                    add(addable)
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    0
+                                }
                                 adding = false
+                                if (added > 0) {
+                                    Toast.makeText(
+                                        context,
+                                        tr("Added %s of %s").format(added, addable.size),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    onAdded()
+                                } else {
+                                    error = tr(
+                                        "Could not add this book to the library. Try again.",
+                                    )
+                                }
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -2989,7 +3085,7 @@ private fun SettingsNavRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(colors.primary.copy(alpha = 0.28f)),
+                .background(if (colors.isDark) colors.contentSurfaceElevated else colors.primary.copy(alpha = 0.28f)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, contentDescription = title, tint = colors.cyan, modifier = Modifier.size(20.dp))
@@ -3117,8 +3213,8 @@ fun FilterPill(
                         .weight(1f, fill = false)
                         .basicMarquee(
                             iterations = Int.MAX_VALUE,
-                            initialDelayMillis = 700,
-                            repeatDelayMillis = 900,
+                            initialDelayMillis = 1800,
+                            repeatDelayMillis = 1600,
                             velocity = 28.dp,
                         )
                 } else {
@@ -3312,17 +3408,13 @@ fun BookCoverStub(
 ) {
     val colors = LocalKagiriColors.current
     val shape = RoundedCornerShape(cornerRadius)
+    var coverSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     Box(
         modifier = modifier
+            .onSizeChanged { coverSize = it }
             .clip(shape)
             .background(
-                Brush.linearGradient(
-                    if (isLightNovel) {
-                        listOf(colors.secondaryContainer, colors.indigo)
-                    } else {
-                        listOf(colors.primary, Color(0xFF0E2A47))
-                    },
-                ),
+                if (colors.isDark) colors.contentSurfaceElevated else Color(0xFFDCE3EC),
             )
             .border(
                 if (selected) 2.dp else 0.75.dp,
@@ -3331,20 +3423,20 @@ fun BookCoverStub(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        if (!coverUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = coverUrl,
+        Icon(
+            KagiriIcons.BookOpen,
+            contentDescription = title,
+            tint = colors.onSurfaceVariant.copy(alpha = 0.85f),
+            modifier = Modifier.size(28.dp),
+        )
+        if (!coverUrl.isNullOrBlank() && coverSize.width > 0) {
+            BoundedAsyncImage(
+                data = coverUrl,
+                widthPx = coverSize.width,
+                heightPx = coverSize.height,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),
-            )
-        }
-        if (coverUrl.isNullOrBlank()) {
-            Icon(
-                KagiriIcons.BookOpen,
-                contentDescription = title,
-                tint = Color(0xFFF5F7FF).copy(alpha = 0.85f),
-                modifier = Modifier.size(28.dp),
             )
         }
         if (showTypeBadge) Box(
@@ -3439,10 +3531,15 @@ fun ManageExtensionsScreen(
     onSideloadSource: (suspend (Uri) -> Result<SourceCatalogEntry>)? = null,
     disabledSourceIds: Set<String> = emptySet(),
     onSetSourceEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onLoadSourceLinkAddress: suspend (SourceCatalogEntry) -> SourceLinkAddress =
+        { SourceLinkAddress("", "", false) },
+    onSaveSourceLinkAddress: suspend (SourceCatalogEntry, String?) -> Result<SourceLinkAddress> =
+        { _, _ -> Result.failure(IllegalStateException(tr("Not available here."))) },
 ) {
     val colors = LocalKagiriColors.current
     val strings = LocalKagiriStrings.current
     val scope = rememberCoroutineScope()
+    val iconCacheContext = LocalContext.current
     var query by remember { mutableStateOf("") }
     var lang by remember { mutableStateOf("All") }
     var typeFilter by remember { mutableStateOf("All") }
@@ -3452,11 +3549,17 @@ fun ManageExtensionsScreen(
     var draftType by remember { mutableStateOf("All") }
     var showRepositories by remember { mutableStateOf(false) }
     var menuEntry by remember { mutableStateOf<SourceCatalogEntry?>(null) }
+    var editLinkEntry by remember { mutableStateOf<SourceCatalogEntry?>(null) }
+    var editLinkAddress by remember { mutableStateOf("") }
+    var editLinkDefault by remember { mutableStateOf("") }
+    var editLinkOverridden by remember { mutableStateOf(false) }
+    var editLinkError by remember { mutableStateOf<String?>(null) }
+    var editLinkBusy by remember { mutableStateOf(false) }
     var catalog by remember { mutableStateOf<List<SourceCatalogEntry>?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var actionMessage by remember { mutableStateOf<String?>(null) }
-    var busyIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var busyActions by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var repositories by remember(extensionRepositories) {
         mutableStateOf(extensionRepositories)
     }
@@ -3481,7 +3584,16 @@ fun ManageExtensionsScreen(
         actionError = null
         actionMessage = null
         scope.launch {
-            onFetchCatalog()
+            val result = onFetchCatalog()
+            // A manual refresh must also retry icons: drop their cached
+            // copies before the fresh catalog recomposes the rows.
+            result.getOrNull()?.let { fresh ->
+                evictKagiriImageCache(
+                    iconCacheContext,
+                    (catalog.orEmpty() + fresh).map { it.icon },
+                )
+            }
+            result
                 .onSuccess { fresh ->
                     catalog = fresh
                     loadError = null
@@ -3507,8 +3619,8 @@ fun ManageExtensionsScreen(
     }
 
     fun install(entry: SourceCatalogEntry, update: Boolean) {
-        if (entry.id in busyIds) return
-        busyIds = busyIds + entry.id
+        if (entry.id in busyActions) return
+        busyActions = busyActions + (entry.id to if (update) "Updating\u2026" else "Installing\u2026")
         actionError = null
         actionMessage = null
         scope.launch {
@@ -3527,13 +3639,13 @@ fun ManageExtensionsScreen(
                             tr("Could not install %s.").format(entry.name)
                         }
                 }
-            busyIds = busyIds - entry.id
+            busyActions = busyActions - entry.id
         }
     }
 
     fun remove(entry: SourceCatalogEntry) {
-        if (entry.id in busyIds) return
-        busyIds = busyIds + entry.id
+        if (entry.id in busyActions) return
+        busyActions = busyActions + (entry.id to "Removing\u2026")
         actionError = null
         actionMessage = null
         scope.launch {
@@ -3541,7 +3653,7 @@ fun ManageExtensionsScreen(
                 .onFailure { error ->
                     actionError = error.message ?: tr("Could not remove %s.").format(entry.name)
                 }
-            busyIds = busyIds - entry.id
+            busyActions = busyActions - entry.id
         }
     }
 
@@ -3716,6 +3828,7 @@ fun ManageExtensionsScreen(
                     icon = KagiriIcons.Refresh,
                     description = tr("Check updates"),
                     active = checkingUpdates,
+                    spinning = checkingUpdates,
                     onClick = { checkUpdates() },
                 )
             }
@@ -3995,12 +4108,24 @@ fun ManageExtensionsScreen(
                                             ExtensionRow(
                                                 entry = entry,
                                                 trailing = {
-                                                    Row(
+                                                    val busyAction = busyActions[entry.id]
+                                                    if (busyAction != null) {
+                                                        ExtensionInstallPill(
+                                                            label = tr(busyAction),
+                                                            enabled = false,
+                                                            onClick = {},
+                                                        )
+                                                    } else Row(
                                                         horizontalArrangement =
                                                             Arrangement.spacedBy(8.dp),
                                                         verticalAlignment =
                                                             Alignment.CenterVertically,
                                                     ) {
+                                                        if (updateAvailable(entry)) {
+                                                            ExtensionUpdateChip {
+                                                                install(entry, true)
+                                                            }
+                                                        }
                                                         ExtensionSwitch(
                                                             enabled =
                                                                 entry.id !in disabledSourceIds,
@@ -4073,17 +4198,17 @@ fun ManageExtensionsScreen(
                                         )
                                     } else {
                                         repositoryEntries.forEachIndexed { index, entry ->
-                                            val busy = entry.id in busyIds
+                                            val busyAction = busyActions[entry.id]
                                             ExtensionRow(
                                                 entry = entry,
                                                 trailing = {
                                                     ExtensionInstallPill(
-                                                        label = if (busy) {
-                                                            strings.working
+                                                        label = if (busyAction != null) {
+                                                            tr(busyAction)
                                                         } else {
                                                             strings.install
                                                         },
-                                                        enabled = !busy,
+                                                        enabled = busyAction == null,
                                                         onClick = { install(entry, false) },
                                                     )
                                                 },
@@ -4131,11 +4256,189 @@ fun ManageExtensionsScreen(
                         onSetSourceEnabled(entry.id, entry.id in disabledSourceIds)
                         menuEntry = null
                     }
+                    ExtensionMenuAction(tr("Edit link address")) {
+                        val target = entry
+                        menuEntry = null
+                        editLinkEntry = target
+                        editLinkAddress = ""
+                        editLinkDefault = ""
+                        editLinkOverridden = false
+                        editLinkError = null
+                        editLinkBusy = true
+                        scope.launch {
+                            runCatching { onLoadSourceLinkAddress(target) }
+                                .onSuccess { loaded ->
+                                    if (editLinkEntry?.id == target.id) {
+                                        editLinkAddress = loaded.current
+                                        editLinkDefault = loaded.default
+                                        editLinkOverridden = loaded.overridden
+                                    }
+                                }
+                                .onFailure { error ->
+                                    if (editLinkEntry?.id == target.id) {
+                                        editLinkError = error.message
+                                            ?: tr("Could not load the link address.")
+                                    }
+                                }
+                            if (editLinkEntry?.id == target.id) editLinkBusy = false
+                        }
+                    }
                     ExtensionMenuAction(strings.remove, danger = true) {
                         menuEntry = null
                         remove(entry)
                     }
                     ExtensionMenuAction(strings.close) { menuEntry = null }
+                }
+            }
+        }
+    }
+
+    editLinkEntry?.let { entry ->
+        KagiriGlassBottomSheetOverlay(
+            onDismiss = { if (!editLinkBusy) editLinkEntry = null },
+            bottomPadding = 14.dp,
+            cornerRadius = 26.dp,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    tr("Edit link address"),
+                    color = colors.onSurface,
+                    fontFamily = KagiriDisplayFontFamily,
+                    fontSize = 17.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    tr("Requests for %s will use this address instead of the one in the plugin.")
+                        .format(entry.name),
+                    color = colors.onSurfaceVariant,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(
+                            colors.onSurface.copy(
+                                alpha = if (colors.isDark) 0.08f else 0.05f,
+                            ),
+                        )
+                        .border(
+                            0.75.dp,
+                            colors.onSurface.copy(alpha = 0.16f),
+                            RoundedCornerShape(percent = 50),
+                        )
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (editLinkAddress.isEmpty()) {
+                            Text(
+                                "https://...",
+                                color = colors.onSurfaceVariant,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                            )
+                        }
+                        BasicTextField(
+                            value = editLinkAddress,
+                            onValueChange = {
+                                editLinkAddress = it
+                                editLinkError = null
+                            },
+                            singleLine = true,
+                            enabled = !editLinkBusy,
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                color = colors.onSurface,
+                                fontFamily = KagiriBodyFontFamily,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                            ),
+                            cursorBrush = SolidColor(colors.cyan),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Done,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                if (editLinkDefault.isNotBlank()) {
+                    Text(
+                        tr("Plugin default: %s").format(editLinkDefault),
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+                editLinkError?.let { message ->
+                    Text(
+                        message,
+                        color = colors.danger,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                    )
+                }
+                if (editLinkOverridden || editLinkAddress.trim() != editLinkDefault) {
+                    ExtensionMenuAction(tr("Reset to plugin default")) {
+                        if (!editLinkBusy) {
+                            editLinkAddress = editLinkDefault
+                            editLinkError = null
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    KagiriSecondaryButton(
+                        text = strings.close,
+                        onClick = { if (!editLinkBusy) editLinkEntry = null },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        KagiriPrimaryButton(
+                            text = if (editLinkBusy) tr("Saving...") else tr("Save"),
+                            enabled = !editLinkBusy,
+                            onClick = {
+                                val normalized =
+                                    normalizeSourceLinkAddress(editLinkAddress)
+                                if (normalized == null) {
+                                    editLinkError = tr(
+                                        "That does not look like a valid link address. Use https://example.com",
+                                    )
+                                    return@KagiriPrimaryButton
+                                }
+                                editLinkBusy = true
+                                editLinkError = null
+                                scope.launch {
+                                    onSaveSourceLinkAddress(entry, normalized)
+                                        .onSuccess { saved ->
+                                            actionMessage = if (saved.overridden) {
+                                                tr("Link address for %s saved.")
+                                                    .format(entry.name)
+                                            } else {
+                                                tr("Link address for %s reset to the plugin default.")
+                                                    .format(entry.name)
+                                            }
+                                            editLinkEntry = null
+                                        }
+                                        .onFailure { error ->
+                                            editLinkError = error.message
+                                                ?: tr("Could not save the link address.")
+                                        }
+                                    editLinkBusy = false
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -4302,8 +4605,19 @@ private fun ExtensionHeaderButton(
     description: String,
     active: Boolean,
     onClick: () -> Unit,
+    spinning: Boolean = false,
 ) {
     val colors = LocalKagiriColors.current
+    val spinTransition = rememberInfiniteTransition(label = "extensionRefresh")
+    val spinRotation by spinTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "extensionRefreshRotation",
+    )
     Box(
         modifier = Modifier
             .size(40.dp)
@@ -4318,14 +4632,18 @@ private fun ExtensionHeaderButton(
                 else colors.onSurface.copy(alpha = 0.10f),
                 RoundedCornerShape(8.dp),
             )
-            .clickable(onClick = onClick),
+            .clickable(enabled = !spinning, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             icon,
             contentDescription = description,
             tint = if (active) colors.cyan else colors.onSurface,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier
+                .size(16.dp)
+                .graphicsLayer {
+                    rotationZ = if (spinning) spinRotation else 0f
+                },
         )
     }
 }
@@ -4509,6 +4827,28 @@ private fun ExtensionInstallPill(
 }
 
 @Composable
+private fun ExtensionUpdateChip(onClick: () -> Unit) {
+    val colors = LocalKagiriColors.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(colors.primaryAction)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            tr("Update"),
+            color = colors.onPrimaryAction,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun ExtensionMenuAction(
     label: String,
     danger: Boolean = false,
@@ -4528,37 +4868,55 @@ private fun ExtensionMenuAction(
     )
 }
 
+class SourceBrowseSession(
+    initialSelection: SourceFilterSelection = emptyMap(),
+    initialPresets: List<SourceFilterPreset> = emptyList(),
+) {
+    var query by mutableStateOf("")
+    var books by mutableStateOf<List<SourceBook>>(emptyList())
+    var page by mutableIntStateOf(1)
+    var hasNext by mutableStateOf(false)
+    var loading by mutableStateOf(true)
+    var error by mutableStateOf<String?>(null)
+    var catalogFilters by mutableStateOf(SourceCatalogFilters())
+    var selection by mutableStateOf(initialSelection)
+    var presetList by mutableStateOf(initialPresets)
+    var loadedEntryId by mutableStateOf<String?>(null)
+    var pendingPage by mutableIntStateOf(1)
+    val listState = LazyListState()
+}
+
 @Composable
 fun SourceBrowseScreen(
+    session: SourceBrowseSession,
     entry: SourceCatalogEntry,
     onBrowse: suspend (Int, SourceFilterSelection) -> Result<PagedResult<SourceBook>>,
     onSearch: suspend (String, Int, SourceFilterSelection) -> Result<PagedResult<SourceBook>>,
     onOpenSourceBook: (SourceBook) -> Unit,
     onBack: () -> Unit,
+    onOpenWebPage: (String) -> Unit = {},
     columns: Int = 3,
     cardStyle: LibraryCardStyle = LibraryCardStyle.MAT,
     onLoadFilters: suspend () -> Result<SourceCatalogFilters> = {
         Result.success(SourceCatalogFilters())
     },
-    initialSelection: SourceFilterSelection = emptyMap(),
     onSelectionChange: (SourceFilterSelection) -> Unit = {},
-    presets: List<SourceFilterPreset> = emptyList(),
     onPresetsChange: (List<SourceFilterPreset>) -> Unit = {},
 ) {
     val colors = LocalKagiriColors.current
     val strings = LocalKagiriStrings.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var query by remember { mutableStateOf("") }
-    var books by remember { mutableStateOf<List<SourceBook>>(emptyList()) }
-    var page by remember { mutableIntStateOf(1) }
-    var hasNext by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var catalogFilters by remember { mutableStateOf(SourceCatalogFilters()) }
-    var selection by remember { mutableStateOf(initialSelection) }
+    var query by session::query
+    var books by session::books
+    var page by session::page
+    var hasNext by session::hasNext
+    var loading by session::loading
+    var error by session::error
+    var catalogFilters by session::catalogFilters
+    var selection by session::selection
     var showFilters by remember { mutableStateOf(false) }
-    var presetList by remember { mutableStateOf(presets) }
+    var presetList by session::presetList
 
     fun load(
         targetPage: Int,
@@ -4567,6 +4925,8 @@ fun SourceBrowseScreen(
     ) {
         loading = true
         error = null
+        session.pendingPage = targetPage
+        session.loadedEntryId = entry.id
         scope.launch {
             val result = if (searchQuery.isBlank()) {
                 onBrowse(targetPage, activeSelection)
@@ -4589,6 +4949,10 @@ fun SourceBrowseScreen(
     }
 
     LaunchedEffect(entry.id) {
+        if (session.loadedEntryId == entry.id) {
+            if (loading) load(session.pendingPage, query.trim())
+            return@LaunchedEffect
+        }
         val loaded = onLoadFilters().getOrNull() ?: SourceCatalogFilters()
         catalogFilters = loaded
         val normalized = normalizeFilterSelection(loaded.groups, selection)
@@ -4625,6 +4989,7 @@ fun SourceBrowseScreen(
     }
 
     LazyColumn(
+        state = session.listState,
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
@@ -4772,16 +5137,7 @@ fun SourceBrowseScreen(
                         .clip(CircleShape)
                         .background(colors.glassSurface)
                         .border(0.75.dp, colors.glassBorder, CircleShape)
-                        .clickable {
-                            runCatching {
-                                context.startActivity(
-                                    android.content.Intent(
-                                        android.content.Intent.ACTION_VIEW,
-                                        android.net.Uri.parse(catalogFilters.siteUrl),
-                                    ),
-                                )
-                            }
-                        },
+                        .clickable { onOpenWebPage(catalogFilters.siteUrl) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(

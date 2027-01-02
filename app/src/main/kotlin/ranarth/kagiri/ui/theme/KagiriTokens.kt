@@ -7,8 +7,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.dp
 
 enum class KagiriThemeMode(val label: String) {
-    FROSTED_DARK("iOS Liquid Glass Dark"),
-    FROSTED_LIGHT("iOS Liquid Glass Light"),
+    FROSTED_DARK("Dark"),
+    FROSTED_LIGHT("Light"),
     SYSTEM("System"),
 }
 
@@ -75,11 +75,7 @@ data class KagiriColors(
         darkColors: List<Color> = listOf(primaryActionStart, primary),
         enabled: Boolean = true,
         darkDisabledColors: List<Color> = listOf(glassFallback, glassFallback),
-    ): Brush = if (enabled) {
-        solidInLight(Brush.horizontalGradient(darkColors))
-    } else {
-        solidInLight(Brush.horizontalGradient(darkDisabledColors), primaryActionDisabled)
-    }
+    ): Brush = SolidColor(if (enabled) primaryAction else primaryActionDisabled)
 }
 
 val KagiriDarkColors = KagiriColors(
@@ -94,10 +90,10 @@ val KagiriDarkColors = KagiriColors(
     glassTint = Color(0xFF1C1C1E),
     glassBorder = Color(0xFFFFFFFF).copy(alpha = 0.16f),
     specularTop = Color(0xFFFFFFFF).copy(alpha = 0.55f),
-    primary = Color(0xFF5E5CE6),
-    indigo = Color(0xFF7D7AFF),
+    primary = Color(0xFF0A84FF),
+    indigo = Color(0xFF64D2FF),
     cyan = Color(0xFF64D2FF),
-    secondaryContainer = Color(0xFF1B2A3D),
+    secondaryContainer = Color(0xFF2C2C2E),
     activeBorder = Color(0xFF64D2FF).copy(alpha = 0.45f),
     onSurface = Color(0xFFFFFFFF),
     onSurfaceVariant = Color(0xFF98989F),
@@ -124,12 +120,12 @@ val KagiriLightColors = KagiriColors(
     backgroundDeep = Color(0xFFDCE6F2),
     backgroundMid = Color(0xFFE8E2F4),
     backgroundEnd = Color(0xFFF2E6EA),
-    glassSurface = Color(0xFFFFFFFF).copy(alpha = 0.24f),
-    glassFallback = Color(0xFFF4F7FC).copy(alpha = 0.68f),
+    glassSurface = Color(0xFFFFFFFF).copy(alpha = 0.52f),
+    glassFallback = Color(0xFFF4F7FC).copy(alpha = 0.92f),
     contentSurface = Color(0xFFFFFFFF).copy(alpha = 0.24f),
     contentSurfaceElevated = Color(0xFFFFFFFF).copy(alpha = 0.38f),
     glassTint = Color(0xFFFFFFFF),
-    glassBorder = Color(0xFFFFFFFF).copy(alpha = 0.65f),
+    glassBorder = Color(0xFF18202C).copy(alpha = 0.18f),
     specularTop = Color(0xFFFFFFFF).copy(alpha = 0.90f),
     primary = Color(0xFF3B6FD8),
     indigo = Color(0xFF6B5CE7),
@@ -137,7 +133,7 @@ val KagiriLightColors = KagiriColors(
     secondaryContainer = Color(0xFFCDE9F4),
     activeBorder = Color(0xFF00A8D6).copy(alpha = 0.35f),
     onSurface = Color(0xFF18202C),
-    onSurfaceVariant = Color(0xFF4F5B6B),
+    onSurfaceVariant = Color(0xFF3E4A5C),
     success = Color(0xFF10A37F),
     warning = Color(0xFFD98200),
     danger = Color(0xFFD63858),

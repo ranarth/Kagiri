@@ -28,6 +28,29 @@ data class EpubBook(
     val chapters: List<EpubChapter>,
 )
 
+/**
+ * Author line from dc:creator entries: authors first, then illustrators.
+ * Translators, editors and other contributor roles never appear; creators
+ * without a role are used only when no credited role exists.
+ */
+internal fun epubAuthorLine(creators: List<Pair<String, String>>): String? {
+    fun normalized(role: String): String = when (role.trim().lowercase()) {
+        "aut", "author" -> "aut"
+        "ill", "illustrator", "art", "artist" -> "ill"
+        else -> role.trim().lowercase()
+    }
+    val credited = creators
+        .map { it.first to normalized(it.second) }
+        .filter { it.second == "aut" || it.second == "ill" }
+        .sortedBy { if (it.second == "aut") 0 else 1 }
+    val chosen = credited.ifEmpty {
+        creators.filter { it.second.isBlank() }
+    }
+    return chosen.map { it.first }.distinct()
+        .joinToString(", ")
+        .takeIf { it.isNotBlank() }
+}
+
 object EpubParser {
     private data class ManifestItem(
         val id: String,
@@ -59,7 +82,8 @@ object EpubParser {
             val opfDir = opfPath.substringBeforeLast('/', "")
 
             val titles = mutableListOf<String>()
-            val creators = mutableListOf<Pair<String, String>>()
+            val creators = mutableListOf<Triple<String, String, String>>()
+            val refinedRoles = mutableMapOf<String, String>()
             var description: String? = null
             var language: String? = null
             val subjects = mutableListOf<String>()
@@ -84,9 +108,10 @@ object EpubParser {
                                 "http://www.idpf.org/2007/opf",
                                 "role",
                             ) ?: parser.getAttributeValue(null, "role") ?: ""
+                            val id = parser.getAttributeValue(null, "id").orEmpty()
                             parser.nextText().trim()
                                 .takeIf { it.isNotBlank() }
-                                ?.let { creators += it to role }
+                                ?.let { creators += Triple(it, role, id) }
                         }
                         "description" -> if (description == null) {
                             description = parser.nextText().trim()
@@ -104,6 +129,15 @@ object EpubParser {
                             val content = parser.getAttributeValue(null, "content")
                             if (name == "cover" && !content.isNullOrBlank()) {
                                 coverMetaId = content
+                            }
+                            val property = parser.getAttributeValue(null, "property")
+                            val refines = parser.getAttributeValue(null, "refines")
+                            if (property == "role" && refines != null &&
+                                refines.startsWith("#")
+                            ) {
+                                parser.nextText().trim()
+                                    .takeIf { it.isNotBlank() }
+                                    ?.let { refinedRoles[refines.removePrefix("#")] = it }
                             }
                         }
                         "item" -> {
@@ -229,7 +263,7 @@ object EpubParser {
                 }
             }
 
-            val sizedChapters = chapters.map { chapter ->
+            val sizedChapters = assignChapterNumbers(chapters).map { chapter ->
                 val sizes = chapter.entryPaths.distinct()
                     .mapNotNull { entrySizes[it] }
                 chapter.copy(
@@ -255,12 +289,11 @@ object EpubParser {
                 }
                 if (extra != null) "$main: $extra" else main
             }
-            val author = creators
-                .sortedBy { if (it.second == "aut") 0 else 1 }
-                .map { it.first }
-                .distinct()
-                .joinToString(", ")
-                .takeIf { it.isNotBlank() }
+            val author = epubAuthorLine(
+                creators.map { (name, role, id) ->
+                    name to role.ifBlank { refinedRoles[id].orEmpty() }
+                },
+            )
 
             EpubBook(
                 title = title,
@@ -277,7 +310,11 @@ object EpubParser {
     fun extractEntry(file: File, entryPath: String, destination: File): Boolean =
         runCatching {
             ZipFile(file).use { zip ->
-                val entry = zip.getEntry(entryPath) ?: return false
+                val entry = zip.getEntry(entryPath)
+                    ?: zip.entries().toList().firstOrNull {
+                        it.name.equals(entryPath, ignoreCase = true)
+                    }
+                    ?: return false
                 destination.parentFile?.mkdirs()
                 zip.getInputStream(entry).use { input ->
                     destination.outputStream().use { output -> input.copyTo(output) }
@@ -293,8 +330,11 @@ object EpubParser {
         imageDir: File? = null,
     ): String? =
         runCatching {
-            val chapter = parse(file)?.chapters?.firstOrNull {
+            val parsedBook = parse(file)
+            val chapter = parsedBook?.chapters?.firstOrNull {
                 it.entryPath == entryPath && it.fragment == fragment
+            } ?: parsedBook?.chapters?.firstOrNull {
+                it.entryPath.equals(entryPath, ignoreCase = true)
             }
             val entryPaths = chapter?.entryPaths?.takeIf { it.isNotEmpty() }
                 ?: listOf(entryPath)
@@ -312,6 +352,23 @@ object EpubParser {
                         endFragment = endFragment,
                         imageDir = imageDir,
                     )
+                }
+                val looksLikeCoverChapter = chapter?.title
+                    ?.contains("cover", ignoreCase = true) == true ||
+                    entryPath.contains("cover", ignoreCase = true) ||
+                    parsedBook?.chapters?.firstOrNull() == chapter
+                if (blocks.isEmpty() && looksLikeCoverChapter) {
+                    // Image-only front matter whose markup yielded no
+                    // blocks still shows the book cover instead of an
+                    // empty chapter.
+                    parsedBook?.coverEntryPath?.let { coverPath ->
+                        resolveEpubImage(
+                            zip = zip,
+                            baseDir = "",
+                            rawUrl = "/$coverPath",
+                            imageDir = imageDir,
+                        )?.let { url -> blocks += NovelBlock.Image(url, "Cover") }
+                    }
                 }
                 blocks.joinToString("\n") { block ->
                     when (block) {
@@ -347,7 +404,7 @@ object EpubParser {
         endFragment?.takeIf { it.isNotBlank() }
             ?.let { root.getElementById(it) }
             ?.let { element -> root = sliceUntil(root, element) }
-        root.select("img, image, object, picture, source, input").forEach { element ->
+        root.select("img, image, object, picture, source, input, embed").forEach { element ->
             val raw = imageUrlFromElement(element) ?: return@forEach
             val resolved = resolveEpubImage(
                 zip = zip,
@@ -365,6 +422,7 @@ object EpubParser {
                     element.attr("xlink:href", resolved)
                 }
                 "object" -> element.attr("data", resolved)
+                "embed" -> element.attr("src", resolved)
                 "picture" -> {
                     val img = element.selectFirst("img")
                     if (img != null) {
@@ -560,10 +618,15 @@ object EpubParser {
         nameSet: Set<String>,
         spinePaths: List<String>,
     ): String? {
+        fun actualEntry(path: String): String? =
+            path.takeIf { it in nameSet }
+                ?: nameSet.firstOrNull { it.equals(path, ignoreCase = true) }
+
         fun imagePath(item: ManifestItem?): String? {
             if (item == null) return null
-            val path = normalizePath(opfDir, item.href)
-            return path.takeIf { it in nameSet && isImagePath(it) }
+            val path = normalizePath(opfDir, item.href.substringBefore('#'))
+            if (!isImagePath(path)) return null
+            return actualEntry(path)
         }
 
         imagePath(manifest.firstOrNull { "cover-image" in it.properties.split(' ') })
@@ -572,36 +635,73 @@ object EpubParser {
 
         if (!guideCoverHref.isNullOrBlank()) {
             val guidePath = normalizePath(opfDir, guideCoverHref.substringBefore('#'))
-            if (isImagePath(guidePath) && guidePath in nameSet) return guidePath
-            coverImageFromPage(zip, guidePath)?.let { return it }
+            if (isImagePath(guidePath)) actualEntry(guidePath)?.let { return it }
+            coverImageFromPage(zip, guidePath, nameSet)?.let { return it }
         }
 
         imagePath(
             manifest.firstOrNull { item ->
                 (item.id.contains("cover", ignoreCase = true) ||
                     item.href.contains("cover", ignoreCase = true)) &&
-                    item.mediaType.startsWith("image/", ignoreCase = true)
+                    (item.mediaType.startsWith("image/", ignoreCase = true) ||
+                        isImagePath(item.href.substringBefore('#')))
             },
         )?.let { return it }
 
-        spinePaths.firstOrNull()?.let { firstPage ->
-            coverImageFromPage(zip, firstPage)?.let { return it }
+        // A Cover chapter page (cover.xhtml wrapping an <img> or an
+        // SVG <image>) is how many light-novel EPUBs ship the cover
+        // when no cover-image property or guide reference exists.
+        manifest
+            .filter { item ->
+                (item.id.contains("cover", ignoreCase = true) ||
+                    item.href.contains("cover", ignoreCase = true)) &&
+                    !isImagePath(item.href.substringBefore('#'))
+            }
+            .forEach { item ->
+                val pagePath = normalizePath(opfDir, item.href.substringBefore('#'))
+                coverImageFromPage(zip, pagePath, nameSet)?.let { return it }
+            }
+
+        spinePaths.take(3).forEach { page ->
+            coverImageFromPage(zip, page, nameSet)?.let { return it }
         }
 
         return manifest
-            .filter { it.mediaType.startsWith("image/", ignoreCase = true) }
-            .map { normalizePath(opfDir, it.href) }
-            .firstOrNull { it in nameSet }
+            .filter { item ->
+                item.mediaType.startsWith("image/", ignoreCase = true) ||
+                    isImagePath(item.href.substringBefore('#'))
+            }
+            .map { normalizePath(opfDir, it.href.substringBefore('#')) }
+            .firstNotNullOfOrNull { actualEntry(it) }
     }
 
-    private fun coverImageFromPage(zip: ZipFile, pagePath: String): String? {
-        val bytes = readEntry(zip, pagePath) ?: return null
-        val document = Jsoup.parse(bytes.toString(Charsets.UTF_8))
-        val src = document.select("img, image, object, picture, source")
-            .firstNotNullOfOrNull { element -> imageUrlFromElement(element) }
+    private fun coverImageFromPage(
+        zip: ZipFile,
+        pagePath: String,
+        nameSet: Set<String>,
+    ): String? {
+        val actualPage = pagePath.takeIf { it in nameSet }
+            ?: nameSet.firstOrNull { it.equals(pagePath, ignoreCase = true) }
             ?: return null
-        val path = normalizePath(pagePath.substringBeforeLast('/', ""), src.substringBefore('#'))
-        return path.takeIf { isImagePath(it) }
+        val bytes = readEntry(zip, actualPage) ?: return null
+        val document = Jsoup.parse(bytes.toString(Charsets.UTF_8))
+        val baseDir = actualPage.substringBeforeLast('/', "")
+        return document.select("img, image, object, picture, source, embed")
+            .mapNotNull { element -> imageUrlFromElement(element) }
+            .firstNotNullOfOrNull { src ->
+                val path = normalizePath(
+                    baseDir,
+                    src.substringBefore('#').substringBefore('?'),
+                )
+                if (!isImagePath(path)) {
+                    null
+                } else {
+                    path.takeIf { it in nameSet }
+                        ?: nameSet.firstOrNull {
+                            it.equals(path, ignoreCase = true)
+                        }
+                }
+            }
     }
 
     private fun parseNavToc(bytes: ByteArray, baseDir: String): List<EpubChapter> {
@@ -674,7 +774,15 @@ object EpubParser {
         path: String,
         maxBytes: Int = 4_000_000,
     ): ByteArray? {
-        val entry = zip.getEntry(path) ?: return null
+        val entry = zip.getEntry(path)
+            ?: zip.entries().toList().firstOrNull { candidate ->
+                candidate.name.equals(path, ignoreCase = true) ||
+                    runCatching {
+                        URLDecoder.decode(candidate.name, "UTF-8")
+                    }.getOrDefault(candidate.name)
+                        .equals(path, ignoreCase = true)
+            }
+            ?: return null
         if (entry.size > maxBytes) return null
         return zip.getInputStream(entry).use { it.readBytes() }
     }
@@ -701,6 +809,48 @@ object EpubParser {
             }
         }
         return parts.joinToString("/")
+    }
+
+    // Unnumbered front/back matter (Cover, Color Illustrations,
+    // Copyright, Epilogue) keeps its spine position through a
+    // fractional number interpolated between numbered neighbours,
+    // so sorting never dumps it after the last chapter. The UI
+    // hides these synthetic thousandths labels.
+    private fun assignChapterNumbers(
+        chapters: List<EpubChapter>,
+    ): List<EpubChapter> {
+        if (chapters.isEmpty()) return chapters
+        val anchors = chapters.withIndex()
+            .filter { it.value.number != null }
+        if (anchors.isEmpty()) {
+            return chapters.mapIndexed { index, chapter ->
+                chapter.copy(number = (index + 1).toDouble())
+            }
+        }
+        return chapters.mapIndexed { index, chapter ->
+            if (chapter.number != null) return@mapIndexed chapter
+            val previous = anchors.lastOrNull { it.index < index }
+            val next = anchors.firstOrNull { it.index > index }
+            val number = when {
+                previous != null && next != null -> {
+                    val start = previous.value.number!!
+                    val end = next.value.number!!
+                    if (end > start) {
+                        start + (end - start) *
+                            (index - previous.index).toDouble() /
+                            (next.index - previous.index).toDouble()
+                    } else {
+                        start + 0.001 * (index - previous.index)
+                    }
+                }
+                next != null ->
+                    next.value.number!! - 0.001 * (next.index - index)
+                else ->
+                    previous!!.value.number!! +
+                        0.001 * (index - previous.index)
+            }
+            chapter.copy(number = number)
+        }
     }
 
     private fun epubChapterNumber(title: String): Double? {

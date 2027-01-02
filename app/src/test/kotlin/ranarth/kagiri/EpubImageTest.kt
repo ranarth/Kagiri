@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ranarth.kagiri.core.EpubParser
+import ranarth.kagiri.core.epubAuthorLine
 import ranarth.kagiri.core.Fb2Parser
 import ranarth.kagiri.core.NovelBlock
 import ranarth.kagiri.core.htmlToNovelBlocks
@@ -101,6 +102,79 @@ class EpubImageTest {
             blocks.filterIsInstance<NovelBlock.Image>()
                 .all { it.url.startsWith("file:") },
         )
+    }
+
+    @Test
+    fun coverChapterPageSuppliesCoverWithoutCoverMetadata() {
+        val dir = Files.createTempDirectory("kagiri-epub-cover-test").toFile()
+        val epub = File(dir, "book.epub")
+        val png = Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+        )
+        ZipOutputStream(epub.outputStream()).use { zip ->
+            fun entry(name: String, bytes: ByteArray) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+            entry(
+                "META-INF/container.xml",
+                """<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"""
+                    .toByteArray(),
+            )
+            entry(
+                "OEBPS/content.opf",
+                """
+                <package><metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">Fixture</dc:title></metadata>
+                <manifest>
+                  <item id="titlepage" href="Text/title.xhtml" media-type="application/xhtml+xml"/>
+                  <item id="cover" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>
+                  <item id="chapter" href="Text/chapter.xhtml" media-type="application/xhtml+xml"/>
+                  <item id="img001" href="Images/front.png"/>
+                </manifest>
+                <spine><itemref idref="titlepage"/><itemref idref="cover"/><itemref idref="chapter"/></spine></package>
+                """.trimIndent().toByteArray(),
+            )
+            entry(
+                "OEBPS/Text/title.xhtml",
+                "<html><head><title>Title Page</title></head><body><p>Fixture</p></body></html>".toByteArray(),
+            )
+            entry(
+                "OEBPS/Text/cover.xhtml",
+                """<html><head><title>Cover</title></head><body><svg><image xlink:href="../Images/front.png"/></svg></body></html>"""
+                    .toByteArray(),
+            )
+            entry(
+                "OEBPS/Text/chapter.xhtml",
+                "<html><head><title>Chapter 1: Maomao</title></head><body><p>Maomao text</p></body></html>".toByteArray(),
+            )
+            entry("OEBPS/Images/front.png", png)
+        }
+
+        val book = EpubParser.parse(epub)
+        assertEquals("OEBPS/Images/front.png", book?.coverEntryPath)
+        val numbers = book?.chapters?.map { it.number }
+        assertTrue(numbers.orEmpty().all { it != null })
+        assertEquals(numbers.orEmpty().sorted(), numbers)
+        val coverHtml = EpubParser.chapterHtml(
+            epub,
+            "OEBPS/Text/cover.xhtml",
+            null,
+            File(dir, "images"),
+        )
+        assertTrue(coverHtml.orEmpty().contains("<img"))
+        val chapterHtml = EpubParser.chapterHtml(
+            epub,
+            "OEBPS/Text/chapter.xhtml",
+            null,
+            File(dir, "images"),
+        )
+        assertTrue(chapterHtml.orEmpty().contains("Maomao text"))
+        val destination = File(dir, "covers/book.png")
+        assertTrue(
+            EpubParser.extractEntry(epub, book?.coverEntryPath.orEmpty(), destination),
+        )
+        assertTrue(destination.isFile && destination.length() > 0L)
     }
 
     @Test
@@ -279,5 +353,62 @@ class EpubImageTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun authorLineExcludesTranslatorAndEditorRoles() {
+        assertEquals(
+            "Natsu Hyuuga, Touko Shino",
+            epubAuthorLine(
+                listOf(
+                    "Kevin Steinbach" to "trl",
+                    "Natsu Hyuuga" to "aut",
+                    "Sasha McGlynn" to "edt",
+                    "Touko Shino" to "ill",
+                ),
+            ),
+        )
+        assertEquals("Solo Author", epubAuthorLine(listOf("Solo Author" to "")))
+        assertEquals(null, epubAuthorLine(listOf("Only Translator" to "trl")))
+
+        val dir = Files.createTempDirectory("kagiri-epub-author-test").toFile()
+        val epub = File(dir, "book.epub")
+        ZipOutputStream(epub.outputStream()).use { zip ->
+            fun entry(name: String, text: String) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(text.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            entry(
+                "META-INF/container.xml",
+                "<container><rootfiles>" +
+                    "<rootfile full-path=\"OEBPS/content.opf\"/>" +
+                    "</rootfiles></container>",
+            )
+            entry(
+                "OEBPS/content.opf",
+                """
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Book</dc:title>
+                    <dc:creator id="c1">Kevin Steinbach</dc:creator>
+                    <meta refines="#c1" property="role" scheme="marc:relators">trl</meta>
+                    <dc:creator id="c2">Natsu Hyuuga</dc:creator>
+                    <meta refines="#c2" property="role" scheme="marc:relators">aut</meta>
+                    <dc:creator id="c3">Sasha McGlynn</dc:creator>
+                    <meta refines="#c3" property="role" scheme="marc:relators">edt</meta>
+                    <dc:creator id="c4">Touko Shino</dc:creator>
+                    <meta refines="#c4" property="role" scheme="marc:relators">ill</meta>
+                  </metadata>
+                  <manifest>
+                    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                  </manifest>
+                  <spine><itemref idref="ch1"/></spine>
+                </package>
+                """.trimIndent(),
+            )
+            entry("OEBPS/ch1.xhtml", "<html><body><p>Text.</p></body></html>")
+        }
+        assertEquals("Natsu Hyuuga, Touko Shino", EpubParser.parse(epub)?.author)
     }
 }

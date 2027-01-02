@@ -64,7 +64,8 @@ fun orphanBookFolderIds(parent: File, knownBookIds: Set<Long>): List<Long> =
  * Layout: downloads/<bookId>/<chapterId> holds manga page-* files or a novel
  * chapter.html (+images/); imports/ holds local book files; covers/ holds
  * extracted local covers; cacheDir/rendered-pages holds translated manga
- * pages; cacheDir/image_cache is Coil's disk cache; epub-images/ and
+ * pages; filesDir/image_cache is Coil's durable disk cache (the cacheDir
+ * twin is the pre-move location, still counted and cleared); epub-images/ and
  * local-pages/ are regenerable extraction caches. Translation text lives in
  * the Room database, split by the owning book's media type so clearing manga
  * translations never touches light-novel final translations.
@@ -81,6 +82,7 @@ class KagiriStorageManager(
     private fun downloadsDir() = File(filesDir, "downloads")
     private fun bookDownloadDir(bookId: Long) = File(downloadsDir(), bookId.toString())
     private fun imageCacheDirs() = listOf(
+        File(filesDir, "image_cache"),
         File(cacheDir, "image_cache"),
         File(cacheDir, "manga"),
         File(cacheDir, "epub-images"),

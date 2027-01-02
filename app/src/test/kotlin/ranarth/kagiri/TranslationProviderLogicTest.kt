@@ -11,7 +11,9 @@ import org.robolectric.RuntimeEnvironment
 import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.core.TranslationProviderIds
 import ranarth.kagiri.core.TranslationProviderOptions
+import ranarth.kagiri.core.bundledGoogleAdvancedKey
 import ranarth.kagiri.core.deepLLanguageCode
+import ranarth.kagiri.core.googleAdvancedKeys
 import ranarth.kagiri.core.deepLTranslateUrl
 import ranarth.kagiri.core.normalizeTranslationFallbackProvider
 import ranarth.kagiri.core.normalizeTranslationProvider
@@ -65,6 +67,23 @@ class TranslationProviderLogicTest {
             translationModelChain("primary", "1\n2\n3\n4\n5\n6"),
         )
         assertEquals(listOf("primary"), translationModelChain("primary", ""))
+    }
+
+    @Test
+    fun googleAdvancedWorksWithoutUserKeyAndTriesUserKeysFirst() {
+        val bundled = bundledGoogleAdvancedKey()
+        assertTrue(bundled.isNotBlank())
+        assertEquals(listOf(bundled), googleAdvancedKeys(emptyList()))
+        assertEquals(listOf(bundled), googleAdvancedKeys(listOf("  ", "")))
+        assertEquals(
+            listOf("user-key", bundled),
+            googleAdvancedKeys(listOf(" user-key ", "user-key")),
+        )
+        assertFalse(
+            TranslationProviderOptions
+                .first { it.id == TranslationProviderIds.GOOGLE_ADVANCED }
+                .requiresApiKey,
+        )
     }
 
     @Test

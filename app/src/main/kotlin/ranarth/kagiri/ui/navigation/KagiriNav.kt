@@ -58,7 +58,24 @@ sealed interface KagiriRoute {
     data object Downloads : KagiriRoute
     data object ManageExtensions : KagiriRoute
     data class SourceBrowse(val sourceId: String) : KagiriRoute
+    data class AllUpdates(val sourceKey: String?) : KagiriRoute
 }
+
+fun originForBookDetail(current: KagiriRoute, previousOrigin: KagiriRoute?): KagiriRoute? =
+    when (current) {
+        is KagiriRoute.BookDetail,
+        is KagiriRoute.MangaReader,
+        is KagiriRoute.NovelReader,
+        -> previousOrigin
+        else -> current
+    }
+
+fun bookDetailBackTarget(origin: KagiriRoute?): KagiriRoute =
+    origin?.takeUnless {
+        it is KagiriRoute.BookDetail ||
+            it is KagiriRoute.MangaReader ||
+            it is KagiriRoute.NovelReader
+    } ?: KagiriRoute.Tab(KagiriTab.LIBRARY)
 
 @Composable
 fun KagiriBottomNav(

@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.SliderColors
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
@@ -48,6 +50,18 @@ fun kagiriSwitchColors(): SwitchColors {
 }
 
 @Composable
+fun kagiriSliderColors(): SliderColors {
+    val colors = LocalKagiriColors.current
+    return SliderDefaults.colors(
+        thumbColor = colors.primaryAction,
+        activeTrackColor = colors.primaryAction,
+        inactiveTrackColor = colors.onSurface.copy(alpha = 0.18f),
+        activeTickColor = Color.White.copy(alpha = 0.55f),
+        inactiveTickColor = colors.onSurface.copy(alpha = 0.30f),
+    )
+}
+
+@Composable
 fun KagiriSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
@@ -65,7 +79,7 @@ fun KagiriSwitch(
         label = "kagiriSwitchThumbColor",
     )
     val trackBrush = if (checked) {
-        colors.primaryActionBrush(listOf(colors.cyan, colors.indigo))
+        colors.primaryActionBrush(listOf(colors.primaryAction, colors.primaryAction))
     } else {
         SolidColor(colors.switchUncheckedTrack)
     }

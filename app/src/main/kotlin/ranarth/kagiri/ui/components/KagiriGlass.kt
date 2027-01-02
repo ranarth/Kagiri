@@ -73,10 +73,7 @@ fun KagiriAmbientBackdrop(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val customBitmap = remember(customBackgroundPath) {
-        customBackgroundPath.takeIf { it.isNotBlank() }
-            ?.let { path -> runCatching { BitmapFactory.decodeFile(path) }.getOrNull() }
-    }
+    val hasCustomBackground = customBackgroundPath.isNotBlank()
     val colors = LocalKagiriColors.current
     val ambientHazeState = rememberHazeState()
     val contentHazeState = rememberHazeState()
@@ -99,9 +96,11 @@ fun KagiriAmbientBackdrop(
                     },
                 ),
         ) {
-            if (customBitmap != null) {
-                Image(
-                    bitmap = customBitmap.asImageBitmap(),
+            if (hasCustomBackground) {
+                BoundedAsyncImage(
+                    data = File(customBackgroundPath),
+                    widthPx = 1080,
+                    heightPx = 1920,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -210,7 +209,7 @@ fun KagiriGlassSurface(
         Modifier.hazeBlur(
             input = HazeInput.Sources(resolvedHazeState),
             style = HazeBlurStyle {
-                blurRadius(blurRadius)
+                blurRadius(if (colors.isDark) blurRadius else blurRadius * 1.4f)
                 backgroundColor(if (colors.isDark) colors.backgroundDeep else Color.Transparent)
                 colorEffects(
                     listOf(
@@ -218,11 +217,9 @@ fun KagiriGlassSurface(
                             if (colors.isDark) {
                                 colors.glassTint.copy(alpha = (tintAlpha * 0.55f).coerceIn(0f, 0.85f))
                             } else {
-                                // Light Liquid Glass: clear glass, not milky white.
-                                // Only a third of the caller's budget becomes white
-                                // tint (sheet 0.66 -> ~0.22), so the blurred page
-                                // behind stays clearly visible through the sheet.
-                                colors.glassTint.copy(alpha = (tintAlpha * 0.34f).coerceIn(0f, 0.24f))
+                                // Light needs near-full white tint: dark text over
+                                // busy covers is unreadable at clear-glass alpha.
+                                colors.glassTint.copy(alpha = (tintAlpha * 0.95f).coerceIn(0f, 0.80f))
                             },
                         ),
                     ),
@@ -239,11 +236,9 @@ fun KagiriGlassSurface(
                         colors.contentSurface.copy(alpha = 0.97f),
                     )
                 } else {
-                    // Blur-off fallback still lets some content tint through
-                    // instead of reading as a solid milky slab.
                     listOf(
-                        baseTint.copy(alpha = 0.62f),
-                        baseTint.copy(alpha = 0.46f),
+                        baseTint.copy(alpha = 0.95f),
+                        baseTint.copy(alpha = 0.88f),
                     )
                 },
             ),
@@ -604,8 +599,8 @@ fun KagiriGlassBottomSheetOverlay(
                     borderWidth = 1.dp,
                     blurSource = KagiriBlurSource.CONTENT,
                     hazeState = hazeState,
-                    blurRadius = 32.dp,
-                    tintAlpha = if (colors.isDark) 0.88f else 0.58f,
+                    blurRadius = if (colors.isDark) 32.dp else 36.dp,
+                    tintAlpha = if (colors.isDark) 0.88f else 0.82f,
                     frostingAlphaFactor = 0.85f,
                 ) {
                     content()

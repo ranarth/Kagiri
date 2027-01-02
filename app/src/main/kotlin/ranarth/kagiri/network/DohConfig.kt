@@ -164,6 +164,11 @@ object KagiriHttpClient {
             while (true) {
                 try {
                     val response = chain.proceed(request)
+                    if (response.header("cf-mitigated")
+                            ?.contains("challenge", ignoreCase = true) == true
+                    ) {
+                        return response
+                    }
                     if (!NetworkRetryPolicy.shouldRetry(
                             method = request.method,
                             statusCode = response.code,

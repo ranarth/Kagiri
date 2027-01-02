@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import androidx.room.withTransaction
@@ -31,7 +32,13 @@ import ranarth.kagiri.auth.TrackerSyncModes
 import ranarth.kagiri.auth.supportsLinking
 import ranarth.kagiri.core.addByLinkHostScore
 import ranarth.kagiri.core.normalizeAddByLinkUrl
+import ranarth.kagiri.core.parseAddByLinkInput
 import ranarth.kagiri.core.pluginHostsFromScript
+import ranarth.kagiri.core.SourceLinkAddress
+import ranarth.kagiri.core.normalizeSourceLinkAddress
+import ranarth.kagiri.core.pluginDefaultLinkAddress
+import ranarth.kagiri.core.resolveSourceBookWebUrl
+import ranarth.kagiri.core.rewriteUrlToLinkAddress
 import ranarth.kagiri.core.BookExportFormat
 import ranarth.kagiri.core.BookExporter
 import ranarth.kagiri.core.DownloadController
@@ -52,6 +59,7 @@ import ranarth.kagiri.core.UpdatesChecker
 import ranarth.kagiri.core.TranslationLimits
 import ranarth.kagiri.core.TranslationLimitsStore
 import ranarth.kagiri.core.TranslationProviderIds
+import ranarth.kagiri.core.googleAdvancedKeys
 import ranarth.kagiri.core.effectiveCharsPerRequest
 import ranarth.kagiri.core.isRetryableTranslationError
 import ranarth.kagiri.core.mapWithParallelLimit
@@ -77,6 +85,7 @@ import ranarth.kagiri.data.db.KagiriDatabase
 import ranarth.kagiri.data.db.LibraryEntryEntity
 import ranarth.kagiri.data.db.ReadingActivityEntity
 import ranarth.kagiri.data.db.TrackerLinkEntity
+import ranarth.kagiri.images.KagiriImageLane
 import ranarth.kagiri.network.KagiriHttpClient
 import ranarth.kagiri.sourceapi.SourceCatalogFilters
 import ranarth.kagiri.sourceapi.SourceFilterSelection
@@ -188,11 +197,17 @@ data class SourceCatalogEntry(
     val contentType: String,
 )
 
-data class AddByLinkResult(
-    val entry: SourceCatalogEntry,
-    val book: SourceBook,
-    val bookId: Long,
-)
+enum class AddByLinkStatus { READY, BLOCKING, TEMPORARY }
+
+data class AddByLinkCheck(
+    val url: String,
+    val status: AddByLinkStatus,
+    val entry: SourceCatalogEntry? = null,
+    val book: SourceBook? = null,
+    val message: String? = null,
+) {
+    val canAdd: Boolean get() = status != AddByLinkStatus.BLOCKING
+}
 
 data class MigrationCandidate(
     val entry: SourceCatalogEntry,
@@ -348,7 +363,7 @@ class KagiriRepository(
                     },
             )
         }
-    }
+    }.distinctUntilChanged()
 
     val library: Flow<List<LibraryBook>> = books.map { all ->
         all.filter { it.isInLibrary }
@@ -843,7 +858,7 @@ class KagiriRepository(
                             )
                             if (!target.exists() || target.length() == 0L) {
                                 applyDownloadDelay()
-                                target.writeBytes(httpGetBytes(page.imageUrl))
+                                target.writeBytes(httpGetBytes(page.imageUrl, viaImageLane = true))
                             }
                             val percent = if (content.pages.isEmpty()) {
                                 100
@@ -963,7 +978,7 @@ class KagiriRepository(
             entries += sideloadedCatalogEntries()
             var firstError: Exception? = null
             var anySuccess = entries.isNotEmpty()
-            val indexes = listOf("id", "en").map { language ->
+            val indexes = listOf("id", "en", "jp", "ar", "ko", "es", "fr", "zh", "ru").map { language ->
                 "https://raw.githubusercontent.com/ranarth/kagiri-sources/main/sources/$language/index.yaml" to language
             } + extensionRepositories().map { repository -> repositoryIndexUrl(repository) to "" }
             for ((indexUrl, language) in indexes) {
@@ -980,7 +995,16 @@ class KagiriRepository(
             if (!anySuccess) {
                 Result.failure(firstError ?: IOException(KagiriLocale.tr("Source catalog could not be loaded")))
             } else {
-                Result.success(entries.distinctBy { it.id })
+                val catalog = entries.distinctBy { it.id }
+                // Icons of sources that are not installed yet still need a
+                // lane, or hotlink/Cloudflare-protected icon hosts refuse
+                // the bare request and the row keeps its letter fallback.
+                catalog.forEach { entry ->
+                    if (entry.icon.isNotBlank()) {
+                        registerImageLane(entry, entry.icon, listOf(entry.icon))
+                    }
+                }
+                Result.success(catalog)
             }
         } catch (e: CancellationException) {
             throw e
@@ -1181,6 +1205,7 @@ class KagiriRepository(
                     scriptFile = file,
                     clientProvider = { KagiriHttpClient.fromSettings(settingsStore) },
                     cloudflareBypassProvider = { settingsStore.cloudflareBypass },
+                    linkAddressProvider = { settingsStore.sourceLinkOverride(entry.id) },
                     fallbackInfo = SourceInfo(
                         id = entry.id,
                         name = entry.name,
@@ -1200,10 +1225,24 @@ class KagiriRepository(
         }
     }
 
+    private fun registerImageLane(
+        entry: SourceCatalogEntry,
+        refererHint: String?,
+        urls: Iterable<String?>,
+    ) {
+        KagiriImageLane.init(appContext)
+        KagiriImageLane.register(entry.id, refererHint, urls)
+    }
+
     private suspend fun backfillCovers(
         entry: SourceCatalogEntry,
         result: PagedResult<SourceBook>,
     ): PagedResult<SourceBook> {
+        registerImageLane(
+            entry,
+            result.items.firstOrNull()?.url,
+            result.items.flatMap { listOf(it.coverUrl, it.url) },
+        )
         if (!settingsStore.coverBackfill) return result
         if (result.items.none { it.coverUrl.isNullOrBlank() }) return result
         val runtime = luaRuntime(entry)
@@ -1216,7 +1255,70 @@ class KagiriRepository(
                 if (cover == null) book else book.copy(coverUrl = cover)
             }
         }
+        registerImageLane(
+            entry,
+            items.firstOrNull()?.url,
+            items.flatMap { listOf(it.coverUrl, it.url) },
+        )
         return result.copy(items = items)
+    }
+
+    private fun sourceScript(entry: SourceCatalogEntry): String =
+        File(appContext.filesDir, "sources/${safeSourceFileName(entry.id)}.lua")
+            .takeIf { it.isFile }?.readText(Charsets.UTF_8).orEmpty()
+
+    /** Edited link address plus the plugin default, for Manage Extensions. */
+    suspend fun sourceLinkAddress(entry: SourceCatalogEntry): SourceLinkAddress =
+        withContext(Dispatchers.IO) {
+            val default = pluginDefaultLinkAddress(sourceScript(entry))
+            val override = settingsStore.sourceLinkOverride(entry.id)
+            SourceLinkAddress(
+                current = override ?: default,
+                default = default,
+                overridden = override != null,
+            )
+        }
+
+    /**
+     * Save an edited link address; blank or the plugin default clears the
+     * override. The runtime is dropped so the next request uses it.
+     */
+    suspend fun setSourceLinkAddress(
+        entry: SourceCatalogEntry,
+        rawAddress: String?,
+    ): Result<SourceLinkAddress> = withContext(Dispatchers.IO) {
+        try {
+            val default = pluginDefaultLinkAddress(sourceScript(entry))
+            val normalized = rawAddress?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                normalizeSourceLinkAddress(it)
+                    ?: throw IOException(
+                        KagiriLocale.tr(
+                            "That does not look like a valid link address. Use https://example.com",
+                        ),
+                    )
+            }
+            settingsStore.setSourceLinkOverride(
+                entry.id,
+                normalized?.takeIf { it != default },
+            )
+            synchronized(luaRuntimes) { luaRuntimes.remove(entry.id) }
+            Result.success(sourceLinkAddress(entry))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** Point a stored source address at the edited link address, if any. */
+    fun rewriteSourceWebUrl(sourceId: String?, url: String): String {
+        val id = sourceId?.takeIf { it.isNotBlank() && it != "local" } ?: return url
+        val override = settingsStore.sourceLinkOverride(id) ?: return url
+        val script = runCatching {
+            File(appContext.filesDir, "sources/${safeSourceFileName(id)}.lua")
+                .takeIf { it.isFile }?.readText(Charsets.UTF_8).orEmpty()
+        }.getOrDefault("")
+        return rewriteUrlToLinkAddress(url, pluginHostsFromScript(script), override)
     }
 
     suspend fun sourceFilters(
@@ -1257,11 +1359,17 @@ class KagiriRepository(
         entry: SourceCatalogEntry,
         book: SourceBook,
     ): Result<Long> = try {
+        registerImageLane(entry, book.url, listOf(book.coverUrl, book.url))
         val now = System.currentTimeMillis()
         val existing = database.bookDao().getBySourceKey(entry.id, book.url)
-        val bookId = database.bookDao().upsert(
-            mergeSourceBookEntity(existing, entry, book, detail = null, now = now),
-        )
+        val mergedSeed = mergeSourceBookEntity(existing, entry, book, detail = null, now = now)
+        val bookId = if (existing != null &&
+            mergedSeed.copy(updatedAt = existing.updatedAt) == existing
+        ) {
+            existing.id
+        } else {
+            database.bookDao().upsert(mergedSeed)
+        }
         val savedId = if (bookId > 0L) bookId else existing?.id
             ?: throw IOException(KagiriLocale.tr("Book could not be saved"))
         Result.success(savedId)
@@ -1274,23 +1382,35 @@ class KagiriRepository(
     suspend fun refreshSourceBook(
         entry: SourceCatalogEntry,
         book: SourceBook,
+        prefetchedDetail: SourceBook? = null,
+        fetchChapters: Boolean = true,
     ): Result<Long> = try {
         applyDownloadDelay()
         val runtime = luaRuntime(entry)
-        val detail = runCatching { runtime.getBookDetail(book.url) }.getOrNull()
-        val chapters = runtime.getChapters(book.url)
+        val detail = prefetchedDetail
+            ?: runCatching { runtime.getBookDetail(book.url) }.getOrNull()
+        registerImageLane(
+            entry,
+            book.url,
+            listOf(book.coverUrl, detail?.coverUrl, book.url),
+        )
+        val chapters = if (fetchChapters) runtime.getChapters(book.url) else emptyList()
         val now = System.currentTimeMillis()
         val existing = database.bookDao().getBySourceKey(entry.id, book.url)
-        val bookId = database.bookDao().upsert(
-            mergeSourceBookEntity(existing, entry, book, detail, now),
-        )
+        val merged = mergeSourceBookEntity(existing, entry, book, detail, now)
+        val bookId = if (existing != null &&
+            merged.copy(updatedAt = existing.updatedAt) == existing
+        ) {
+            existing.id
+        } else {
+            database.bookDao().upsert(merged)
+        }
         val savedId = if (bookId > 0L) bookId else existing?.id
             ?: throw IOException(KagiriLocale.tr("Book could not be saved"))
         val existingChapters = database.chapterDao().getByBookId(savedId)
             .associateBy { it.externalId }
         if (chapters.isNotEmpty()) {
-            database.chapterDao().upsertAll(
-                chapters.map { chapter ->
+            val chapterEntities = chapters.map { chapter ->
                     val old = existingChapters[chapter.url]
                     ChapterEntity(
                         id = old?.id ?: 0L,
@@ -1310,8 +1430,14 @@ class KagiriRepository(
                         sizeBytes = old?.sizeBytes,
                         updatedAt = now,
                     )
-                },
-            )
+            }
+            val changedChapters = chapterEntities.filter { entity ->
+                val old = existingChapters[entity.externalId]
+                old == null || entity.copy(updatedAt = old.updatedAt) != old
+            }
+            if (changedChapters.isNotEmpty()) {
+                database.chapterDao().upsertAll(changedChapters)
+            }
         }
         Result.success(savedId)
     } catch (e: CancellationException) {
@@ -1326,17 +1452,54 @@ class KagiriRepository(
     ): Result<Long> = refreshSourceBook(entry, book)
 
     /**
-     * Finder > Add by link: match the pasted book address to an installed,
-     * enabled source by host, fetch its detail and chapters, add it to the
-     * library explicitly, and hand it back for Book Detail.
+     * Book Detail source pill: the book's own web page, resolved against
+     * the plugin's declared hosts when the stored address is relative.
+     * Null means there is no honest web page to open.
      */
-    suspend fun addBookByLink(
+    suspend fun sourceBookWebUrl(
+        entry: SourceCatalogEntry?,
+        rawUrl: String,
+    ): String? {
+        val script = if (entry == null) {
+            ""
+        } else {
+            withContext(Dispatchers.IO) { sourceScript(entry) }
+        }
+        val resolved = resolveSourceBookWebUrl(rawUrl)
+            ?: resolveSourceBookWebUrl(rawUrl, script)
+            ?: return null
+        return if (entry == null) {
+            resolved
+        } else {
+            rewriteUrlToLinkAddress(
+                resolved,
+                pluginHostsFromScript(script),
+                settingsStore.sourceLinkOverride(entry.id),
+            )
+        }
+    }
+
+    /**
+     * Finder > Add by link preflight: the whole list is checked before any
+     * write. Invalid links and hosts no installed source serves block every
+     * add; a source/network failure is temporary and does not block.
+     */
+    suspend fun checkAddByLinks(
+        input: String,
+        installedCatalog: List<SourceCatalogEntry>,
+    ): List<AddByLinkCheck> = parseAddByLinkInput(input).map { raw ->
+        resolveAddByLink(raw, installedCatalog)
+    }
+
+    private suspend fun resolveAddByLink(
         rawUrl: String,
         installedCatalog: List<SourceCatalogEntry>,
-    ): Result<AddByLinkResult> = try {
+    ): AddByLinkCheck {
         val address = normalizeAddByLinkUrl(rawUrl)
-            ?: throw IOException(
-                KagiriLocale.tr("That does not look like a valid book link."),
+            ?: return AddByLinkCheck(
+                url = rawUrl,
+                status = AddByLinkStatus.BLOCKING,
+                message = KagiriLocale.tr("That does not look like a valid book link."),
             )
         val entry = withContext(Dispatchers.IO) {
             installedCatalog
@@ -1345,7 +1508,12 @@ class KagiriRepository(
                         appContext.filesDir,
                         "sources/${safeSourceFileName(candidate.id)}.lua",
                     ).takeIf { it.isFile }?.readText(Charsets.UTF_8).orEmpty()
-                    val score = pluginHostsFromScript(script)
+                    val hosts = pluginHostsFromScript(script) +
+                        listOfNotNull(
+                            settingsStore.sourceLinkOverride(candidate.id)
+                                ?.let { runCatching { java.net.URI(it).host }.getOrNull() },
+                        )
+                    val score = hosts
                         .maxOfOrNull { host -> addByLinkHostScore(address.host, host) }
                         ?: 0
                     candidate to score
@@ -1353,27 +1521,73 @@ class KagiriRepository(
                 .filter { it.second > 0 }
                 .maxByOrNull { it.second }
                 ?.first
-        } ?: throw IOException(
-            KagiriLocale.tr(
+        } ?: return AddByLinkCheck(
+            url = address.url,
+            status = AddByLinkStatus.BLOCKING,
+            message = KagiriLocale.tr(
                 "No installed source matches %s. Install its source in Manage Extensions first.",
             ).format(address.host),
         )
-        applyDownloadDelay()
-        val detail = luaRuntime(entry).getBookDetail(address.url)
-        if (detail.title.isBlank()) {
-            throw IOException(
-                KagiriLocale.tr("%s did not return a book for that link.")
-                    .format(entry.name),
+        return try {
+            applyDownloadDelay()
+            val detail = luaRuntime(entry).getBookDetail(address.url)
+            if (detail.title.isBlank()) {
+                AddByLinkCheck(
+                    url = address.url,
+                    status = AddByLinkStatus.TEMPORARY,
+                    entry = entry,
+                    message = KagiriLocale.tr("%s did not return a book for that link.")
+                        .format(entry.name),
+                )
+            } else {
+                val book = detail.copy(url = detail.url.ifBlank { address.url })
+                registerImageLane(entry, book.url, listOf(book.coverUrl, book.url))
+                AddByLinkCheck(address.url, AddByLinkStatus.READY, entry, book)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AddByLinkCheck(
+                url = address.url,
+                status = AddByLinkStatus.TEMPORARY,
+                entry = entry,
+                message = e.message ?: KagiriLocale.tr("Could not add that link."),
             )
         }
-        val book = detail.copy(url = detail.url.ifBlank { address.url })
-        val bookId = refreshSourceBook(entry, book).getOrThrow()
-        addToLibrary(bookId)
-        Result.success(AddByLinkResult(entry, book, bookId))
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Result.failure(IOException(e.message ?: KagiriLocale.tr("Could not add that link."), e))
+    }
+
+    /**
+     * Best-effort sequential add of a preflighted list. Ready links reuse the
+     * detail fetched during preflight (no second fetch); temporary links are
+     * resolved once more. Membership is written before the chapter refresh,
+     * and a chapter failure never undoes the add. Returns how many were added.
+     */
+    suspend fun addCheckedLinks(
+        checks: List<AddByLinkCheck>,
+        installedCatalog: List<SourceCatalogEntry>,
+    ): Int {
+        var added = 0
+        for (check in checks) {
+            if (!check.canAdd) continue
+            val resolved = if (check.status == AddByLinkStatus.READY) {
+                check
+            } else {
+                resolveAddByLink(check.url, installedCatalog)
+            }
+            val entry = resolved.entry ?: continue
+            val book = resolved.book ?: continue
+            val bookId = refreshSourceBook(
+                entry,
+                book,
+                prefetchedDetail = book,
+                fetchChapters = false,
+            ).getOrNull() ?: continue
+            addToLibrary(bookId)
+            added++
+            // Chapter list fills the Library card; best-effort like Yomika.
+            refreshSourceBook(entry, book, prefetchedDetail = book)
+        }
+        return added
     }
 
     suspend fun loadChapterContent(
@@ -1381,7 +1595,26 @@ class KagiriRepository(
         chapterUrl: String,
     ): Result<ChapterContent> = runCatching {
         applyDownloadDelay()
-        luaRuntime(entry).getChapterContent(chapterUrl)
+        val content = luaRuntime(entry).getChapterContent(chapterUrl)
+        when (content) {
+            is ChapterContent.MangaPages -> {
+                registerImageLane(
+                    entry,
+                    chapterUrl,
+                    content.pages.map { it.imageUrl },
+                )
+                content.pages.forEach { page ->
+                    KagiriImageLane.registerHeaders(page.imageUrl, page.headers)
+                }
+            }
+            is ChapterContent.NovelHtml -> registerImageLane(
+                entry,
+                chapterUrl,
+                Regex("""<img[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                    .findAll(content.html).map { it.groupValues[1] }.toList(),
+            )
+        }
+        content
     }.recoverCatching { error ->
         if (error is CancellationException) throw error
         throw IOException(error.message ?: KagiriLocale.tr("Could not load chapter"), error)
@@ -1402,10 +1635,11 @@ class KagiriRepository(
         if (bookId == 0L) return
         val now = System.currentTimeMillis()
         val existing = database.libraryDao().getByBookId(bookId)
-        database.libraryDao().upsert(
-            existing?.copy(lastOpenedAt = now)
-                ?: LibraryEntryEntity(bookId = bookId, addedAt = now, lastOpenedAt = now),
-        )
+        if (existing == null) {
+            database.libraryDao().upsert(
+                LibraryEntryEntity(bookId = bookId, addedAt = now, lastOpenedAt = now),
+            )
+        }
     }
 
     suspend fun removeFromLibrary(bookId: Long) {
@@ -2337,31 +2571,31 @@ class KagiriRepository(
         sourceLang: String,
         targetLang: String,
     ): String {
-        val keys = settingsStore.translationApiKeysFor(TranslationProviderIds.GOOGLE_ADVANCED).lineSequence()
-            .map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        if (keys.isEmpty()) {
-            throw IllegalStateException(
-                KagiriLocale.tr("Google Translate Advanced needs a key in Settings, or use Google Translate"),
-            )
-        }
+        val keys = googleAdvancedKeys(
+            settingsStore.translationApiKeysFor(TranslationProviderIds.GOOGLE_ADVANCED)
+                .lineSequence().toList(),
+        )
         val effectiveSourceLang = sourceLang.trim()
             .takeIf { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
         var lastError: Exception? = null
         for (key in keys) {
             try {
                 val payload = JSONArray()
-                    .put(JSONArray().put(text))
-                    .put(effectiveSourceLang ?: "auto")
-                    .put(targetLang)
+                    .put(
+                        JSONArray()
+                            .put(text)
+                            .put(effectiveSourceLang ?: "auto")
+                            .put(targetLang),
+                    )
+                    .put("wt_lib")
                 val url = "https://translate-pa.googleapis.com/v1/translateHtml"
-                    .toHttpUrl().newBuilder()
-                    .addQueryParameter("key", key)
-                    .build()
                 val body = executeTranslationRequest {
                     withContext(Dispatchers.IO) {
                         val request = Request.Builder()
                             .url(url)
                             .header("Content-Type", "application/json+protobuf")
+                            .header("X-Goog-Api-Key", key)
+                            .header("Origin", "https://translate.google.com")
                             .post(
                                 payload.toString()
                                     .toRequestBody(
@@ -2566,7 +2800,7 @@ class KagiriRepository(
                 coverUrl.startsWith("http://") || coverUrl.startsWith("https://") -> {
                     val name = coverUrl.substringBefore('?')
                         .substringAfterLast('/', "cover.jpg")
-                    ExportImage(name, bytes = httpGetBytes(coverUrl))
+                    ExportImage(name, bytes = httpGetBytes(coverUrl, viaImageLane = true))
                 }
                 else -> null
             }
@@ -3004,14 +3238,38 @@ class KagiriRepository(
                 )
             }
             val chapters = database.chapterDao().getByBookId(book.id)
+            val coverFile = book.coverUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                when {
+                    url.startsWith("file:") ->
+                        runCatching { File(Uri.parse(url).path.orEmpty()) }.getOrNull()
+                    url.startsWith("/") -> File(url)
+                    else -> null
+                }
+            }
             val broken = book.coverUrl.isNullOrBlank() ||
+                (coverFile != null && (!coverFile.isFile || coverFile.length() == 0L)) ||
                 chapters.isEmpty() ||
                 chapters.any { it.externalId == "local-1" } ||
                 chapters.any {
-                    it.externalId.startsWith("epub:") && it.sizeBytes == null
+                    it.externalId.startsWith("epub:") &&
+                        (it.sizeBytes == null || it.chapterNumber == null)
                 }
             if (broken) {
                 runCatching { refreshLocalBook(book) }
+            } else if (book.author.contains(", ")) {
+                // Older builds credited translators/editors as authors.
+                val file = File(book.url)
+                val parsedAuthor = if (file.isFile &&
+                    ImportMetadataParser.kindFor(file.name) ==
+                    ranarth.kagiri.core.ImportKind.EPUB
+                ) {
+                    runCatching { EpubParser.parse(file)?.author }.getOrNull()
+                } else {
+                    null
+                }
+                if (parsedAuthor != null && parsedAuthor != book.author) {
+                    runCatching { refreshLocalBook(book) }
+                }
             }
         }
     }
@@ -3056,7 +3314,7 @@ class KagiriRepository(
                     ?: "jpg"
                 val target = File(imageDir, "image-%03d.%s".format(index + 1, extension))
                 if (!target.isFile || target.length() == 0L) {
-                    target.writeBytes(httpGetBytes(url))
+                    target.writeBytes(httpGetBytes(url, viaImageLane = true))
                 }
                 if (target.isFile && target.length() > 0L) {
                     rewritten = rewritten.replace(url, "images/${target.name}")
@@ -3087,13 +3345,43 @@ class KagiriRepository(
                         appContext.cacheDir,
                         "epub-images/${book.id}/${chapter.id}",
                     )
-                    val html = EpubParser.chapterHtml(
+                    var html = EpubParser.chapterHtml(
                         file,
                         entryPath,
                         fragment,
                         imageDir,
-                    ) ?: throw IOException(KagiriLocale.tr("No content found in this EPUB chapter"))
-                    ChapterContent.NovelHtml(html)
+                    )
+                    if (html.isNullOrBlank()) {
+                        // Self-heal imports stored by an older build:
+                        // re-extract metadata/chapters from the retained
+                        // EPUB file, then retry with the refreshed row
+                        // matched by external id or unique title.
+                        runCatching { refreshLocalBook(book) }
+                        val refreshed = database.chapterDao()
+                            .getByBookId(book.id)
+                        val match = refreshed.firstOrNull {
+                            it.externalId == chapter.externalId
+                        } ?: refreshed.filter {
+                            it.title.equals(chapter.title, ignoreCase = true)
+                        }.singleOrNull()
+                        if (match != null) {
+                            html = EpubParser.chapterHtml(
+                                file,
+                                match.url.substringBefore('#'),
+                                match.url.substringAfter('#', "")
+                                    .takeIf { it.isNotBlank() },
+                                imageDir,
+                            )
+                        }
+                    }
+                    ChapterContent.NovelHtml(
+                        html?.takeIf { it.isNotBlank() }
+                            ?: throw IOException(
+                                KagiriLocale.tr(
+                                    "No content found in this EPUB chapter",
+                                ),
+                            ),
+                    )
                 }
                 ranarth.kagiri.core.ImportKind.FB2 -> {
                     val index = chapter.externalId.removePrefix("fb2:")
@@ -3165,7 +3453,6 @@ class KagiriRepository(
         } else {
             null
         }
-        val coverEntry = epub?.coverEntryPath ?: metadata.coverEntryName
         val fb2CoverUrl = fb2?.coverBytes?.let { bytes ->
             val destination = File(
                 appContext.filesDir,
@@ -3177,8 +3464,17 @@ class KagiriRepository(
                 Uri.fromFile(destination).toString()
             }.getOrNull()
         }
-        val coverUrl = fb2CoverUrl ?: coverEntry?.let { entry ->
+        val coverCandidates = listOfNotNull(
+            epub?.coverEntryPath,
+            metadata.coverEntryName,
+        ).distinct()
+        val extractedCoverUrl = coverCandidates.firstNotNullOfOrNull { entry ->
             val extension = entry.substringAfterLast('.', "jpg").lowercase()
+                .takeIf {
+                    it in setOf(
+                        "jpg", "jpeg", "png", "webp", "gif", "avif", "bmp", "svg",
+                    )
+                } ?: "jpg"
             val destination = File(
                 appContext.filesDir,
                 "covers/${book.externalId}.$extension",
@@ -3189,13 +3485,25 @@ class KagiriRepository(
                 null
             }
         }
+        val existingCoverUrl = book.coverUrl?.takeIf { url ->
+            url.isNotBlank() && when {
+                url.startsWith("file:") ->
+                    runCatching { File(Uri.parse(url).path.orEmpty()) }
+                        .getOrNull()
+                        ?.let { it.isFile && it.length() > 0L } == true
+                url.startsWith("/") ->
+                    File(url).let { it.isFile && it.length() > 0L }
+                else -> true
+            }
+        }
+        val coverUrl = fb2CoverUrl ?: extractedCoverUrl ?: existingCoverUrl
         val refreshed = book.copy(
             title = epub?.title?.takeIf { it.isNotBlank() }
                 ?: fb2?.title?.takeIf { it.isNotBlank() }
                 ?: metadata.title.ifBlank { book.title },
             author = epub?.author ?: fb2?.author ?: metadata.author ?: book.author,
             description = epub?.description ?: fb2?.description ?: book.description,
-            coverUrl = coverUrl ?: book.coverUrl,
+            coverUrl = coverUrl,
             genres = epub?.genres?.takeIf { it.isNotEmpty() }?.joinToString(",")
                 ?: fb2?.genres?.takeIf { it.isNotEmpty() }?.joinToString(",")
                 ?: book.genres,
@@ -3262,12 +3570,18 @@ class KagiriRepository(
         }
         val existing = database.chapterDao().getByBookId(book.id)
         val existingByExternalId = existing.associateBy { it.externalId }
-        val desiredIds = desired.map { it.externalId }.toSet()
-        existing.filter { it.externalId !in desiredIds }
+        val matchedOld = desired.map { seed ->
+            existingByExternalId[seed.externalId]
+                ?: existing.filter {
+                    it.title.equals(seed.title, ignoreCase = true)
+                }.singleOrNull()
+        }
+        val keptIds = matchedOld.filterNotNull().map { it.id }.toSet()
+        existing.filter { it.id !in keptIds }
             .forEach { database.chapterDao().delete(it) }
         database.chapterDao().upsertAll(
             desired.mapIndexed { index, seed ->
-                val old = existingByExternalId[seed.externalId]
+                val old = matchedOld[index]
                 ChapterEntity(
                     id = old?.id ?: 0L,
                     bookId = book.id,
@@ -3374,8 +3688,16 @@ class KagiriRepository(
             }
         }
 
-    private suspend fun httpGetBytes(url: String): ByteArray = withContext(Dispatchers.IO) {
-        val client = KagiriHttpClient.fromSettings(settingsStore)
+    private suspend fun httpGetBytes(
+        url: String,
+        viaImageLane: Boolean = false,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val client = if (viaImageLane) {
+            KagiriImageLane.init(appContext)
+            KagiriImageLane.client()
+        } else {
+            KagiriHttpClient.fromSettings(settingsStore)
+        }
         val request = Request.Builder().url(url).get().build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {

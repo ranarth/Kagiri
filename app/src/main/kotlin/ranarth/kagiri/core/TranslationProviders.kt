@@ -29,7 +29,7 @@ val TranslationProviderOptions = listOf(
     TranslationProviderOption(
         TranslationProviderIds.GOOGLE_ADVANCED,
         "Google Translate Advanced",
-        requiresApiKey = true,
+        requiresApiKey = false,
     ),
     TranslationProviderOption(
         TranslationProviderIds.GEMINI,
