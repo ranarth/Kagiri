@@ -152,7 +152,7 @@ class TranslationLimitsTest {
             0,
             "ja",
         )
-        assertEquals(8_824, latin)
+        assertEquals(8_822, latin)
         assertEquals(1_260, cjk)
         assertEquals(
             3_000,

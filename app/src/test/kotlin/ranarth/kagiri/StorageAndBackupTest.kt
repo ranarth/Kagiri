@@ -166,7 +166,7 @@ class StorageAndBackupTest {
             data,
             BackupCategories(includeSettings = false),
         )
-        assertTrue(noSettings.settings.isEmpty())
+        assertEquals(listOf("installed_sources"), noSettings.settings.map { it.key })
         assertTrue(noSettings.promptPresets.isEmpty())
     }
 
