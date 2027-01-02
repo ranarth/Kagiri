@@ -3033,6 +3033,7 @@ private fun SettingsDivider() {
     )
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun FilterPill(
     label: String,

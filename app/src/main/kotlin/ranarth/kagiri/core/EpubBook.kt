@@ -400,7 +400,7 @@ object EpubParser {
                 wrapper.appendChild(sibling.clone())
             }
             first = false
-            if (parent.tagName().lowercase() == "body") break
+            if (parent.nodeName().lowercase() == "body") break
             current = parent
         }
         return if (wrapper.childNodeSize() == 0) element else wrapper
