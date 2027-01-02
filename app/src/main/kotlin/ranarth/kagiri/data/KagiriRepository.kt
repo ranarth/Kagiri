@@ -17,6 +17,7 @@ import androidx.room.withTransaction
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.FormBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
@@ -41,7 +42,22 @@ import ranarth.kagiri.core.DownloadNotifier
 import ranarth.kagiri.core.ImportMetadata
 import ranarth.kagiri.core.ImportMetadataParser
 import ranarth.kagiri.core.KagiriSettingsStore
+import ranarth.kagiri.core.TranslationHttpException
+import ranarth.kagiri.core.TranslationLimits
+import ranarth.kagiri.core.TranslationLimitsStore
+import ranarth.kagiri.core.TranslationProviderIds
+import ranarth.kagiri.core.effectiveCharsPerRequest
+import ranarth.kagiri.core.isRetryableTranslationError
+import ranarth.kagiri.core.mapWithParallelLimit
+import ranarth.kagiri.core.splitTranslationText
+import ranarth.kagiri.core.translationRetryBackoffMs
+import ranarth.kagiri.core.deepLLanguageCode
+import ranarth.kagiri.core.deepLTranslateUrl
+import ranarth.kagiri.core.normalizeTranslationFallbackProvider
+import ranarth.kagiri.core.normalizeTranslationProvider
 import ranarth.kagiri.core.resolveTranslationPrompt
+import ranarth.kagiri.core.translationProviderLabel
+import ranarth.kagiri.core.yandexLanguageCode
 import ranarth.kagiri.data.db.BookEntity
 import ranarth.kagiri.data.db.BookReadingStatsEntity
 import ranarth.kagiri.data.db.ChapterEntity
@@ -69,6 +85,11 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
 
+data class ChapterDownloadState(
+    val status: String,
+    val progressPercent: Int,
+)
+
 data class LibraryBook(
     val book: BookEntity,
     val chapters: List<ChapterEntity>,
@@ -76,7 +97,16 @@ data class LibraryBook(
     val lastChapterId: Long?,
     val lastOpenedAt: Long = 0L,
     val isInLibrary: Boolean = false,
+    val historyChapterIds: Set<Long> = emptySet(),
+    val translatedChapterIds: Set<Long> = emptySet(),
+    val downloadStates: Map<Long, ChapterDownloadState> = emptyMap(),
 )
+
+internal fun chapterProgressPercent(position: Int, total: Int): Int =
+    if (total <= 0) 0 else (position.coerceIn(0, total) * 100 / total).coerceIn(0, 100)
+
+internal fun isChapterComplete(position: Int, total: Int, atEnd: Boolean = false): Boolean =
+    total > 0 && (atEnd || position >= total)
 
 internal fun mergeSourceBookEntity(
     existing: BookEntity?,
@@ -240,30 +270,71 @@ class KagiriRepository(
     private val appContext = context.applicationContext
 
     val books: Flow<List<LibraryBook>> = combine(
-        database.libraryDao().observeAll(),
-        database.bookDao().observeAll(),
-        database.chapterDao().observeAll(),
-        database.historyDao().observeAll(),
-    ) { entries, books, chapters, history ->
-        val entriesByBook = entries.associateBy { it.bookId }
-        val chaptersByBook = chapters.groupBy { it.bookId }
-        val historyByBook = history.groupBy { it.bookId }
-        books.map { book ->
-            val entry = entriesByBook[book.id]
-            val latest = historyByBook[book.id]?.maxByOrNull { it.lastReadAt }
-            LibraryBook(
-                book = book,
-                chapters = (chaptersByBook[book.id] ?: emptyList())
-                    .sortedWith(compareBy({ it.chapterNumber ?: Double.MAX_VALUE }, { it.id })),
-                lastReadAt = latest?.lastReadAt ?: 0L,
-                lastChapterId = latest?.chapterId,
-                lastOpenedAt = entry?.lastOpenedAt ?: 0L,
-                isInLibrary = entry != null,
+        combine(
+            database.libraryDao().observeAll(),
+            database.bookDao().observeAll(),
+            database.chapterDao().observeAll(),
+            database.historyDao().observeAll(),
+        ) { entries, books, chapters, history ->
+            val entriesByBook = entries.associateBy { it.bookId }
+            val chaptersByBook = chapters.groupBy { it.bookId }
+            val historyByBook = history.groupBy { it.bookId }
+            books.map { book ->
+                val entry = entriesByBook[book.id]
+                val bookHistory = historyByBook[book.id].orEmpty()
+                val latest = bookHistory.maxByOrNull { it.lastReadAt }
+                LibraryBook(
+                    book = book,
+                    chapters = (chaptersByBook[book.id] ?: emptyList())
+                        .map { chapter ->
+                            if (!chapter.isRead && chapter.totalPages > 0 &&
+                                chapter.lastPageRead >= chapter.totalPages
+                            ) {
+                                chapter.copy(isRead = true)
+                            } else {
+                                chapter
+                            }
+                        }
+                        .sortedWith(
+                            compareBy(
+                                { it.chapterNumber ?: Double.MAX_VALUE },
+                                { it.id },
+                            ),
+                        ),
+                    lastReadAt = latest?.lastReadAt ?: 0L,
+                    lastChapterId = latest?.chapterId,
+                    lastOpenedAt = entry?.lastOpenedAt ?: 0L,
+                    isInLibrary = entry != null,
+                    historyChapterIds = bookHistory.map { it.chapterId }.toSet(),
+                )
+            }.sortedWith(
+                compareByDescending<LibraryBook> { maxOf(it.lastReadAt, it.lastOpenedAt) }
+                    .thenByDescending { it.book.updatedAt },
             )
-        }.sortedWith(
-            compareByDescending<LibraryBook> { maxOf(it.lastReadAt, it.lastOpenedAt) }
-                .thenByDescending { it.book.updatedAt },
-        )
+        },
+        database.downloadQueueDao().observeQueue(),
+        database.translationCacheDao().observeFinalChapterIds(),
+    ) { books, downloads, translatedChapterIds ->
+        val downloadsByBook = downloads.groupBy { it.bookId }
+        val translatedIds = translatedChapterIds.toSet()
+        books.map { libraryBook ->
+            val chapterIds = libraryBook.chapters.map { it.id }.toSet()
+            libraryBook.copy(
+                translatedChapterIds = translatedIds.intersect(chapterIds),
+                downloadStates = downloadsByBook[libraryBook.book.id].orEmpty()
+                    .associate { item ->
+                        item.chapterId to ChapterDownloadState(
+                            status = item.status,
+                            progressPercent = when {
+                                item.status == DownloadQueueEntity.DownloadStatus.COMPLETED -> 100
+                                item.totalItems > 0 ->
+                                    (item.progress * 100 / item.totalItems).coerceIn(0, 100)
+                                else -> item.progress.coerceIn(0, 100)
+                            },
+                        )
+                    },
+            )
+        }
     }
 
     val library: Flow<List<LibraryBook>> = books.map { all ->
@@ -287,8 +358,19 @@ class KagiriRepository(
 
     val translationCache = TranslationCacheStore(appContext, database)
     val translationLogs = TranslationLogStore(database)
-    val backupManager = KagiriBackupManager(database)
+    val backupManager = KagiriBackupManager(database, appContext)
     val downloadControl = DownloadController(appContext, database)
+    val storageManager = KagiriStorageManager(appContext, database) { queueIds ->
+        queueIds.forEach { id ->
+            database.downloadControlDao().getById(id)?.let { item ->
+                if (item.status != DownloadQueueEntity.DownloadStatus.COMPLETED &&
+                    item.status != DownloadQueueEntity.DownloadStatus.CANCELLED
+                ) {
+                    downloadControl.cancel(id, deleteFiles = false)
+                }
+            }
+        }
+    }
 
     val chapterUpdates = database.chapterUpdateDao().observeAll()
     val unseenChapterUpdateCount = database.chapterUpdateDao().observeUnseenCount()
@@ -401,21 +483,75 @@ class KagiriRepository(
 
     suspend fun recordChapterOpened(bookId: Long, chapterId: Long) {
         val now = System.currentTimeMillis()
+        val existing = database.historyDao().getByChapter(chapterId)
         database.historyDao().upsert(
-            HistoryEntity(bookId = bookId, chapterId = chapterId, lastReadAt = now),
+            HistoryEntity(
+                id = existing?.id ?: 0L,
+                bookId = bookId,
+                chapterId = chapterId,
+                lastReadAt = now,
+                pageIndex = existing?.pageIndex ?: 0,
+                scrollPosition = existing?.scrollPosition ?: 0,
+            ),
         )
         database.libraryDao().getByBookId(bookId)?.let { entry ->
             database.libraryDao().upsert(entry.copy(lastOpenedAt = now))
         }
-        val today = LocalDate.now().toEpochDay()
-        val activity = database.readingActivityDao().get(today)
-        database.readingActivityDao().upsert(
-            ReadingActivityEntity(
-                dayEpochDay = today,
-                minutes = activity?.minutes ?: 0,
-                chaptersRead = (activity?.chaptersRead ?: 0) + 1,
+        if (existing == null) {
+            val today = LocalDate.now().toEpochDay()
+            val activity = database.readingActivityDao().get(today)
+            database.readingActivityDao().upsert(
+                ReadingActivityEntity(
+                    dayEpochDay = today,
+                    minutes = activity?.minutes ?: 0,
+                    chaptersRead = (activity?.chaptersRead ?: 0) + 1,
+                ),
+            )
+        }
+    }
+
+    suspend fun recordChapterProgress(
+        bookId: Long,
+        chapterId: Long,
+        position: Int,
+        total: Int,
+        completed: Boolean,
+    ): Boolean {
+        if (bookId == 0L || chapterId == 0L || total <= 0) return false
+        val chapter = database.chapterDao().getById(chapterId) ?: return false
+        if (chapter.bookId != bookId) return false
+        val safeTotal = total.coerceAtLeast(1)
+        val safePosition = position.coerceIn(0, safeTotal)
+        val nowRead = chapter.isRead || completed ||
+            isChapterComplete(safePosition, safeTotal)
+        val furthest = when {
+            nowRead -> safeTotal
+            chapter.totalPages == safeTotal -> maxOf(chapter.lastPageRead, safePosition)
+            else -> safePosition
+        }.coerceIn(0, safeTotal)
+        val now = System.currentTimeMillis()
+        database.chapterDao().updateReadingProgress(
+            chapterId = chapterId,
+            lastPageRead = furthest,
+            totalPages = safeTotal,
+            isRead = nowRead,
+            updatedAt = now,
+        )
+        val existing = database.historyDao().getByChapter(chapterId)
+        database.historyDao().upsert(
+            HistoryEntity(
+                id = existing?.id ?: 0L,
+                bookId = bookId,
+                chapterId = chapterId,
+                lastReadAt = now,
+                pageIndex = (safePosition - 1).coerceAtLeast(0),
+                scrollPosition = chapterProgressPercent(safePosition, safeTotal),
             ),
         )
+        database.libraryDao().getByBookId(bookId)?.let { entry ->
+            database.libraryDao().upsert(entry.copy(lastOpenedAt = now))
+        }
+        return nowRead && !chapter.isRead
     }
 
     suspend fun addReadingMinutes(minutes: Int, bookId: Long? = null) {
@@ -1190,13 +1326,24 @@ class KagiriRepository(
         chapterId: Long? = null,
         unitKey: String = "",
         forceRetranslate: Boolean = false,
+        providerOverride: String = "",
+        sourceLangOverride: String = "",
+        targetLangOverride: String = "",
     ): Result<String> {
         if (text.isBlank()) return Result.success(text)
         if (!settingsStore.translationEnabled) {
             return Result.failure(IllegalStateException("Translation is turned off in Settings"))
         }
         val startedAt = System.currentTimeMillis()
-        val provider = settingsStore.translationProvider.trim().lowercase()
+        val provider = normalizeTranslationProvider(
+            providerOverride.ifBlank { settingsStore.translationProvider },
+        )
+        val sourceLang = sourceLangOverride.ifBlank {
+            settingsStore.translationSourceLang
+        }.trim().lowercase()
+        val targetLang = targetLangOverride.ifBlank {
+            settingsStore.translationTargetLang
+        }.trim().lowercase().ifBlank { "id" }
         val terms = runCatching {
             if (bookId != null) {
                 database.glossaryDao().getEffectiveForBook(bookId)
@@ -1228,8 +1375,8 @@ class KagiriRepository(
             chapterId = chapterId,
             unitKey = unitKey,
             provider = provider,
-            sourceLang = settingsStore.translationSourceLang.trim().lowercase(),
-            targetLang = settingsStore.translationTargetLang.trim().lowercase(),
+            sourceLang = sourceLang,
+            targetLang = targetLang,
             sourceText = text,
             glossaryFingerprint = glossaryFingerprint,
         )
@@ -1267,11 +1414,8 @@ class KagiriRepository(
                 replacements += token to term.targetTerm.ifBlank { term.sourceTerm }
             }
         }
-        val primary = runCatching { translateWithProvider(provider, masked) }
-        val result = primary.recoverCatching { error ->
-            val fallback = settingsStore.translationFallbackProvider.trim().lowercase()
-            if (fallback.isBlank() || fallback == "off" || fallback == provider) throw error
-            translateWithProvider(fallback, masked)
+        val result = runCatching {
+            translateMasked(provider, masked, sourceLang, targetLang)
         }
         val restored = result.map { translated ->
             var value = translated
@@ -1315,34 +1459,298 @@ class KagiriRepository(
         return restored
     }
 
-    private suspend fun translateWithProvider(provider: String, text: String): String =
-        when (provider) {
-            "google", "google_translate", "gtx", "" -> translateWithGtx(text)
-            "cloud", "google_cloud" -> translateWithCloud(text)
-            "advance", "google_advance" -> translateWithAdvance(text)
-            "openai", "openai_compatible", "llm" -> translateWithLlm(text)
-            else -> throw IllegalStateException("Translation provider '$provider' is not supported yet")
+
+    private fun translationLimits(): TranslationLimits =
+        TranslationLimitsStore(settingsStore).load()
+
+    /**
+     * Translates [texts] with at most the configured parallel-requests
+     * limit in flight, preserving order. Chapter translation can use this
+     * instead of awaiting each paragraph one by one.
+     */
+    suspend fun translateAll(
+        texts: List<String>,
+        bookId: Long? = null,
+        chapterId: Long? = null,
+        forceRetranslate: Boolean = false,
+        providerOverride: String = "",
+        sourceLangOverride: String = "",
+        targetLangOverride: String = "",
+        onResult: (Int, Result<String>) -> Unit = { _, _ -> },
+    ): List<Result<String>> {
+        return mapWithParallelLimit(
+            texts.withIndex().toList(),
+            translationLimits().parallelRequests,
+        ) { (index, text) ->
+            translate(
+                text,
+                bookId = bookId,
+                chapterId = chapterId,
+                forceRetranslate = forceRetranslate,
+                providerOverride = providerOverride,
+                sourceLangOverride = sourceLangOverride,
+                targetLangOverride = targetLangOverride,
+            ).also { onResult(index, it) }
+        }
+    }
+
+    /**
+     * Splits [masked] by the characters-per-request budget (Auto derives it
+     * from the provider/model), translates the chunks with at most the
+     * parallel-requests limit in flight, and rejoins them with their
+     * original separators. If the primary provider fails, the remaining
+     * chunks continue on the fallback provider when one is set.
+     */
+    private suspend fun translateMasked(
+        provider: String,
+        masked: String,
+        sourceLang: String,
+        targetLang: String,
+    ): String {
+        val limits = translationLimits()
+        val maxChars = effectiveCharsPerRequest(
+            provider = provider,
+            configured = limits.charsPerRequest,
+            targetLang = targetLang,
+            maxOutputTokens = settingsStore
+                .translationProviderField(provider, "max_tokens")
+                .trim().toIntOrNull() ?: 0,
+        )
+        val chunks = splitTranslationText(masked, maxChars)
+        if (chunks.size == 1) {
+            return translateChunk(provider, chunks[0].text, sourceLang, targetLang)
+        }
+        val primaryFailed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val translated = mapWithParallelLimit(chunks, limits.parallelRequests) { chunk ->
+            translateChunk(
+                provider,
+                chunk.text,
+                sourceLang,
+                targetLang,
+                primaryFailed,
+            )
+        }
+        return buildString {
+            chunks.forEachIndexed { index, chunk ->
+                append(translated[index])
+                append(chunk.separatorAfter)
+            }
+        }
+    }
+
+    private suspend fun translateChunk(
+        provider: String,
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+        primaryFailed: java.util.concurrent.atomic.AtomicBoolean? = null,
+    ): String {
+        val fallback = normalizeTranslationFallbackProvider(
+            settingsStore.translationFallbackProvider,
+        ).takeUnless { it.isBlank() || it == "off" || it == provider }
+        if (primaryFailed?.get() == true && fallback != null) {
+            return translateWithFallback(fallback, text, sourceLang, targetLang)
+        }
+        return try {
+            translateWithProvider(provider, text, sourceLang, targetLang)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (fallback == null) throw error
+            primaryFailed?.set(true)
+            translateWithFallback(fallback, text, sourceLang, targetLang)
+        }
+    }
+
+    /**
+     * Fallback chunks were sized for the primary provider, so re-split to
+     * the fallback provider's own character budget before sending.
+     */
+    private suspend fun translateWithFallback(
+        fallback: String,
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+    ): String {
+        val maxChars = effectiveCharsPerRequest(
+            provider = fallback,
+            configured = translationLimits().charsPerRequest,
+            targetLang = targetLang,
+            maxOutputTokens = settingsStore
+                .translationProviderField(fallback, "max_tokens")
+                .trim().toIntOrNull() ?: 0,
+        )
+        val chunks = splitTranslationText(text, maxChars)
+        if (chunks.size == 1) {
+            return translateWithProvider(fallback, text, sourceLang, targetLang)
+        }
+        return buildString {
+            chunks.forEach { chunk ->
+                append(translateWithProvider(fallback, chunk.text, sourceLang, targetLang))
+                append(chunk.separatorAfter)
+            }
+        }
+    }
+
+    /**
+     * HTTP client for translation provider calls: the advanced-limits
+     * request timeout bounds the whole call, replacing the general network
+     * timeout. The network auto-retry interceptor is removed so the
+     * translation retry-attempts setting is the only retry layer.
+     */
+    private fun translationHttpClient(): okhttp3.OkHttpClient {
+        val timeoutSeconds = translationLimits().timeoutSeconds.toLong()
+        val builder = KagiriHttpClient.fromSettings(settingsStore).newBuilder()
+            .callTimeout(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(
+                minOf(30L, timeoutSeconds),
+                java.util.concurrent.TimeUnit.SECONDS,
+            )
+        builder.interceptors().removeAll {
+            it.javaClass.simpleName == "RetryInterceptor"
+        }
+        return builder.build()
+    }
+
+    /**
+     * Runs one provider HTTP request with up to the configured retry
+     * attempts (total attempts, including the first) on retryable errors,
+     * backing off between attempts and honoring Retry-After up to 30 s.
+     */
+    private suspend fun <T> executeTranslationRequest(block: suspend () -> T): T {
+        val maxAttempts = translationLimits().retryAttempts.coerceAtLeast(1)
+        var attempt = 1
+        while (true) {
+            try {
+                return block()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (attempt >= maxAttempts || !isRetryableTranslationError(error)) {
+                    throw error
+                }
+                val retryAfterMs = (error as? TranslationHttpException)
+                    ?.retryAfterMs?.coerceAtMost(30_000L)
+                delay(retryAfterMs ?: translationRetryBackoffMs(attempt))
+                attempt++
+            }
+        }
+    }
+
+    private fun retryAfterMs(response: okhttp3.Response): Long? =
+        response.header("Retry-After")?.trim()?.toLongOrNull()
+            ?.takeIf { it >= 0 }?.times(1_000L)
+
+    private suspend fun translateWithProvider(
+        provider: String,
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+    ): String =
+        when (normalizeTranslationProvider(provider)) {
+            TranslationProviderIds.GOOGLE -> translateWithGtx(text, sourceLang, targetLang)
+            TranslationProviderIds.GOOGLE_ADVANCED ->
+                translateWithAdvanced(text, sourceLang, targetLang)
+            TranslationProviderIds.GEMINI -> translateWithGemini(text, sourceLang, targetLang)
+            TranslationProviderIds.OPENAI,
+            TranslationProviderIds.OPENAI_COMPATIBLE ->
+                translateWithLlm(
+                    normalizeTranslationProvider(provider),
+                    text,
+                    sourceLang,
+                    targetLang,
+                )
+            TranslationProviderIds.ANTHROPIC ->
+                translateWithAnthropic(text, sourceLang, targetLang)
+            TranslationProviderIds.DEEPL -> translateWithDeepL(text, sourceLang, targetLang)
+            TranslationProviderIds.YANDEX_CLOUD ->
+                translateWithYandexCloud(text, sourceLang, targetLang)
+            TranslationProviderIds.YANDEX_FREE ->
+                translateWithYandexFree(text, sourceLang, targetLang)
+            else -> throw IllegalStateException(
+                "Translation provider '$provider' is not supported yet",
+            )
         }
 
-    private suspend fun translateWithLlm(text: String): String {
-        val endpoint = settingsStore.translationEndpoint.trim()
-        val model = settingsStore.translationModel.trim()
+    private fun providerKeys(provider: String): List<String> =
+        settingsStore.translationApiKeysFor(provider).lineSequence()
+            .map { it.trim() }.filter { it.isNotEmpty() }.toList()
+
+    private fun translationPrompt(sourceLang: String, targetLang: String): String =
+        resolveTranslationPrompt(
+        template = settingsStore.translationPrompt,
+        sourceLanguageCode = sourceLang,
+        targetLanguageCode = targetLang.trim().ifBlank { "id" },
+        englishNames = settingsStore.promptEnglishNames,
+    )
+
+    private suspend fun postProviderJson(
+        provider: String,
+        url: String,
+        payload: JSONObject,
+        headers: Map<String, String> = emptyMap(),
+    ): JSONObject = executeTranslationRequest {
+        withContext(Dispatchers.IO) {
+            val builder = Request.Builder()
+                .url(url)
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            headers.forEach { (name, value) -> builder.header(name, value) }
+            translationHttpClient()
+                .newCall(builder.build()).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val detail = runCatching {
+                            val json = JSONObject(raw)
+                            json.optJSONObject("error")?.optString("message")
+                                ?.takeIf { it.isNotBlank() }
+                                ?: json.optString("message").takeIf { it.isNotBlank() }
+                                ?: json.optString("error").takeIf { it.isNotBlank() }
+                        }.getOrNull()
+                        throw TranslationHttpException(
+                            code = response.code,
+                            message = "HTTP ${response.code} from " +
+                                translationProviderLabel(provider) +
+                                (detail?.let { ": ${it.take(240)}" } ?: ""),
+                            retryAfterMs = retryAfterMs(response),
+                        )
+                    }
+                    runCatching { JSONObject(raw) }.getOrElse {
+                        throw IOException(
+                            "${translationProviderLabel(provider)} returned invalid JSON",
+                        )
+                    }
+                }
+        }
+    }
+
+    private suspend fun translateWithLlm(
+        provider: String,
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+    ): String {
+        val endpoint = settingsStore.translationProviderField(provider, "endpoint").trim()
+        val model = settingsStore.translationProviderField(provider, "model").trim()
         if (endpoint.isBlank() || model.isBlank()) {
             throw IllegalStateException(
-                "OpenAI-compatible API needs endpoint and model in Translation settings",
+                "${translationProviderLabel(provider)} needs endpoint and model " +
+                    "in Translation settings",
+            )
+        }
+        val keys = providerKeys(provider)
+        if (provider == TranslationProviderIds.OPENAI && keys.isEmpty()) {
+            throw IllegalStateException(
+                "OpenAI needs your API key in Translation settings",
             )
         }
         val url = openAiChatCompletionsUrl(endpoint)
-        val keys = settingsStore.translationApiKeysFor("openai_compatible").lineSequence()
-            .map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        val targetLang = settingsStore.translationTargetLang.trim().ifBlank { "id" }
-        val prompt = resolveTranslationPrompt(
-            template = settingsStore.translationPrompt,
-            sourceLanguageCode = settingsStore.translationSourceLang,
-            targetLanguageCode = targetLang,
-            englishNames = settingsStore.promptEnglishNames,
+        val prompt = translationPrompt(sourceLang, targetLang)
+        val models = translationModelChain(
+            model,
+            settingsStore.translationProviderField(provider, "fallback_models"),
         )
-        val models = translationModelChain(model, settingsStore.translationFallbackModels)
         var lastError: Exception? = null
         for (candidate in models) {
             val messages = JSONArray()
@@ -1360,29 +1768,36 @@ class KagiriRepository(
             applyTranslationTuning(payload, settingsStore.translationTuningJson)
             for (key in keys.ifEmpty { listOf("") }) {
                 try {
-                    val body = withContext(Dispatchers.IO) {
-                        val builder = Request.Builder()
-                            .url(url)
-                            .post(
-                                payload.toString()
-                                    .toRequestBody("application/json".toMediaType()),
-                            )
-                        if (key.isNotBlank()) {
-                            builder.header("Authorization", "Bearer $key")
-                        }
-                        KagiriHttpClient.fromSettings(settingsStore)
-                            .newCall(builder.build()).execute().use { response ->
-                                val raw = response.body?.string().orEmpty()
-                                if (!response.isSuccessful) {
-                                    throw IOException("HTTP ${response.code} from LLM endpoint")
-                                }
-                                raw
+                    val body = executeTranslationRequest {
+                        withContext(Dispatchers.IO) {
+                            val builder = Request.Builder()
+                                .url(url)
+                                .post(
+                                    payload.toString()
+                                        .toRequestBody("application/json".toMediaType()),
+                                )
+                            if (key.isNotBlank()) {
+                                builder.header("Authorization", "Bearer $key")
                             }
+                            translationHttpClient()
+                                .newCall(builder.build()).execute().use { response ->
+                                    val raw = response.body?.string().orEmpty()
+                                    if (!response.isSuccessful) {
+                                        throw TranslationHttpException(
+                                            code = response.code,
+                                            message = "HTTP ${response.code} from " +
+                                                translationProviderLabel(provider),
+                                            retryAfterMs = retryAfterMs(response),
+                                        )
+                                    }
+                                    raw
+                                }
+                        }
                     }
                     val translated = extractResponsePath(
                         org.json.JSONObject(body),
-                        settingsStore.translationResponsePath.trim()
-                            .ifBlank { "choices[0].message.content" },
+                        settingsStore.translationProviderField(provider, "response_path")
+                            .trim().ifBlank { "choices[0].message.content" },
                     )
                     if (translated.isBlank()) throw IOException("LLM returned no text")
                     return translated.trim()
@@ -1393,7 +1808,9 @@ class KagiriRepository(
                 }
             }
         }
-        throw lastError ?: IOException("LLM translation failed")
+        throw lastError ?: IOException(
+            "${translationProviderLabel(provider)} translation failed",
+        )
     }
 
     private fun extractResponsePath(root: org.json.JSONObject, path: String): String {
@@ -1414,48 +1831,421 @@ class KagiriRepository(
     }
 
 
-    private suspend fun translateWithAdvance(text: String): String {
-        val keys = settingsStore.translationApiKeysFor("google_advance").lineSequence()
+
+    private suspend fun translateWithGemini(
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+    ): String {
+        val provider = TranslationProviderIds.GEMINI
+        val keys = providerKeys(provider)
+        val model = settingsStore.translationProviderField(provider, "model").trim()
+        if (keys.isEmpty() || model.isBlank()) {
+            throw IllegalStateException(
+                "Google Gemini API needs your API key and model in Translation settings",
+            )
+        }
+        val models = translationModelChain(
+            model,
+            settingsStore.translationProviderField(provider, "fallback_models"),
+        )
+        var lastError: Exception? = null
+        for (candidate in models) {
+            val modelPath = candidate.removePrefix("models/").trim()
+            val generationConfig = JSONObject()
+            applyTranslationTuning(generationConfig, settingsStore.translationTuningJson)
+            val payload = JSONObject()
+                .put(
+                    "systemInstruction",
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", translationPrompt(sourceLang, targetLang))),
+                    ),
+                )
+                .put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put(
+                                "parts",
+                                JSONArray().put(JSONObject().put("text", text)),
+                            ),
+                    ),
+                )
+            if (generationConfig.length() > 0) {
+                payload.put("generationConfig", generationConfig)
+            }
+            for (key in keys) {
+                try {
+                    val json = postProviderJson(
+                        provider = provider,
+                        url = "https://generativelanguage.googleapis.com/v1beta/models/" +
+                            "$modelPath:generateContent",
+                        payload = payload,
+                        headers = mapOf("x-goog-api-key" to key),
+                    )
+                    val parts = json.optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                    val translated = buildString {
+                        if (parts != null) {
+                            for (index in 0 until parts.length()) {
+                                append(parts.optJSONObject(index)?.optString("text").orEmpty())
+                            }
+                        }
+                    }.trim()
+                    if (translated.isBlank()) {
+                        val reason = json.optJSONObject("promptFeedback")
+                            ?.optString("blockReason")?.takeIf { it.isNotBlank() }
+                        throw IOException(
+                            "Google Gemini API returned no text" +
+                                (reason?.let { " ($it)" } ?: ""),
+                        )
+                    }
+                    return translated
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                }
+            }
+        }
+        throw lastError ?: IOException("Google Gemini API translation failed")
+    }
+
+    private suspend fun translateWithAnthropic(
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+    ): String {
+        val provider = TranslationProviderIds.ANTHROPIC
+        val keys = providerKeys(provider)
+        val model = settingsStore.translationProviderField(provider, "model").trim()
+        if (keys.isEmpty() || model.isBlank()) {
+            throw IllegalStateException(
+                "Anthropic API needs your API key and model in Translation settings",
+            )
+        }
+        val maxTokens = settingsStore.translationProviderField(provider, "max_tokens")
+            .trim().toIntOrNull()?.coerceIn(1, 128_000) ?: 4096
+        val models = translationModelChain(
+            model,
+            settingsStore.translationProviderField(provider, "fallback_models"),
+        )
+        var lastError: Exception? = null
+        for (candidate in models) {
+            val payload = JSONObject()
+                .put("model", candidate)
+                .put("max_tokens", maxTokens)
+                .put("system", translationPrompt(sourceLang, targetLang))
+                .put(
+                    "messages",
+                    JSONArray().put(
+                        JSONObject().put("role", "user").put("content", text),
+                    ),
+                )
+            applyTranslationTuning(payload, settingsStore.translationTuningJson)
+            for (key in keys) {
+                try {
+                    val json = postProviderJson(
+                        provider = provider,
+                        url = "https://api.anthropic.com/v1/messages",
+                        payload = payload,
+                        headers = mapOf(
+                            "x-api-key" to key,
+                            "anthropic-version" to "2023-06-01",
+                        ),
+                    )
+                    val content = json.optJSONArray("content")
+                    val translated = buildString {
+                        if (content != null) {
+                            for (index in 0 until content.length()) {
+                                val block = content.optJSONObject(index)
+                                if (block?.optString("type") == "text") {
+                                    append(block.optString("text"))
+                                }
+                            }
+                        }
+                    }.trim()
+                    if (translated.isBlank()) {
+                        throw IOException("Anthropic API returned no text")
+                    }
+                    return translated
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                }
+            }
+        }
+        throw lastError ?: IOException("Anthropic API translation failed")
+    }
+
+    private suspend fun translateWithDeepL(
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+    ): String {
+        val provider = TranslationProviderIds.DEEPL
+        val keys = providerKeys(provider)
+        if (keys.isEmpty()) {
+            throw IllegalStateException("DeepL API needs your API key in Translation settings")
+        }
+        val formality = settingsStore.translationProviderField(provider, "formality")
+            .trim().lowercase()
+        var lastError: Exception? = null
+        for (key in keys) {
+            try {
+                val payload = JSONObject()
+                    .put("text", JSONArray().put(text))
+                    .put("target_lang", deepLLanguageCode(targetLang, target = true))
+                if (sourceLang.isNotBlank() &&
+                    !sourceLang.equals("auto", ignoreCase = true)
+                ) {
+                    payload.put(
+                        "source_lang",
+                        deepLLanguageCode(sourceLang, target = false),
+                    )
+                }
+                if (formality in setOf(
+                        "default", "more", "less", "prefer_more", "prefer_less",
+                    )
+                ) {
+                    payload.put("formality", formality)
+                }
+                val json = postProviderJson(
+                    provider = provider,
+                    url = deepLTranslateUrl(key),
+                    payload = payload,
+                    headers = mapOf("Authorization" to "DeepL-Auth-Key $key"),
+                )
+                val translated = json.optJSONArray("translations")
+                    ?.optJSONObject(0)?.optString("text").orEmpty()
+                if (translated.isBlank()) {
+                    throw IOException("DeepL API returned no text")
+                }
+                return translated
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IOException("DeepL API translation failed")
+    }
+
+    private suspend fun translateWithYandexCloud(
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+    ): String {
+        val provider = TranslationProviderIds.YANDEX_CLOUD
+        val keys = providerKeys(provider)
+        val folderId = settingsStore.translationProviderField(provider, "folder_id").trim()
+        if (keys.isEmpty()) {
+            throw IllegalStateException(
+                "Yandex Cloud Translate needs your API key in Translation settings",
+            )
+        }
+        var lastError: Exception? = null
+        for (key in keys) {
+            try {
+                val payload = JSONObject()
+                    .put("targetLanguageCode", yandexLanguageCode(targetLang))
+                    .put("texts", JSONArray().put(text))
+                    .put("format", "PLAIN_TEXT")
+                if (sourceLang.isNotBlank() &&
+                    !sourceLang.equals("auto", ignoreCase = true)
+                ) {
+                    payload.put("sourceLanguageCode", yandexLanguageCode(sourceLang))
+                }
+                if (folderId.isNotBlank()) payload.put("folderId", folderId)
+                val authorization = if (
+                    key.startsWith("Bearer ", ignoreCase = true) ||
+                    key.startsWith("Api-Key ", ignoreCase = true)
+                ) {
+                    key
+                } else {
+                    "Api-Key $key"
+                }
+                val json = postProviderJson(
+                    provider = provider,
+                    url = "https://translate.api.cloud.yandex.net/translate/v2/translate",
+                    payload = payload,
+                    headers = mapOf("Authorization" to authorization),
+                )
+                val translated = json.optJSONArray("translations")
+                    ?.optJSONObject(0)?.optString("text").orEmpty()
+                if (translated.isBlank()) {
+                    throw IOException("Yandex Cloud Translate returned no text")
+                }
+                return translated
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IOException("Yandex Cloud Translate failed")
+    }
+
+    private suspend fun translateWithYandexFree(
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+    ): String {
+        val chunks = splitYandexFreeText(text)
+        return chunks.map { chunk -> translateYandexFreeChunk(chunk, sourceLang, targetLang) }
+            .joinToString(separator = "")
+    }
+
+    private suspend fun translateYandexFreeChunk(
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+    ): String {
+        val sid = yandexFreeSid()
+            ?: throw IOException(
+                "Yandex Translate (unofficial) could not start a session; " +
+                    "it may be blocked or unavailable",
+            )
+        val language = if (
+            sourceLang.isBlank() || sourceLang.equals("auto", ignoreCase = true)
+        ) {
+            yandexLanguageCode(targetLang)
+        } else {
+            "${yandexLanguageCode(sourceLang)}-${yandexLanguageCode(targetLang)}"
+        }
+        val escaped = text
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        val url = "https://translate.yandex.net/api/v1/tr.json/translate"
+            .toHttpUrl().newBuilder()
+            .addQueryParameter("srv", "tr-url-widget")
+            .addQueryParameter("id", "$sid-0-0")
+            .addQueryParameter("format", "html")
+            .addQueryParameter("lang", language)
+            .build()
+        val body = executeTranslationRequest {
+            withContext(Dispatchers.IO) {
+                val request = Request.Builder()
+                    .url(url)
+                    .post(FormBody.Builder().add("text", escaped).build())
+                    .build()
+                translationHttpClient()
+                    .newCall(request).execute().use { response ->
+                        val raw = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            throw TranslationHttpException(
+                                code = response.code,
+                                message = "HTTP ${response.code} from " +
+                                    "Yandex Translate (unofficial)",
+                                retryAfterMs = retryAfterMs(response),
+                            )
+                        }
+                        raw
+                    }
+            }
+        }
+        val json = runCatching { JSONObject(body) }.getOrElse {
+            throw IOException("Yandex Translate (unofficial) returned invalid JSON")
+        }
+        val code = json.optInt("code", 200)
+        if (code != 200) {
+            throw IOException(
+                "Yandex Translate (unofficial) failed with code $code" +
+                    json.optString("message").takeIf { it.isNotBlank() }
+                        ?.let { ": ${it.take(240)}" }.orEmpty(),
+            )
+        }
+        val translated = json.optJSONArray("text")?.optString(0).orEmpty()
+        if (translated.isBlank()) {
+            throw IOException("Yandex Translate (unofficial) returned no text")
+        }
+        return unescapeHtmlEntities(translated)
+    }
+
+    private suspend fun yandexFreeSid(): String? {
+        val now = System.currentTimeMillis()
+        synchronized(yandexFreeSidLock) {
+            val cached = yandexFreeSid
+            if (cached != null && now - yandexFreeSidFetchedAt < 12L * 60L * 60L * 1000L) {
+                return cached
+            }
+        }
+        val widget = runCatching {
+            httpGetTranslationText(
+                "https://translate.yandex.net/website-widget/v1/widget.js" +
+                    "?widgetId=ytWidget&pageLang=en&widgetTheme=light&autoMode=false",
+            )
+        }.getOrNull() ?: return null
+        val sid = Regex("""sid:\s'([0-9a-f.]+)""").find(widget)?.groupValues?.getOrNull(1)
+        if (!sid.isNullOrBlank()) {
+            synchronized(yandexFreeSidLock) {
+                yandexFreeSid = sid
+                yandexFreeSidFetchedAt = now
+            }
+        }
+        return sid
+    }
+
+    private suspend fun translateWithAdvanced(
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+    ): String {
+        val keys = settingsStore.translationApiKeysFor(TranslationProviderIds.GOOGLE_ADVANCED).lineSequence()
             .map { it.trim() }.filter { it.isNotEmpty() }.toList()
         if (keys.isEmpty()) {
             throw IllegalStateException(
-                "Google Translate Advance needs a key in Settings, or use Google Translate",
+                "Google Translate Advanced needs a key in Settings, or use Google Translate",
             )
         }
-        val targetLang = settingsStore.translationTargetLang.trim().ifBlank { "id" }
-        val sourceLang = settingsStore.translationSourceLang.trim()
+        val effectiveSourceLang = sourceLang.trim()
             .takeIf { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
         var lastError: Exception? = null
         for (key in keys) {
             try {
                 val payload = JSONArray()
                     .put(JSONArray().put(text))
-                    .put(sourceLang ?: "auto")
+                    .put(effectiveSourceLang ?: "auto")
                     .put(targetLang)
                 val url = "https://translate-pa.googleapis.com/v1/translateHtml"
                     .toHttpUrl().newBuilder()
                     .addQueryParameter("key", key)
                     .build()
-                val body = withContext(Dispatchers.IO) {
-                    val request = Request.Builder()
-                        .url(url)
-                        .header("Content-Type", "application/json+protobuf")
-                        .post(
-                            payload.toString()
-                                .toRequestBody("application/json+protobuf".toMediaType()),
-                        )
-                        .build()
-                    KagiriHttpClient.fromSettings(settingsStore)
-                        .newCall(request).execute().use { response ->
-                            val raw = response.body?.string().orEmpty()
-                            if (!response.isSuccessful) {
-                                throw IOException("HTTP ${response.code} from Advance")
+                val body = executeTranslationRequest {
+                    withContext(Dispatchers.IO) {
+                        val request = Request.Builder()
+                            .url(url)
+                            .header("Content-Type", "application/json+protobuf")
+                            .post(
+                                payload.toString()
+                                    .toRequestBody(
+                                        "application/json+protobuf".toMediaType(),
+                                    ),
+                            )
+                            .build()
+                        translationHttpClient()
+                            .newCall(request).execute().use { response ->
+                                val raw = response.body?.string().orEmpty()
+                                if (!response.isSuccessful) {
+                                    throw TranslationHttpException(
+                                        code = response.code,
+                                        message = "HTTP ${response.code} from " +
+                                            "Google Translate Advanced",
+                                        retryAfterMs = retryAfterMs(response),
+                                    )
+                                }
+                                raw
                             }
-                            raw
-                        }
+                    }
                 }
                 val translated = JSONArray(body).optJSONArray(0)?.optString(0).orEmpty()
-                if (translated.isEmpty()) throw IOException("Advance returned no text")
+                if (translated.isEmpty()) throw IOException("Google Translate Advanced returned no text")
                 return translated
             } catch (e: CancellationException) {
                 throw e
@@ -1463,50 +2253,14 @@ class KagiriRepository(
                 lastError = e
             }
         }
-        throw lastError ?: IOException("Google Translate Advance failed")
+        throw lastError ?: IOException("Google Translate Advanced failed")
     }
 
-    private suspend fun translateWithCloud(text: String): String {
-        val keys = settingsStore.translationApiKeysFor("google_cloud").lineSequence()
-            .map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        if (keys.isEmpty()) {
-            throw IllegalStateException("Google Cloud Translation needs your API key in Settings")
-        }
-        val targetLang = settingsStore.translationTargetLang.trim().ifBlank { "id" }
-        val sourceLang = settingsStore.translationSourceLang.trim()
-        var lastError: Exception? = null
-        for (key in keys) {
-            try {
-                val url = "https://translation.googleapis.com/language/translate/v2".toHttpUrl()
-                    .newBuilder()
-                    .addQueryParameter("key", key)
-                    .addQueryParameter("q", text)
-                    .addQueryParameter("target", targetLang)
-                    .apply {
-                        if (sourceLang.isNotBlank() && !sourceLang.equals("auto", ignoreCase = true)) {
-                            addQueryParameter("source", sourceLang)
-                        }
-                    }
-                    .addQueryParameter("format", "text")
-                    .build()
-                val body = httpGetText(url.toString())
-                val translations = org.json.JSONObject(body)
-                    .optJSONObject("data")?.optJSONArray("translations")
-                val translated = translations?.optJSONObject(0)?.optString("translatedText").orEmpty()
-                if (translated.isEmpty()) throw IOException("Translation returned no text")
-                return translated
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e
-            }
-        }
-        throw lastError ?: IOException("Google Cloud Translation failed")
-    }
-
-    private suspend fun translateWithGtx(text: String): String {
-        val sourceLang = settingsStore.translationSourceLang.trim().ifBlank { "auto" }
-        val targetLang = settingsStore.translationTargetLang.trim().ifBlank { "id" }
+    private suspend fun translateWithGtx(
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+    ): String {
         val url = "https://translate.googleapis.com/translate_a/single".toHttpUrl()
             .newBuilder()
             .addQueryParameter("client", "gtx")
@@ -1515,7 +2269,7 @@ class KagiriRepository(
             .addQueryParameter("dt", "t")
             .addQueryParameter("q", text)
             .build()
-        val body = httpGetText(url.toString())
+        val body = httpGetTranslationText(url.toString())
         val segments = JSONArray(body).optJSONArray(0)
             ?: throw IOException("Unexpected translation response")
         val translated = buildString {
@@ -2116,6 +2870,56 @@ class KagiriRepository(
         }
     }
 
+    suspend fun loadDownloadedChapterContent(
+        bookId: Long,
+        chapterId: Long,
+    ): Result<ChapterContent>? {
+        val dir = File(appContext.filesDir, "downloads/$bookId/$chapterId")
+        val htmlFile = File(dir, "chapter.html")
+        if (!htmlFile.isFile) return null
+        return runCatching {
+            val html = htmlFile.readText().replace(
+                Regex("""src=(["'])(images/[^"']+)\1"""),
+            ) { match ->
+                val image = File(dir, match.groupValues[2])
+                if (image.isFile) {
+                    "src=${match.groupValues[1]}${image.toURI()}${match.groupValues[1]}"
+                } else {
+                    match.value
+                }
+            }
+            if (html.isBlank()) throw IOException("Downloaded chapter is empty")
+            ChapterContent.NovelHtml(html)
+        }
+    }
+
+    private suspend fun downloadNovelImages(html: String, dir: File): String {
+        val imageDir = File(dir, "images").apply { mkdirs() }
+        var rewritten = html
+        val urls = Regex("""<img[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .findAll(html).map { it.groupValues[1] }.distinct().toList()
+        urls.forEachIndexed { index, url ->
+            if (!url.startsWith("http://", ignoreCase = true) &&
+                !url.startsWith("https://", ignoreCase = true)
+            ) {
+                return@forEachIndexed
+            }
+            runCatching {
+                val extension = url.substringBefore('?').substringAfterLast('.', "jpg")
+                    .lowercase().takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif", "svg", "avif") }
+                    ?: "jpg"
+                val target = File(imageDir, "image-%03d.%s".format(index + 1, extension))
+                if (!target.isFile || target.length() == 0L) {
+                    target.writeBytes(httpGetBytes(url))
+                }
+                if (target.isFile && target.length() > 0L) {
+                    rewritten = rewritten.replace(url, "images/${target.name}")
+                }
+            }
+        }
+        return rewritten
+    }
+
     suspend fun loadLocalChapterContent(
         bookId: Long,
         chapterId: Long,
@@ -2133,8 +2937,16 @@ class KagiriRepository(
                     val entryPath = chapter.url.substringBefore('#')
                     val fragment = chapter.url.substringAfter('#', "")
                         .takeIf { it.isNotBlank() }
-                    val html = EpubParser.chapterHtml(file, entryPath, fragment)
-                        ?: throw IOException("No text found in this EPUB chapter")
+                    val imageDir = File(
+                        appContext.cacheDir,
+                        "epub-images/${book.id}/${chapter.id}",
+                    )
+                    val html = EpubParser.chapterHtml(
+                        file,
+                        entryPath,
+                        fragment,
+                        imageDir,
+                    ) ?: throw IOException("No content found in this EPUB chapter")
                     ChapterContent.NovelHtml(html)
                 }
                 ranarth.kagiri.core.ImportKind.FB2 -> {
@@ -2389,6 +3201,26 @@ class KagiriRepository(
     private suspend fun httpGetText(url: String): String =
         httpGetBytes(url).toString(Charsets.UTF_8)
 
+    /** GET for translation providers: advanced-limits timeout and retries. */
+    private suspend fun httpGetTranslationText(url: String): String =
+        executeTranslationRequest {
+            withContext(Dispatchers.IO) {
+                val request = Request.Builder().url(url).get().build()
+                translationHttpClient()
+                    .newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            throw TranslationHttpException(
+                                code = response.code,
+                                message = "HTTP ${response.code} for translation request",
+                                retryAfterMs = retryAfterMs(response),
+                            )
+                        }
+                        response.body?.string()
+                            ?: throw IOException("Empty translation response")
+                    }
+            }
+        }
+
     private suspend fun httpGetBytes(url: String): ByteArray = withContext(Dispatchers.IO) {
         val client = KagiriHttpClient.fromSettings(settingsStore)
         val request = Request.Builder().url(url).get().build()
@@ -2527,6 +3359,9 @@ class KagiriRepository(
     private companion object {
         const val MAX_DOWNLOAD_ATTEMPTS = 3
         const val MAX_SIDELOAD_BYTES = 2_000_000
+        val yandexFreeSidLock = Any()
+        var yandexFreeSid: String? = null
+        var yandexFreeSidFetchedAt: Long = 0L
     }
 }
 
@@ -2573,7 +3408,9 @@ private fun mergeTranslationTuning(
     topLevel: Boolean,
 ) {
     tuning.keys().forEach { key ->
-        if (topLevel && (key == "model" || key == "messages" || key == "stream")) {
+        if (topLevel && (key == "model" || key == "messages" || key == "stream" ||
+                key == "system" || key == "max_tokens" || key == "contents" ||
+                key == "systemInstruction")) {
             return@forEach
         }
         val value = tuning.opt(key)
@@ -2586,3 +3423,31 @@ private fun mergeTranslationTuning(
         }
     }
 }
+
+
+internal fun splitYandexFreeText(text: String, maxChars: Int = 3500): List<String> {
+    if (text.length <= maxChars) return listOf(text)
+    val chunks = mutableListOf<String>()
+    var start = 0
+    while (start < text.length) {
+        var end = minOf(start + maxChars, text.length)
+        if (end < text.length) {
+            val boundary = text.lastIndexOfAny(
+                charArrayOf('\n', '.', '!', '?', ';', ',', ' '),
+                startIndex = end - 1,
+            )
+            if (boundary > start + maxChars / 2) end = boundary + 1
+        }
+        chunks += text.substring(start, end)
+        start = end
+    }
+    return chunks
+}
+
+internal fun unescapeHtmlEntities(text: String): String =
+    text.replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")

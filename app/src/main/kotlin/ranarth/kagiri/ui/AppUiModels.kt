@@ -38,6 +38,10 @@ data class SampleChapterUi(
     val url: String = "",
     val sizeBytes: Long? = null,
     val isDownloaded: Boolean = false,
+    val isTranslated: Boolean = false,
+    val isCurrent: Boolean = false,
+    val downloadStatus: String? = null,
+    val downloadProgressPercent: Int = 0,
 )
 
 @Immutable

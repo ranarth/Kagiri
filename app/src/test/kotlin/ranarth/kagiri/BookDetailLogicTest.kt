@@ -72,6 +72,11 @@ class BookDetailLogicTest {
             continueChapterFor(book(chapters, lastChapterId = 3L))?.dbId,
         )
         assertEquals(2L, continueChapterFor(book(chapters))?.dbId)
+        val readThroughThree = (1..4).map { chapter(it, isRead = it <= 3) }
+        assertEquals(
+            4L,
+            continueChapterFor(book(readThroughThree, lastChapterId = 3L))?.dbId,
+        )
         assertTrue(hasActualReadingProgress(book(chapters)))
     }
 

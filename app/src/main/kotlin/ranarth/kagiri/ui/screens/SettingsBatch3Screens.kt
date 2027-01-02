@@ -27,12 +27,15 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +69,13 @@ import ranarth.kagiri.ui.theme.KagiriBackgroundMode
 import ranarth.kagiri.ui.theme.KagiriDimens
 import ranarth.kagiri.ui.theme.KagiriThemeMode
 import ranarth.kagiri.ui.LocalKagiriStrings
+import ranarth.kagiri.data.AutoBackupScheduler
+import ranarth.kagiri.data.BackupSettingsStore
+import ranarth.kagiri.data.StorageBucket
+import ranarth.kagiri.data.StorageSnapshot
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import ranarth.kagiri.ui.theme.LocalKagiriColors
 
 @Composable
@@ -702,15 +712,6 @@ fun ReaderSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit)
     }
 }
 
-private fun directorySize(file: File): Long =
-    if (!file.exists()) {
-        0L
-    } else if (file.isFile) {
-        file.length()
-    } else {
-        file.listFiles()?.sumOf { directorySize(it) } ?: 0L
-    }
-
 fun formatStorageSize(bytes: Long): String = when {
     bytes >= 1_000_000_000L -> "%.1f GB".format(bytes / 1_000_000_000.0)
     bytes >= 1_000_000L -> "%.1f MB".format(bytes / 1_000_000.0)
@@ -719,163 +720,708 @@ fun formatStorageSize(bytes: Long): String = when {
 }
 
 @Composable
-fun DataStorageSettingsScreen(
-    settingsStore: KagiriSettingsStore,
-    onBack: () -> Unit,
-    onExportBackupData: (suspend () -> Result<String>)? = null,
-    onImportBackupData: (suspend (String) -> Result<String>)? = null,
+private fun Batch3Divider() {
+    val colors = LocalKagiriColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .height(0.75.dp)
+            .background(colors.glassBorder.copy(alpha = 0.6f)),
+    )
+}
+
+@Composable
+private fun ConfirmClearDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
 ) {
     val colors = LocalKagiriColors.current
-    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, color = colors.onSurface, fontWeight = FontWeight.Bold) },
+        text = { Text(message, color = colors.onSurfaceVariant, fontSize = 13.sp) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(confirmLabel, color = colors.danger, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = colors.onSurfaceVariant)
+            }
+        },
+        containerColor = colors.glassFallback,
+    )
+}
+
+@Composable
+fun DataStorageSettingsScreen(
+    onLoadStorage: suspend () -> Result<StorageSnapshot>,
+    onClearBucket: suspend (StorageBucket) -> Result<Long>,
+    onClearOutOfLibrary: suspend () -> Result<Long>,
+    onBack: () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
     val scope = rememberCoroutineScope()
-    var refreshTick by remember { mutableIntStateOf(0) }
-    val categories = remember(refreshTick) {
-        listOf(
-            "Cache" to directorySize(context.cacheDir),
-            "Downloads and imports" to directorySize(File(context.filesDir, "imports")) + directorySize(File(context.filesDir, "downloads")),
-            "Source plugins" to directorySize(File(context.filesDir, "sources")),
-            "Kagiri Vision models" to directorySize(File(context.filesDir, "models")),
-            "Backgrounds" to directorySize(File(context.filesDir, "backgrounds")),
-            "Other app data" to (directorySize(context.filesDir) -
-                directorySize(File(context.filesDir, "imports")) - directorySize(File(context.filesDir, "downloads")) -
-                directorySize(File(context.filesDir, "sources")) -
-                directorySize(File(context.filesDir, "models")) -
-                directorySize(File(context.filesDir, "backgrounds"))).coerceAtLeast(0L),
-        )
+    var snapshot by remember { mutableStateOf<StorageSnapshot?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var clearing by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var pendingBucket by remember { mutableStateOf<StorageBucket?>(null) }
+    var pendingOutOfLibrary by remember { mutableStateOf(false) }
+
+    suspend fun refresh() {
+        loading = true
+        onLoadStorage()
+            .onSuccess { snapshot = it }
+            .onFailure { message = "Could not measure storage: ${it.message}" }
+        loading = false
     }
-    val total = categories.sumOf { it.second }
+
+    LaunchedEffect(Unit) { refresh() }
+
+    fun bucketTitle(bucket: StorageBucket): String = when (bucket) {
+        StorageBucket.DATABASE -> "Database"
+        StorageBucket.IMAGE_CACHE -> "Image cache"
+        StorageBucket.OFFLINE_TEXTS -> "Offline texts"
+        StorageBucket.OFFLINE_MANGA -> "Offline manga"
+        StorageBucket.MANGA_TRANSLATIONS -> "Manga translations"
+    }
+
+    fun bucketWarning(bucket: StorageBucket): String = when (bucket) {
+        StorageBucket.IMAGE_CACHE ->
+            "Covers and page images are removed and downloaded again when needed."
+        StorageBucket.OFFLINE_MANGA ->
+            "Downloaded manga pages are removed. Translations and library books stay."
+        StorageBucket.MANGA_TRANSLATIONS ->
+            "Translated manga pages and manga translation cache are removed. " +
+                "Downloaded chapters stay and can be translated again. " +
+                "Light-novel translations are not touched."
+        else -> ""
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Batch3Header("Data and storage", "Cache, downloads and backup", onBack)
+        Batch3Header("Data and storage", "What the app keeps on this device", onBack)
         LazyColumn(
             contentPadding = PaddingValues(horizontal = KagiriDimens.PageMargin, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             item {
-                SectionTitle("Device storage", "${formatStorageSize(total)} used by Kagiri")
+                SectionTitle("Storage", "Total: ${formatStorageSize(snapshot?.totalBytes ?: 0L)}")
                 Spacer(Modifier.height(10.dp))
                 KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
                     Column {
-                        categories.forEachIndexed { index, (label, size) ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 13.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(label, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                Text(formatStorageSize(size), color = colors.onSurfaceVariant, fontSize = 12.sp)
-                            }
-                            if (index < categories.lastIndex) {
-                                Box(
+                        if (loading && snapshot == null) {
+                            Text(
+                                "Loading…",
+                                color = colors.onSurfaceVariant,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            )
+                        } else {
+                            val buckets = listOf(
+                                StorageBucket.DATABASE to false,
+                                StorageBucket.IMAGE_CACHE to true,
+                                StorageBucket.OFFLINE_TEXTS to false,
+                                StorageBucket.OFFLINE_MANGA to true,
+                                StorageBucket.MANGA_TRANSLATIONS to true,
+                            )
+                            buckets.forEachIndexed { index, (bucket, clearable) ->
+                                val bytes = snapshot?.bytesFor(bucket) ?: 0L
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp)
-                                        .height(0.75.dp)
-                                        .background(colors.glassBorder.copy(alpha = 0.6f)),
-                                )
+                                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            bucketTitle(bucket),
+                                            color = colors.onSurface,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        Text(
+                                            "Size: ${formatStorageSize(bytes)}",
+                                            color = colors.onSurfaceVariant,
+                                            fontSize = 12.sp,
+                                        )
+                                    }
+                                    if (clearable) {
+                                        Text(
+                                            "Clear",
+                                            color = if (bytes > 0L && !clearing) {
+                                                colors.danger
+                                            } else {
+                                                colors.onSurfaceVariant.copy(alpha = 0.45f)
+                                            },
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable(enabled = bytes > 0L && !clearing) {
+                                                    pendingBucket = bucket
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
+                                    } else {
+                                        Text(
+                                            "Not supported",
+                                            color = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                                            fontSize = 12.sp,
+                                        )
+                                    }
+                                }
+                                if (index < buckets.lastIndex) Batch3Divider()
                             }
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                KagiriPrimaryButton(
-                    text = "Clear cache",
-                    onClick = {
-                        context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
-                        refreshTick++
-                    },
-                )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Clearing cache never deletes downloads, imports, or final translations.",
+                    "Library entries and reading progress are not touched by the cache buckets.",
                     color = colors.onSurfaceVariant,
                     fontSize = 11.sp,
                 )
-                Spacer(Modifier.height(20.dp))
-                SectionTitle("Backup", "Export or restore library, glossary and settings")
-                Spacer(Modifier.height(10.dp))
-                var backupMessage by remember { mutableStateOf<String?>(null) }
-                val exportLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.CreateDocument("application/json"),
-                ) { uri: Uri? ->
-                    if (uri != null) {
-                        scope.launch {
-                            backupMessage = runCatching {
-                                val settingsJson = org.json.JSONObject()
-                                settingsJson.put("theme", settingsStore.themeMode.name)
-                                settingsJson.put("background", settingsStore.backgroundMode.name)
-                                settingsJson.put("glassBlur", settingsStore.glassBlurMode.name)
-                                settingsJson.put("language", settingsStore.appLanguage)
-                                settingsJson.put("textScale", settingsStore.textScalePercent)
-                                settingsJson.put("uiScale", settingsStore.uiScalePercent)
-                                settingsJson.put("libraryColumns", settingsStore.libraryColumns)
-                                settingsJson.put("libraryView", settingsStore.libraryViewMode)
-                                settingsJson.put("librarySort", settingsStore.librarySort)
-                                settingsJson.put("readingGoal", settingsStore.readingGoalMinutes)
-                                settingsJson.put("dohProvider", settingsStore.dohProvider.name)
-                                settingsJson.put("customDohUrl", settingsStore.customDohUrl)
-                                settingsJson.put("translationProvider", settingsStore.translationProvider)
-                                settingsJson.put("translationSource", settingsStore.translationSourceLang)
-                                settingsJson.put("translationTarget", settingsStore.translationTargetLang)
-                                val json = onExportBackupData?.invoke()
-                                    ?.getOrThrow()
-                                    ?.let { org.json.JSONObject(it) }
-                                    ?: settingsJson
-                                if (json !== settingsJson) json.put("settings", settingsJson)
-                                context.contentResolver.openOutputStream(uri)?.use { out ->
-                                    out.write(json.toString(2).toByteArray())
-                                } ?: error("Could not write backup")
-                                "Backup exported."
-                            }.getOrElse { "Export failed: ${it.message}" }
-                        }
-                    }
-                }
-                val importLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.OpenDocument(),
-                ) { uri: Uri? ->
-                    if (uri != null) {
-                        scope.launch {
-                            backupMessage = runCatching {
-                                val text = context.contentResolver.openInputStream(uri)
-                                    ?.bufferedReader()?.readText() ?: error("Could not read backup")
-                                val root = org.json.JSONObject(text)
-                                val dataMessage = if (root.optString("format") == "kagiri-backup") {
-                                    onImportBackupData?.invoke(text)?.getOrThrow()
-                                        ?: error("Backup restore is not available")
-                                } else {
-                                    null
-                                }
-                                val json = root.optJSONObject("settings") ?: root
-                                json.optString("language").takeIf { it.isNotBlank() }?.let { settingsStore.appLanguage = it }
-                                if (json.has("textScale")) settingsStore.textScalePercent = json.optInt("textScale", 100)
-                                if (json.has("uiScale")) settingsStore.uiScalePercent = json.optInt("uiScale", 100)
-                                if (json.has("libraryColumns")) settingsStore.libraryColumns = json.optInt("libraryColumns", 3)
-                                json.optString("libraryView").takeIf { it.isNotBlank() }?.let { settingsStore.libraryViewMode = it }
-                                json.optString("librarySort").takeIf { it.isNotBlank() }?.let { settingsStore.librarySort = it }
-                                if (json.has("readingGoal")) settingsStore.readingGoalMinutes = json.optInt("readingGoal", 45)
-                                if (json.has("customDohUrl")) settingsStore.customDohUrl = json.optString("customDohUrl")
-                                json.optString("translationProvider").takeIf { it.isNotBlank() }?.let { settingsStore.translationProvider = it }
-                                json.optString("translationSource").takeIf { it.isNotBlank() }?.let { settingsStore.translationSourceLang = it }
-                                json.optString("translationTarget").takeIf { it.isNotBlank() }?.let { settingsStore.translationTargetLang = it }
-                                listOfNotNull(
-                                    dataMessage,
-                                    "Settings restored. Reopen Settings to see the values.",
-                                ).joinToString(" ")
-                            }.getOrElse { "Restore failed: ${it.message}" }
-                        }
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    KagiriPrimaryButton(text = "Export backup", onClick = { exportLauncher.launch("kagiri-backup.json") }, modifier = Modifier.weight(1f))
-                    KagiriPrimaryButton(text = "Restore backup", onClick = { importLauncher.launch(arrayOf("application/json")) }, modifier = Modifier.weight(1f))
-                }
-                if (backupMessage != null) {
+                if (message != null) {
                     Spacer(Modifier.height(8.dp))
-                    Text(backupMessage.orEmpty(), color = colors.onSurfaceVariant, fontSize = 11.sp)
+                    Text(message.orEmpty(), color = colors.onSurfaceVariant, fontSize = 11.sp)
                 }
             }
+            item {
+                val out = snapshot?.outOfLibrary
+                SectionTitle(
+                    "Out-of-library data",
+                    "Books removed from the library still keep downloads, " +
+                        "translations, covers and history",
+                )
+                Spacer(Modifier.height(10.dp))
+                KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (out == null) {
+                                "Loading…"
+                            } else {
+                                "${out.bookCount} books · ${out.orphanFolderCount} orphan " +
+                                    "folders · ${formatStorageSize(out.bytes)}"
+                            },
+                            color = colors.onSurface,
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val enabled = out != null &&
+                            (out.bookCount > 0 || out.orphanFolderCount > 0) && !clearing
+                        Text(
+                            "Clear",
+                            color = if (enabled) {
+                                colors.danger
+                            } else {
+                                colors.onSurfaceVariant.copy(alpha = 0.45f)
+                            },
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(enabled = enabled) { pendingOutOfLibrary = true }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
         }
+    }
+
+    pendingBucket?.let { bucket ->
+        ConfirmClearDialog(
+            title = "Clear ${bucketTitle(bucket).lowercase()}?",
+            message = "This cannot be undone. ${bucketWarning(bucket)} " +
+                "${formatStorageSize(snapshot?.bytesFor(bucket) ?: 0L)} will be freed.",
+            confirmLabel = "Clear",
+            onDismiss = { pendingBucket = null },
+            onConfirm = {
+                pendingBucket = null
+                clearing = true
+                scope.launch {
+                    onClearBucket(bucket)
+                        .onSuccess { freed ->
+                            message = "Freed ${formatStorageSize(freed)}."
+                        }
+                        .onFailure { message = "Could not remove data: ${it.message}" }
+                    clearing = false
+                    refresh()
+                }
+            },
+        )
+    }
+    if (pendingOutOfLibrary) {
+        ConfirmClearDialog(
+            title = "Remove residual data?",
+            message = "This deletes out-of-library books together with their downloads, " +
+                "translations, covers, history and cached chapters. Library books are " +
+                "not touched. This cannot be undone.",
+            confirmLabel = "Clear",
+            onDismiss = { pendingOutOfLibrary = false },
+            onConfirm = {
+                pendingOutOfLibrary = false
+                clearing = true
+                scope.launch {
+                    onClearOutOfLibrary()
+                        .onSuccess { freed ->
+                            message = "Freed ${formatStorageSize(freed)}."
+                        }
+                        .onFailure { message = "Could not remove data: ${it.message}" }
+                    clearing = false
+                    refresh()
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun BackupToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = colors.onSurfaceVariant, fontSize = 12.sp)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun BackupValueRow(title: String, subtitle: String, value: String, onClick: () -> Unit) {
+    val colors = LocalKagiriColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            if (subtitle.isNotBlank()) {
+                Text(subtitle, color = colors.onSurfaceVariant, fontSize = 12.sp)
+            }
+        }
+        Text(value, color = colors.cyan, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+private fun formatBackupTime(epochMs: Long): String =
+    if (epochMs <= 0L) {
+        "Never"
+    } else {
+        SimpleDateFormat("d MMM yyyy HH:mm", Locale.getDefault()).format(Date(epochMs))
+    }
+
+private fun backupIntervalLabel(minutes: Int): String = when {
+    minutes < 24 * 60 -> "Every ${minutes / 60} h"
+    minutes == 24 * 60 -> "Every day"
+    else -> "Every ${minutes / (24 * 60)} days"
+}
+
+@Composable
+fun BackupSettingsScreen(
+    onExportBackupData: suspend () -> Result<String>,
+    onImportBackupData: suspend (String) -> Result<String>,
+    onBack: () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val store = remember { BackupSettingsStore(context) }
+    var categories by remember { mutableStateOf(store.categories) }
+    var autoEnabled by remember { mutableStateOf(store.autoBackupEnabled) }
+    var folderName by remember { mutableStateOf(store.folderName) }
+    var folderAccess by remember { mutableStateOf(store.hasFolderAccess()) }
+    var intervalMinutes by remember { mutableIntStateOf(store.intervalMinutes) }
+    var maxFiles by remember { mutableIntStateOf(store.maxBackupFiles) }
+    var lastManual by remember { mutableStateOf(store.lastManualBackupAt) }
+    var lastAuto by remember { mutableStateOf(store.lastAutoBackupAt) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var showIntervals by remember { mutableStateOf(false) }
+    var showMaxFiles by remember { mutableStateOf(false) }
+    var pendingRestoreText by remember { mutableStateOf<String?>(null) }
+
+    fun updateCategories(next: BackupCategories) {
+        categories = next
+        store.categories = next
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                message = runCatching {
+                    val json = onExportBackupData().getOrThrow()
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    } ?: error("Could not write backup")
+                    store.lastManualBackupAt = System.currentTimeMillis()
+                    lastManual = store.lastManualBackupAt
+                    "Backup saved."
+                }.getOrElse { "Backup failed: ${it.message}" }
+                busy = false
+            }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)
+                        ?.bufferedReader()?.readText()
+                        ?: error("Could not read backup")
+                }.onSuccess { pendingRestoreText = it }
+                    .onFailure { message = "Merge failed: ${it.message}" }
+            }
+        }
+    }
+    val folderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val kept = runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }.isSuccess
+            if (kept) {
+                store.folderUri = uri.toString()
+                store.folderName = uri.lastPathSegment
+                    ?.substringAfterLast(':')
+                    ?.ifBlank { "Selected folder" }
+                    ?: "Selected folder"
+                folderName = store.folderName
+                folderAccess = store.hasFolderAccess()
+                AutoBackupScheduler.apply(context)
+                message = null
+            } else {
+                message = "Could not keep access to that folder. Choose another one."
+            }
+        }
+    }
+
+    val status = when {
+        !autoEnabled -> "Off"
+        store.folderUri.isBlank() -> "Folder not selected"
+        !folderAccess -> "Folder access lost"
+        else -> "Scheduled"
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Batch3Header("Backup", "Backup and merge", onBack)
+        LazyColumn(
+            contentPadding = PaddingValues(horizontal = KagiriDimens.PageMargin, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            item {
+                SectionTitle(
+                    "Manual backup",
+                    "Save a copy now or merge one you made earlier.",
+                )
+                Spacer(Modifier.height(10.dp))
+                KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
+                    Column {
+                        BackupValueRow(
+                            "Backup data",
+                            "Opens the file explorer to choose where to save",
+                            if (busy) "In progress…" else "",
+                        ) { if (!busy) exportLauncher.launch("kagiri-backup.json") }
+                        Batch3Divider()
+                        BackupValueRow(
+                            "Merge backup",
+                            "Opens the file explorer to merge a backup into this library",
+                            "",
+                        ) { if (!busy) importLauncher.launch(arrayOf("application/json", "*/*")) }
+                    }
+                }
+                if (message != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(message.orEmpty(), color = colors.onSurfaceVariant, fontSize = 11.sp)
+                }
+            }
+            item {
+                SectionTitle(
+                    "What to include",
+                    "Used by every manual and automatic backup. Settings include " +
+                        "appearance, reader and translation preferences plus prompt presets.",
+                )
+                Spacer(Modifier.height(10.dp))
+                KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
+                    Column {
+                        BackupToggleRow(
+                            "Include covers",
+                            "Save downloaded covers so the library does not fetch them again. " +
+                                "Manga pages are never included.",
+                            categories.includeCovers,
+                        ) { updateCategories(categories.copy(includeCovers = it)) }
+                        Batch3Divider()
+                        BackupToggleRow(
+                            "Include settings",
+                            "Include preferences. API keys are excluded unless enabled below.",
+                            categories.includeSettings,
+                        ) { updateCategories(categories.copy(includeSettings = it)) }
+                        Batch3Divider()
+                        BackupToggleRow(
+                            "Include API keys",
+                            "Off by default. When on, translation API keys are stored as " +
+                                "plain text in the backup file — anyone with the file can use them.",
+                            categories.includeApiKeys,
+                        ) { updateCategories(categories.copy(includeApiKeys = it)) }
+                        Batch3Divider()
+                        BackupToggleRow(
+                            "Include plugins",
+                            "Include Lua scraper plugins",
+                            categories.includePlugins,
+                        ) { updateCategories(categories.copy(includePlugins = it)) }
+                        Batch3Divider()
+                        BackupToggleRow(
+                            "History-only books",
+                            "Include books that are not in the library",
+                            categories.includeHistoryOnlyBooks,
+                        ) { updateCategories(categories.copy(includeHistoryOnlyBooks = it)) }
+                    }
+                }
+            }
+            item {
+                SectionTitle("Auto backup", "Runs in the background on a schedule")
+                Spacer(Modifier.height(10.dp))
+                KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
+                    Column {
+                        BackupToggleRow(
+                            "Enable auto backup",
+                            "Turning this off cancels scheduled backups",
+                            autoEnabled,
+                        ) { enabled ->
+                            autoEnabled = enabled
+                            store.autoBackupEnabled = enabled
+                            folderAccess = store.hasFolderAccess()
+                            AutoBackupScheduler.apply(context)
+                        }
+                        Batch3Divider()
+                        BackupValueRow(
+                            "Backup folder",
+                            if (folderAccess) {
+                                folderName.ifBlank { "Selected folder" }
+                            } else {
+                                "Not selected"
+                            },
+                            "Choose",
+                        ) { folderLauncher.launch(null) }
+                        Batch3Divider()
+                        BackupValueRow(
+                            "Backup interval",
+                            "How often a backup is made.",
+                            backupIntervalLabel(intervalMinutes),
+                        ) { showIntervals = true }
+                        Batch3Divider()
+                        BackupValueRow(
+                            "Max backup files",
+                            "Only Kagiri files beyond the limit are deleted.",
+                            "$maxFiles files",
+                        ) { showMaxFiles = true }
+                        Batch3Divider()
+                        BackupValueRow(
+                            "Run now",
+                            if (autoEnabled && folderAccess) {
+                                "Starts a backup in the background"
+                            } else {
+                                "Turn on auto backup first"
+                            },
+                            "",
+                        ) {
+                            if (autoEnabled && folderAccess) {
+                                AutoBackupScheduler.runNow(context)
+                                message = "Backup queued."
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    when {
+                        autoEnabled && store.folderUri.isBlank() ->
+                            "Choose a folder to enable automatic backups."
+                        autoEnabled && !folderAccess ->
+                            "Choose the folder again to turn auto backup back on."
+                        else ->
+                            "The shortest interval is 1 hour. Only Kagiri files beyond " +
+                                "the limit are deleted."
+                    },
+                    color = colors.onSurfaceVariant,
+                    fontSize = 11.sp,
+                )
+            }
+            item {
+                SectionTitle("Status", status)
+                Spacer(Modifier.height(10.dp))
+                KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
+                    Column {
+                        BackupValueRow(
+                            "Last manual backup",
+                            "",
+                            formatBackupTime(lastManual),
+                        ) {}
+                        Batch3Divider()
+                        BackupValueRow(
+                            "Last automatic backup",
+                            store.lastAutoError,
+                            formatBackupTime(lastAuto),
+                        ) {
+                            lastAuto = store.lastAutoBackupAt
+                            folderAccess = store.hasFolderAccess()
+                        }
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+
+    pendingRestoreText?.let { text ->
+        AlertDialog(
+            onDismissRequest = { pendingRestoreText = null },
+            title = {
+                Text("Merge this backup?", color = colors.onSurface, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    "Existing books stay; matching books are updated. Books, chapters, " +
+                        "progress, tracker links and reading stats are merged. Settings " +
+                        "and local book files from the backup replace the current ones " +
+                        "for the categories enabled above. API keys are only replaced " +
+                        "when the backup contains them and that category is on; otherwise " +
+                        "your current keys are kept. Books added after the backup stay.",
+                    color = colors.onSurfaceVariant,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRestoreText = null
+                        busy = true
+                        scope.launch {
+                            message = onImportBackupData(text)
+                                .getOrElse { "Merge failed: ${it.message}" }
+                            busy = false
+                        }
+                    },
+                ) {
+                    Text("Merge", color = colors.cyan, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRestoreText = null }) {
+                    Text("Cancel", color = colors.onSurfaceVariant)
+                }
+            },
+            containerColor = colors.glassFallback,
+        )
+    }
+    if (showIntervals) {
+        AlertDialog(
+            onDismissRequest = { showIntervals = false },
+            title = {
+                Text("Backup interval", color = colors.onSurface, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column {
+                    BackupSettingsStore.INTERVAL_OPTIONS_MINUTES.forEach { option ->
+                        Text(
+                            backupIntervalLabel(option),
+                            color = if (option == intervalMinutes) {
+                                colors.cyan
+                            } else {
+                                colors.onSurface
+                            },
+                            fontSize = 14.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    intervalMinutes = option
+                                    store.intervalMinutes = option
+                                    showIntervals = false
+                                    AutoBackupScheduler.apply(context)
+                                }
+                                .padding(vertical = 10.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showIntervals = false }) {
+                    Text("Cancel", color = colors.onSurfaceVariant)
+                }
+            },
+            containerColor = colors.glassFallback,
+        )
+    }
+    if (showMaxFiles) {
+        AlertDialog(
+            onDismissRequest = { showMaxFiles = false },
+            title = {
+                Text("Max backup files", color = colors.onSurface, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column {
+                    BackupSettingsStore.MAX_FILES_OPTIONS.forEach { option ->
+                        Text(
+                            "$option files",
+                            color = if (option == maxFiles) colors.cyan else colors.onSurface,
+                            fontSize = 14.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    maxFiles = option
+                                    store.maxBackupFiles = option
+                                    showMaxFiles = false
+                                }
+                                .padding(vertical = 10.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showMaxFiles = false }) {
+                    Text("Cancel", color = colors.onSurfaceVariant)
+                }
+            },
+            containerColor = colors.glassFallback,
+        )
     }
 }
 

@@ -53,14 +53,42 @@ interface ChapterDao {
     @Update
     suspend fun update(chapter: ChapterEntity)
 
-    @Query("UPDATE chapters SET isRead = :isRead, updatedAt = :updatedAt WHERE id = :chapterId")
+    @Query(
+        "UPDATE chapters SET isRead = :isRead, " +
+            "lastPageRead = CASE WHEN :isRead THEN " +
+            "CASE WHEN totalPages > 0 THEN totalPages ELSE lastPageRead END " +
+            "ELSE 0 END, updatedAt = :updatedAt WHERE id = :chapterId",
+    )
     suspend fun markRead(chapterId: Long, isRead: Boolean, updatedAt: Long)
 
-    @Query("UPDATE chapters SET isRead = :isRead, updatedAt = :updatedAt WHERE bookId IN (:bookIds)")
+    @Query(
+        "UPDATE chapters SET isRead = :isRead, " +
+            "lastPageRead = CASE WHEN :isRead THEN " +
+            "CASE WHEN totalPages > 0 THEN totalPages ELSE lastPageRead END " +
+            "ELSE 0 END, updatedAt = :updatedAt WHERE bookId IN (:bookIds)",
+    )
     suspend fun markBooksRead(bookIds: List<Long>, isRead: Boolean, updatedAt: Long)
+
+    @Query(
+        "UPDATE chapters SET lastPageRead = :lastPageRead, totalPages = :totalPages, " +
+            "isRead = :isRead, updatedAt = :updatedAt WHERE id = :chapterId",
+    )
+    suspend fun updateReadingProgress(
+        chapterId: Long,
+        lastPageRead: Int,
+        totalPages: Int,
+        isRead: Boolean,
+        updatedAt: Long,
+    )
 
     @Query("UPDATE chapters SET isDownloaded = :isDownloaded, updatedAt = :updatedAt WHERE id = :chapterId")
     suspend fun markDownloaded(chapterId: Long, isDownloaded: Boolean, updatedAt: Long)
+
+    @Query(
+        "UPDATE chapters SET isDownloaded = 0, updatedAt = :updatedAt " +
+            "WHERE bookId IN (SELECT id FROM books WHERE mediaType = 'MANGA')",
+    )
+    suspend fun markMangaChaptersNotDownloaded(updatedAt: Long)
 
     @Delete
     suspend fun delete(chapter: ChapterEntity)
@@ -127,6 +155,9 @@ interface HistoryDao {
 
     @Query("SELECT * FROM history WHERE bookId = :bookId ORDER BY lastReadAt DESC")
     suspend fun getByBook(bookId: Long): List<HistoryEntity>
+
+    @Query("SELECT * FROM history WHERE chapterId = :chapterId LIMIT 1")
+    suspend fun getByChapter(chapterId: Long): HistoryEntity?
 
     @Query("DELETE FROM history WHERE chapterId = :chapterId")
     suspend fun deleteByChapter(chapterId: Long)

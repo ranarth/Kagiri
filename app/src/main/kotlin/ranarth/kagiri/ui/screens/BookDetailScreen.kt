@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -157,15 +158,23 @@ internal fun continueChapterFor(book: SampleBookUi): SampleChapterUi? {
     val ordered = book.chapters.withIndex()
         .sortedWith(compareBy({ chapterNumberValue(it.value, it.index) }, { it.value.dbId }))
         .map { it.value }
-    val historyChapter = ordered.firstOrNull {
+    val historyIndex = ordered.indexOfFirst {
         it.dbId != 0L && it.dbId == book.lastChapterId
     }
-    if (historyChapter != null && !historyChapter.isRead) return historyChapter
+    if (historyIndex >= 0) {
+        val historyChapter = ordered[historyIndex]
+        if (!historyChapter.isRead) return historyChapter
+        ordered.drop(historyIndex + 1).firstOrNull { !it.isRead }
+            ?.let { return it }
+        ordered.firstOrNull { !it.isRead }?.let { return it }
+        return ordered.first()
+    }
     ordered.firstOrNull { !it.isRead && it.progressPercent in 1..99 }
         ?.let { return it }
     val lastReadIndex = ordered.indexOfLast { it.isRead }
     if (lastReadIndex >= 0) {
         return ordered.drop(lastReadIndex + 1).firstOrNull { !it.isRead }
+            ?: ordered.firstOrNull { !it.isRead }
             ?: ordered.first()
     }
     return ordered.first()
@@ -188,6 +197,7 @@ private fun Modifier.fadeBottomEdge(): Modifier =
         }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun BookDetailScreen(
     book: SampleBookUi,
     onBack: () -> Unit,
@@ -201,6 +211,7 @@ fun BookDetailScreen(
     rating: Float? = null,
     ratingCount: Int? = null,
     glossaryItems: List<GlossaryItemUi> = emptyList(),
+    globalGlossaryItems: List<GlossaryItemUi> = emptyList(),
     onSaveGlossaryTerm: (GlossaryItemUi) -> Unit = {},
     onDeleteGlossaryTerm: (Long) -> Unit = {},
     trackerLinks: List<TrackerLinkUi> = emptyList(),
@@ -281,15 +292,15 @@ fun BookDetailScreen(
     var synopsisExpanded by remember { mutableStateOf(false) }
     var showGlossaryOverlay by remember { mutableStateOf(false) }
     var showTrackerOverlay by remember { mutableStateOf(false) }
-    var exportChoice by remember(book.dbId) {
+    var exportChoice by remember(bookId) {
         mutableStateOf<BookExportFormatUi?>(null)
     }
-    var exportJob by remember(book.dbId) { mutableStateOf<Job?>(null) }
-    var exportProgress by remember(book.dbId) {
+    var exportJob by remember(bookId) { mutableStateOf<Job?>(null) }
+    var exportProgress by remember(bookId) {
         mutableStateOf<Triple<Int, Int, String>?>(null)
     }
-    var exportMessage by remember(book.dbId) { mutableStateOf<String?>(null) }
-    var showMigration by remember(book.dbId) { mutableStateOf(false) }
+    var exportMessage by remember(bookId) { mutableStateOf<String?>(null) }
+    var showMigration by remember(bookId) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val downloadedCount = if (book.sourceId == "local") {
         book.chapters.size
@@ -297,7 +308,6 @@ fun BookDetailScreen(
         book.chapters.count { it.isDownloaded }
     }
     val cbzCount = if (book.isLightNovel) 0 else downloadedCount
-    val epubCount = downloadedCount
 
     fun startExport(format: BookExportFormatUi, destination: Uri?) {
         exportChoice = null
@@ -635,12 +645,13 @@ fun BookDetailScreen(
                             )
                             .clickable(enabled = book.dbId != 0L, onClick = onToggleLibrary)
                             .height(44.dp)
-                            .padding(horizontal = 14.dp),
+                            .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                         ) {
                             Icon(
                                 KagiriIcons.Bookmark,
@@ -654,6 +665,15 @@ fun BookDetailScreen(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
+                                overflow = TextOverflow.Clip,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .basicMarquee(
+                                        iterations = Int.MAX_VALUE,
+                                        initialDelayMillis = 700,
+                                        repeatDelayMillis = 900,
+                                        velocity = 28.dp,
+                                    ),
                             )
                         }
                     }
@@ -813,40 +833,6 @@ fun BookDetailScreen(
                                         onClick = { showMigration = true },
                                     )
                                 },
-                                { modifier ->
-                                    BookToolTile(
-                                        modifier = modifier,
-                                        icon = KagiriIcons.FileText,
-                                        badge = "$epubCount ch.",
-                                        title = strings.exportToEpub,
-                                        subtitle = if (epubCount == 0) {
-                                            strings.noDownloadsYet
-                                        } else if (book.sourceId == "local") {
-                                            strings.localChapters
-                                        } else {
-                                            strings.downloadedChapters
-                                        },
-                                        enabled = epubCount > 0 && exportJob == null,
-                                        onClick = {
-                                            exportChoice = BookExportFormatUi.EPUB
-                                        },
-                                    )
-                                },
-                                { modifier ->
-                                    val unread = book.chapters.count { !it.isRead }
-                                    BookToolTile(
-                                        modifier = modifier,
-                                        icon = KagiriIcons.Download,
-                                        badge = "$unread ch.",
-                                        title = strings.downloadUnread,
-                                        subtitle = strings.chapters,
-                                        enabled = unread > 0,
-                                        onClick = {
-                                            book.chapters.filter { !it.isRead }
-                                                .forEach(onDownloadChapter)
-                                        },
-                                    )
-                                },
                             )
                             tiles.chunked(2).forEach { rowTiles ->
                                 Row(
@@ -868,40 +854,6 @@ fun BookDetailScreen(
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp,
                                 )
-                            }
-                            Column {
-                                listOf(
-                                    strings.markAllRead to {
-                                        onMarkChaptersRead(book.chapters, true)
-                                    },
-                                    strings.markAllUnread to {
-                                        onMarkChaptersRead(book.chapters, false)
-                                    },
-                                    (if (book.isInLibrary) {
-                                        strings.removeFromLibrary
-                                    } else {
-                                        strings.addToLibrary
-                                    }) to onToggleLibrary,
-                                ).forEach { (label, action) ->
-                                    Text(
-                                        label,
-                                        color = if (
-                                            label == strings.removeFromLibrary
-                                        ) {
-                                            colors.danger
-                                        } else {
-                                            colors.onSurface
-                                        },
-                                        fontSize = 13.sp,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                showTools = false
-                                                action()
-                                            }
-                                            .padding(vertical = 10.dp),
-                                    )
-                                }
                             }
                         }
                     }
@@ -1219,8 +1171,10 @@ fun BookDetailScreen(
     }
     if (showGlossaryOverlay) {
         BookGlossaryOverlay(
-            book = book,
+            bookTitle = book.title,
+            bookId = book.dbId.takeIf { it != 0L },
             items = glossaryItems,
+            globalItems = globalGlossaryItems,
             onSaveTerm = onSaveGlossaryTerm,
             onDeleteTerm = onDeleteGlossaryTerm,
             onOpenCentralGlossary = {
@@ -1342,12 +1296,24 @@ private fun ChapterRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            val downloadLabel = when (chapter.downloadStatus) {
+                "PENDING" -> strings.downloadQueued
+                "DOWNLOADING" -> if (chapter.downloadProgressPercent in 1..99) {
+                    "${strings.downloadingChapter} ${chapter.downloadProgressPercent}%"
+                } else {
+                    strings.downloadingChapter
+                }
+                "PAUSED" -> strings.downloadPaused
+                "FAILED" -> strings.downloadFailed
+                else -> null
+            }
             val subtitle = listOfNotNull(
                 dateLabel,
                 chapter.sizeBytes?.takeIf { it > 0L }
                     ?.let { formatChapterSize(it) },
-                chapter.progressPercent.takeIf { it in 1..99 }
+                chapter.progressPercent.takeIf { it in 1..99 && !chapter.isRead }
                     ?.let { "$it% ${strings.percentComplete}" },
+                downloadLabel,
             ).joinToString(" · ")
             if (subtitle.isNotBlank()) {
                 Text(
@@ -1358,33 +1324,90 @@ private fun ChapterRow(
             }
         }
         Spacer(Modifier.width(8.dp))
-        when {
-            chapter.isRead -> Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (chapter.isCurrent && !chapter.isRead) {
                 Icon(
-                    KagiriIcons.Check,
-                    contentDescription = null,
+                    KagiriIcons.Bookmark,
+                    contentDescription = strings.currentChapter,
                     tint = colors.cyan,
                     modifier = Modifier.size(14.dp),
                 )
-                Text(
-                    strings.readStatus,
-                    color = colors.cyan,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
+            }
+            if (chapter.isTranslated) {
+                Icon(
+                    KagiriIcons.Translate,
+                    contentDescription = strings.translatedChapter,
+                    tint = colors.cyan,
+                    modifier = Modifier.size(14.dp),
                 )
             }
-            else -> Icon(
-                KagiriIcons.Download,
-                contentDescription = strings.downloadChapter,
-                tint = colors.onSurfaceVariant,
-                modifier = Modifier
-                    .size(18.dp)
-                    .clickable(onClick = onDownload)
-                    .padding(2.dp),
-            )
+            when {
+                chapter.isDownloaded -> Icon(
+                    KagiriIcons.Download,
+                    contentDescription = strings.downloadedChapter,
+                    tint = colors.cyan,
+                    modifier = Modifier.size(15.dp),
+                )
+                chapter.downloadStatus == "DOWNLOADING" -> CircularProgressIndicator(
+                    progress = {
+                        chapter.downloadProgressPercent.coerceIn(0, 100) / 100f
+                    },
+                    modifier = Modifier.size(14.dp),
+                    color = colors.cyan,
+                    trackColor = colors.onSurface.copy(alpha = 0.14f),
+                    strokeWidth = 2.dp,
+                )
+                chapter.downloadStatus in setOf("PENDING", "PAUSED", "FAILED") -> Icon(
+                    if (chapter.downloadStatus == "FAILED") {
+                        KagiriIcons.Refresh
+                    } else {
+                        KagiriIcons.Download
+                    },
+                    contentDescription = when (chapter.downloadStatus) {
+                        "PENDING" -> strings.downloadQueued
+                        "PAUSED" -> strings.downloadPaused
+                        else -> strings.downloadFailed
+                    },
+                    tint = if (chapter.downloadStatus == "FAILED") {
+                        colors.danger
+                    } else {
+                        colors.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(14.dp),
+                )
+                else -> Icon(
+                    KagiriIcons.Download,
+                    contentDescription = strings.downloadChapter,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clickable(onClick = onDownload)
+                        .padding(2.dp),
+                )
+            }
+            if (chapter.isRead) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(
+                        KagiriIcons.Check,
+                        contentDescription = null,
+                        tint = colors.cyan,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        strings.readStatus,
+                        color = colors.cyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
@@ -1852,7 +1875,7 @@ private fun SelectChaptersOverlay(
     var toText by remember(chapters) {
         mutableStateOf(formatChapterRangeValue(numbers.maxOrNull() ?: 1.0))
     }
-    var action by remember { mutableStateOf(ChapterRangeAction.MARK_READ) }
+    var action by remember { mutableStateOf<ChapterRangeAction?>(null) }
     val from = fromText.trim().toDoubleOrNull()
     val to = toText.trim().toDoubleOrNull()
     val rangeValid = from != null && to != null && from.isFinite() &&
@@ -1968,10 +1991,10 @@ private fun SelectChaptersOverlay(
                     )
                     OverlayPrimaryButton(
                         label = strings.apply,
-                        enabled = error == null,
+                        enabled = error == null && action != null,
                         modifier = Modifier.weight(1f),
                     ) {
-                        onApply(action, selected)
+                        action?.let { onApply(it, selected) }
                     }
                 }
             }
@@ -2041,38 +2064,32 @@ private fun OverlaySecondaryButton(
 }
 
 @Composable
-private fun BookGlossaryOverlay(
-    book: SampleBookUi,
+internal fun BookGlossaryOverlay(
+    bookTitle: String,
+    bookId: Long?,
     items: List<GlossaryItemUi>,
+    globalItems: List<GlossaryItemUi>,
     onSaveTerm: (GlossaryItemUi) -> Unit,
     onDeleteTerm: (Long) -> Unit,
     onOpenCentralGlossary: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = LocalKagiriColors.current
-    val strings = LocalKagiriStrings.current
-    var editingId by remember(book.dbId) { mutableStateOf(0L) }
-    var sourceTerm by remember(book.dbId) { mutableStateOf("") }
-    var targetTerm by remember(book.dbId) { mutableStateOf("") }
-    var sourceLang by remember(book.dbId) { mutableStateOf("auto") }
-    var targetLang by remember(book.dbId) { mutableStateOf("id") }
-    var type by remember(book.dbId) { mutableStateOf("Term") }
-    var caseSensitive by remember(book.dbId) { mutableStateOf(false) }
-    var message by remember(book.dbId) { mutableStateOf<String?>(null) }
-
-    fun clearForm() {
-        editingId = 0L
-        sourceTerm = ""
-        targetTerm = ""
-        type = "Term"
-        caseSensitive = false
+    var tab by remember(book.dbId) { mutableStateOf("This book") }
+    var search by remember(book.dbId) { mutableStateOf("") }
+    var editing by remember(book.dbId) { mutableStateOf<GlossaryItemUi?>(null) }
+    var showForm by remember(book.dbId) { mutableStateOf(false) }
+    var formKey by remember(book.dbId) { mutableStateOf(0) }
+    val visibleItems = (if (tab == "This book") items else globalItems).filter {
+        search.isBlank() ||
+            it.sourceTerm.contains(search, ignoreCase = true) ||
+            it.targetTerm.contains(search, ignoreCase = true) ||
+            it.note.contains(search, ignoreCase = true)
     }
 
     KagiriGlassDialogOverlay(onDismiss = onDismiss) {
         KagiriGlassSurface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 680.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp),
             shape = RoundedCornerShape(20.dp),
             contentPadding = PaddingValues(18.dp),
             borderWidth = 1.dp,
@@ -2081,213 +2098,116 @@ private fun BookGlossaryOverlay(
             tintAlpha = 0.52f,
             frostingAlphaFactor = 0.25f,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    strings.glossaryForThisBook,
-                    color = colors.onSurface,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    book.title,
-                    color = colors.onSurfaceVariant,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    "Terms here apply only to this book and override global " +
-                        "terms with the same source. Leave the replacement " +
-                        "blank to keep a term as-is.",
-                    color = colors.onSurfaceVariant,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Glossary",
+                        color = colors.onSurface,
+                        fontSize = 17.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "Terms for this book only. They win over the global glossary.",
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                }
+                KagiriGlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(4.dp),
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        GlossarySegment(
+                            "This book (${items.size})",
+                            tab == "This book",
+                            { tab = "This book" },
+                            Modifier.weight(1f),
+                        )
+                        GlossarySegment(
+                            "Global (${globalItems.size})",
+                            tab == "Global",
+                            { tab = "Global" },
+                            Modifier.weight(1f),
+                        )
+                    }
+                }
+                OverlayTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = "Search glossary term...",
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 Column(
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (items.isEmpty()) {
+                    if (showForm) {
+                        GlossaryTermFormCard(
+                            key = formKey,
+                            item = editing,
+                            bookId = editing?.bookId
+                                ?: book.dbId.takeIf { it != 0L },
+                            onSave = {
+                                onSaveTerm(it)
+                                showForm = false
+                                editing = null
+                                tab = if (it.bookId == null) "Global" else "This book"
+                            },
+                            onClose = {
+                                showForm = false
+                                editing = null
+                            },
+                        )
+                    } else if (visibleItems.isEmpty()) {
                         Text(
-                            "No terms for this book yet.",
+                            if (tab == "This book") {
+                                "No terms for this book yet."
+                            } else {
+                                "No global terms yet."
+                            },
                             color = colors.onSurfaceVariant,
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             modifier = Modifier.padding(vertical = 6.dp),
                         )
-                    }
-                    items.forEach { item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(colors.glassSurface.copy(alpha = 0.65f))
-                                .border(
-                                    0.75.dp,
-                                    colors.glassBorder,
-                                    RoundedCornerShape(14.dp),
-                                )
-                                .clickable {
-                                    editingId = item.id
-                                    sourceTerm = item.sourceTerm
-                                    targetTerm = item.targetTerm
-                                    sourceLang = item.sourceLang
-                                    targetLang = item.targetLang
-                                    type = item.type
-                                    caseSensitive = item.caseSensitive
-                                    message = null
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = item.sourceTerm + " → " +
-                                        item.targetTerm.ifBlank { "Keep as-is" },
-                                    color = colors.onSurface,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = listOf(
-                                        item.pairLabel,
-                                        item.type,
-                                        if (item.caseSensitive) {
-                                            "Case sensitive"
-                                        } else {
-                                            null
-                                        },
-                                    ).filterNotNull().joinToString(" · "),
-                                    color = colors.onSurfaceVariant,
-                                    fontSize = 11.sp,
-                                )
-                            }
-                            Icon(
-                                KagiriIcons.Trash,
-                                contentDescription = "Delete term",
-                                tint = colors.danger,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clickable {
-                                        onDeleteTerm(item.id)
-                                        if (editingId == item.id) clearForm()
-                                        message = "Term deleted."
-                                    }
-                                    .padding(2.dp),
+                    } else {
+                        visibleItems.forEach { item ->
+                            GlossaryTermCard(
+                                item = item,
+                                onEdit = {
+                                    editing = item
+                                    formKey += 1
+                                    showForm = true
+                                },
+                                onDelete = { onDeleteTerm(item.id) },
                             )
                         }
                     }
-                    OverlayTextField(
-                        value = sourceTerm,
-                        onValueChange = { sourceTerm = it },
-                        placeholder = "Source term",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OverlayTextField(
-                        value = targetTerm,
-                        onValueChange = { targetTerm = it },
-                        placeholder = "Replacement (blank = keep as-is)",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OverlayTextField(
-                            value = sourceLang,
-                            onValueChange = { sourceLang = it },
-                            placeholder = "From (auto)",
-                            modifier = Modifier.weight(1f),
-                        )
-                        OverlayTextField(
-                            value = targetLang,
-                            onValueChange = { targetLang = it },
-                            placeholder = "To (id)",
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("Term", "Name", "Place", "Other")) { option ->
-                            FilterPill(
-                                label = option,
-                                selected = type == option,
-                                filledWhenSelected = true,
-                                onClick = { type = option },
-                            )
-                        }
-                        item {
-                            FilterPill(
-                                label = "Case sensitive",
-                                selected = caseSensitive,
-                                filledWhenSelected = true,
-                                onClick = { caseSensitive = !caseSensitive },
-                            )
-                        }
-                    }
-                    if (editingId != 0L) {
-                        Text(
-                            "Editing term · tap to cancel",
-                            color = colors.cyan,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clickable { clearForm() },
-                        )
-                    }
-                    message?.let {
-                        Text(
-                            it,
-                            color = colors.cyan,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Text(
-                        "Open central Glossary",
-                        color = colors.cyan,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable(onClick = onOpenCentralGlossary),
-                    )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OverlayPrimaryButton(
-                        label = if (editingId == 0L) "Add term" else "Save term",
-                        enabled = sourceTerm.isNotBlank(),
-                        modifier = Modifier.weight(1f),
+                if (!showForm) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        onSaveTerm(
-                            GlossaryItemUi(
-                                id = editingId,
-                                bookId = book.dbId.takeIf { it != 0L },
-                                sourceTerm = sourceTerm.trim(),
-                                targetTerm = targetTerm.trim(),
-                                pairLabel = "",
-                                type = type,
-                                note = items.firstOrNull { it.id == editingId }
-                                    ?.note.orEmpty(),
-                                sourceLang = sourceLang.trim().ifBlank { "auto" },
-                                targetLang = targetLang.trim().ifBlank { "id" },
-                                caseSensitive = caseSensitive,
-                            ),
-                        )
-                        message = if (editingId == 0L) {
-                            "Term added for this book."
-                        } else {
-                            "Term saved."
+                        OverlayPrimaryButton(
+                            label = "Add term",
+                            enabled = true,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            editing = null
+                            formKey += 1
+                            showForm = true
                         }
-                        clearForm()
+                        OverlaySecondaryButton(
+                            label = "Close",
+                            modifier = Modifier.weight(1f),
+                            onClick = onDismiss,
+                        )
                     }
-                    OverlaySecondaryButton(
-                        label = strings.close,
-                        modifier = Modifier.weight(1f),
-                        onClick = onDismiss,
-                    )
                 }
             }
         }

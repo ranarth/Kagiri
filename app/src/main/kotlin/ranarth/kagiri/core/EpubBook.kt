@@ -234,7 +234,12 @@ object EpubParser {
             }
         }.getOrDefault(false)
 
-    fun chapterHtml(file: File, entryPath: String, fragment: String?): String? =
+    fun chapterHtml(
+        file: File,
+        entryPath: String,
+        fragment: String?,
+        imageDir: File? = null,
+    ): String? =
         runCatching {
             ZipFile(file).use { zip ->
                 val bytes = readEntry(zip, entryPath, maxBytes = 8_000_000)
@@ -245,24 +250,93 @@ object EpubParser {
                     ?.let { document.getElementById(it) }
                     ?.takeIf { element ->
                         element.text().trim().length > 200 ||
+                            element.select("img, image, object, picture").isNotEmpty() ||
                             element.tagName() in setOf("section", "article", "div")
                     }
                     ?: document.body()
-                val blocks = root.select(
-                    "h1, h2, h3, h4, p, li, blockquote, pre",
-                ).map { it.text().trim() }.filter { it.isNotBlank() }
-                val paragraphs = if (blocks.isNotEmpty()) {
-                    blocks
-                } else {
-                    root.text().split(Regex("\\n{2,}"))
-                        .map { it.trim() }
-                        .filter { it.isNotBlank() }
+                val baseDir = entryPath.substringBeforeLast('/', "")
+                root.select("img, image, object, picture, source").forEach { element ->
+                    val raw = imageUrlFromElement(element) ?: return@forEach
+                    val resolved = resolveEpubImage(
+                        zip = zip,
+                        baseDir = baseDir,
+                        rawUrl = raw,
+                        imageDir = imageDir,
+                    ) ?: return@forEach
+                    when (element.tagName().lowercase()) {
+                        "img", "source" -> {
+                            element.attr("src", resolved)
+                            element.removeAttr("srcset")
+                        }
+                        "image" -> {
+                            element.attr("href", resolved)
+                            element.attr("xlink:href", resolved)
+                        }
+                        "object" -> element.attr("data", resolved)
+                        "picture" -> {
+                            val img = element.selectFirst("img")
+                            if (img != null) {
+                                img.attr("src", resolved)
+                                img.removeAttr("srcset")
+                            } else {
+                                element.html(
+                                    "<img src=\"${escapeHtmlAttribute(resolved)}\" alt=\"\">",
+                                )
+                            }
+                        }
+                    }
                 }
-                paragraphs.joinToString("\n") { paragraph ->
-                    "<p>${escapeHtml(paragraph)}</p>"
+                val blocks = htmlToNovelBlocks(root.outerHtml())
+                blocks.joinToString("\n") { block ->
+                    when (block) {
+                        is NovelBlock.Text -> "<p>${escapeHtml(block.text)}</p>"
+                        is NovelBlock.Image ->
+                            "<p><img src=\"${escapeHtmlAttribute(block.url)}\" " +
+                                "alt=\"${escapeHtmlAttribute(block.alt)}\"></p>"
+                    }
                 }.takeIf { it.isNotBlank() }
             }
         }.getOrNull()
+
+    private fun resolveEpubImage(
+        zip: ZipFile,
+        baseDir: String,
+        rawUrl: String,
+        imageDir: File?,
+    ): String? {
+        val raw = rawUrl.trim()
+        if (raw.startsWith("http://", ignoreCase = true) ||
+            raw.startsWith("https://", ignoreCase = true) ||
+            raw.startsWith("data:image/", ignoreCase = true)
+        ) {
+            return raw
+        }
+        val path = normalizePath(baseDir, raw.substringBefore('#').substringBefore('?'))
+        if (!isImagePath(path)) return null
+        val entry = zip.getEntry(path) ?: zip.entries().toList().firstOrNull {
+            it.name.equals(path, ignoreCase = true)
+        } ?: return null
+        if (imageDir == null) return entry.name
+        imageDir.mkdirs()
+        val extension = entry.name.substringAfterLast('.', "jpg").lowercase()
+        val destination = File(
+            imageDir,
+            "${entry.name.hashCode().toUInt().toString(16)}.$extension",
+        )
+        if (!destination.isFile || destination.length() == 0L) {
+            zip.getInputStream(entry).use { input ->
+                destination.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+        return if (destination.isFile && destination.length() > 0L) {
+            destination.toURI().toString()
+        } else {
+            null
+        }
+    }
+
+    private fun escapeHtmlAttribute(text: String): String =
+        escapeHtml(text).replace("\"", "&quot;")
 
     private fun findCoverEntry(
         zip: ZipFile,
@@ -310,11 +384,9 @@ object EpubParser {
     private fun coverImageFromPage(zip: ZipFile, pagePath: String): String? {
         val bytes = readEntry(zip, pagePath) ?: return null
         val document = Jsoup.parse(bytes.toString(Charsets.UTF_8))
-        val src = document.select("img[src], image").firstOrNull()?.let { element ->
-            element.attr("src").ifBlank {
-                element.attr("xlink:href").ifBlank { element.attr("href") }
-            }
-        }?.takeIf { it.isNotBlank() } ?: return null
+        val src = document.select("img, image, object, picture, source")
+            .firstNotNullOfOrNull { element -> imageUrlFromElement(element) }
+            ?: return null
         val path = normalizePath(pagePath.substringBeforeLast('/', ""), src.substringBefore('#'))
         return path.takeIf { isImagePath(it) }
     }

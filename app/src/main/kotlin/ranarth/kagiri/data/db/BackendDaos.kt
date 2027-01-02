@@ -111,6 +111,53 @@ interface TranslationCacheDao {
 
     @Query("SELECT COUNT(*) FROM translation_final_cache")
     fun observeFinalCount(): Flow<Int>
+
+    @Query(
+        "SELECT DISTINCT chapterId FROM translation_final_cache " +
+            "WHERE chapterId IS NOT NULL",
+    )
+    fun observeFinalChapterIds(): Flow<List<Long>>
+
+    @Query(
+        "SELECT COALESCE(SUM(LENGTH(CAST(translatedText AS BLOB))), 0) " +
+            "FROM translation_final_cache " +
+            "WHERE bookId IN (SELECT id FROM books WHERE mediaType = 'MANGA')",
+    )
+    suspend fun mangaFinalTextBytes(): Long
+
+    @Query(
+        "SELECT COALESCE(SUM(LENGTH(CAST(translatedText AS BLOB))), 0) " +
+            "FROM translation_partial_cache " +
+            "WHERE bookId IN (SELECT id FROM books WHERE mediaType = 'MANGA')",
+    )
+    suspend fun mangaPartialTextBytes(): Long
+
+    @Query(
+        "DELETE FROM translation_final_cache " +
+            "WHERE bookId IN (SELECT id FROM books WHERE mediaType = 'MANGA')",
+    )
+    suspend fun deleteMangaFinals(): Int
+
+    @Query(
+        "DELETE FROM translation_partial_cache " +
+            "WHERE bookId IN (SELECT id FROM books WHERE mediaType = 'MANGA')",
+    )
+    suspend fun deleteMangaPartials(): Int
+
+    @Query(
+        "SELECT COALESCE(SUM(LENGTH(CAST(translatedText AS BLOB))), 0) " +
+            "FROM translation_final_cache WHERE bookId = :bookId",
+    )
+    suspend fun finalTextBytesForBook(bookId: Long): Long
+
+    @Query(
+        "SELECT COALESCE(SUM(LENGTH(CAST(translatedText AS BLOB))), 0) " +
+            "FROM translation_partial_cache WHERE bookId = :bookId",
+    )
+    suspend fun partialTextBytesForBook(bookId: Long): Long
+
+    @Query("DELETE FROM translation_partial_cache WHERE bookId = :bookId")
+    suspend fun deletePartialsForBook(bookId: Long): Int
 }
 
 @Dao

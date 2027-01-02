@@ -180,6 +180,13 @@ class KagiriStrings(private val values: Map<String, String>) {
     val markUnread: String get() = values.getValue("markUnread")
     val download: String get() = values.getValue("download")
     val downloadChapter: String get() = values.getValue("downloadChapter")
+    val translatedChapter: String get() = values.getValue("translatedChapter")
+    val downloadedChapter: String get() = values.getValue("downloadedChapter")
+    val currentChapter: String get() = values.getValue("currentChapter")
+    val downloadQueued: String get() = values.getValue("downloadQueued")
+    val downloadingChapter: String get() = values.getValue("downloadingChapter")
+    val downloadPaused: String get() = values.getValue("downloadPaused")
+    val downloadFailed: String get() = values.getValue("downloadFailed")
     val rating: String get() = values.getValue("rating")
     val statsRead: String get() = values.getValue("statsRead")
     val statsProgress: String get() = values.getValue("statsProgress")
@@ -429,6 +436,13 @@ val EnglishStrings = KagiriStrings(mapOf(
     "markUnread" to "Mark unread",
     "download" to "Download",
     "downloadChapter" to "Download chapter",
+    "translatedChapter" to "Translation available",
+    "downloadedChapter" to "Downloaded",
+    "currentChapter" to "Current chapter",
+    "downloadQueued" to "Queued",
+    "downloadingChapter" to "Downloading",
+    "downloadPaused" to "Download paused",
+    "downloadFailed" to "Download failed",
     "rating" to "Rating",
     "statsRead" to "Read",
     "statsProgress" to "Progress",
@@ -678,6 +692,13 @@ val IndonesianStrings = KagiriStrings(mapOf(
     "markUnread" to "Tandai belum dibaca",
     "download" to "Unduh",
     "downloadChapter" to "Unduh bab",
+    "translatedChapter" to "Terjemahan tersedia",
+    "downloadedChapter" to "Sudah diunduh",
+    "currentChapter" to "Bab saat ini",
+    "downloadQueued" to "Dalam antrean",
+    "downloadingChapter" to "Mengunduh",
+    "downloadPaused" to "Unduhan dijeda",
+    "downloadFailed" to "Unduhan gagal",
     "rating" to "Rating",
     "statsRead" to "Dibaca",
     "statsProgress" to "Progres",

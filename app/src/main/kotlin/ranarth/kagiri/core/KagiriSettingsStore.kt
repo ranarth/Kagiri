@@ -47,8 +47,17 @@ class KagiriSettingsStore(context: Context) {
         set(value) = prefs.edit().putInt(KEY_DOWNLOAD_DELAY, value).apply()
 
     var translationProvider: String
-        get() = prefs.getString(KEY_TRANSLATION_PROVIDER, "google") ?: "google"
-        set(value) = prefs.edit().putString(KEY_TRANSLATION_PROVIDER, value).apply()
+        get() {
+            val raw = prefs.getString(KEY_TRANSLATION_PROVIDER, "google") ?: "google"
+            val normalized = normalizeTranslationProvider(raw)
+            if (raw != normalized) {
+                prefs.edit().putString(KEY_TRANSLATION_PROVIDER, normalized).apply()
+            }
+            return normalized
+        }
+        set(value) = prefs.edit()
+            .putString(KEY_TRANSLATION_PROVIDER, normalizeTranslationProvider(value))
+            .apply()
 
     var translationSourceLang: String
         get() = prefs.getString(KEY_TRANSLATION_SOURCE_LANG, "auto") ?: "auto"
@@ -62,12 +71,64 @@ class KagiriSettingsStore(context: Context) {
         get() = prefs.getString(KEY_TRANSLATION_API_KEYS, "") ?: ""
         set(value) = prefs.edit().putString(KEY_TRANSLATION_API_KEYS, value).apply()
 
-    fun translationApiKeysFor(provider: String): String =
-        prefs.getString(KEY_TRANSLATION_API_KEYS + "_" + provider, null)
-            ?: translationApiKeys
+    fun translationApiKeysFor(provider: String): String {
+        val normalized = normalizeTranslationProvider(provider)
+        prefs.getString(KEY_TRANSLATION_API_KEYS + "_" + normalized, null)
+            ?.let { return it }
+        if (normalized == TranslationProviderIds.GOOGLE_ADVANCED) {
+            prefs.getString(KEY_TRANSLATION_API_KEYS + "_google_advance", null)
+                ?.let { return it }
+        }
+        return if (
+            normalized == TranslationProviderIds.OPENAI_COMPATIBLE ||
+            normalized == TranslationProviderIds.GOOGLE_ADVANCED
+        ) {
+            translationApiKeys
+        } else {
+            ""
+        }
+    }
 
     fun setTranslationApiKeysFor(provider: String, value: String) {
-        prefs.edit().putString(KEY_TRANSLATION_API_KEYS + "_" + provider, value).apply()
+        val normalized = normalizeTranslationProvider(provider)
+        prefs.edit()
+            .putString(KEY_TRANSLATION_API_KEYS + "_" + normalized, value)
+            .apply()
+    }
+
+    fun translationProviderField(provider: String, field: String): String {
+        val normalized = normalizeTranslationProvider(provider)
+        val key = "translation_${normalized}_$field"
+        prefs.getString(key, null)?.let { return it }
+        if (normalized == TranslationProviderIds.OPENAI_COMPATIBLE) {
+            return when (field) {
+                "endpoint" -> translationEndpoint
+                "model" -> translationModel
+                "fallback_models" -> translationFallbackModels
+                "response_path" -> translationResponsePath
+                else -> ""
+            }
+        }
+        return when {
+            normalized == TranslationProviderIds.OPENAI && field == "endpoint" ->
+                "https://api.openai.com/v1"
+            normalized == TranslationProviderIds.ANTHROPIC && field == "max_tokens" ->
+                "4096"
+            else -> ""
+        }
+    }
+
+    fun setTranslationProviderField(provider: String, field: String, value: String) {
+        val normalized = normalizeTranslationProvider(provider)
+        prefs.edit().putString("translation_${normalized}_$field", value).apply()
+        if (normalized == TranslationProviderIds.OPENAI_COMPATIBLE) {
+            when (field) {
+                "endpoint" -> translationEndpoint = value
+                "model" -> translationModel = value
+                "fallback_models" -> translationFallbackModels = value
+                "response_path" -> translationResponsePath = value
+            }
+        }
     }
 
     var deepThinking: Boolean
@@ -161,8 +222,20 @@ class KagiriSettingsStore(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_TRANSLATION_ENABLED, value).apply()
 
     var translationFallbackProvider: String
-        get() = prefs.getString(KEY_TRANSLATION_FALLBACK, "off") ?: ""
-        set(value) = prefs.edit().putString(KEY_TRANSLATION_FALLBACK, value).apply()
+        get() {
+            val raw = prefs.getString(KEY_TRANSLATION_FALLBACK, "off") ?: "off"
+            val normalized = normalizeTranslationFallbackProvider(raw)
+            if (raw != normalized) {
+                prefs.edit().putString(KEY_TRANSLATION_FALLBACK, normalized).apply()
+            }
+            return normalized
+        }
+        set(value) = prefs.edit()
+            .putString(
+                KEY_TRANSLATION_FALLBACK,
+                normalizeTranslationFallbackProvider(value),
+            )
+            .apply()
 
     var translationEndpoint: String
         get() = prefs.getString(KEY_TRANSLATION_ENDPOINT, "") ?: ""
@@ -247,8 +320,16 @@ class KagiriSettingsStore(context: Context) {
         set(value) = prefs.edit().putString(KEY_MANGA_TRANSLATION_MODE, value).apply()
 
     var pagesAhead: Int
-        get() = prefs.getInt(KEY_PAGES_AHEAD, 4)
-        set(value) = prefs.edit().putInt(KEY_PAGES_AHEAD, value).apply()
+        get() = prefs.getInt(KEY_PAGES_AHEAD, 4).coerceIn(0, 10)
+        set(value) = prefs.edit().putInt(KEY_PAGES_AHEAD, value.coerceIn(0, 10)).apply()
+
+    var mangaOcrLanguages: Set<String>
+        get() = normalizeMangaOcrLanguages(
+            prefs.getStringSet(KEY_MANGA_OCR_LANGUAGES, null),
+        )
+        set(value) = prefs.edit()
+            .putStringSet(KEY_MANGA_OCR_LANGUAGES, normalizeMangaOcrLanguages(value))
+            .apply()
 
     var updatesNotify: Boolean
         get() = prefs.getBoolean(KEY_UPDATES_NOTIFY, true)
@@ -279,8 +360,10 @@ class KagiriSettingsStore(context: Context) {
         set(value) = prefs.edit().putString(KEY_MANGA_DOUBLE_TAP, value).apply()
 
     var mangaImageBrightness: Int
-        get() = prefs.getInt(KEY_MANGA_BRIGHTNESS, 100)
-        set(value) = prefs.edit().putInt(KEY_MANGA_BRIGHTNESS, value).apply()
+        get() = prefs.getInt(KEY_MANGA_BRIGHTNESS, 100).coerceIn(20, 100)
+        set(value) = prefs.edit()
+            .putInt(KEY_MANGA_BRIGHTNESS, value.coerceIn(20, 100))
+            .apply()
 
     var mangaColorFilter: String
         get() = prefs.getString(KEY_MANGA_COLOR_FILTER, "none") ?: ""
@@ -305,6 +388,78 @@ class KagiriSettingsStore(context: Context) {
     var readerParagraphSpacingDp: Int
         get() = prefs.getInt(KEY_READER_PARAGRAPH_SPACING, 16)
         set(value) = prefs.edit().putInt(KEY_READER_PARAGRAPH_SPACING, value.coerceIn(4, 40)).apply()
+
+    var novelStyle: NovelStyleSettings
+        get() = decodeNovelStyle(
+            prefs.getString(KEY_NOVEL_STYLE, "") ?: "",
+            NovelStyleSettings(
+                fontFamily = readerFontFamily.takeUnless { it == "default" } ?: "serif",
+                fontSizeSp = readerFontSizeSp,
+                lineHeightPercent = readerLineHeightPercent,
+                paragraphSpacingDp = readerParagraphSpacingDp,
+            ),
+        )
+        set(value) {
+            val normalized = value.normalized()
+            prefs.edit().putString(KEY_NOVEL_STYLE, encodeNovelStyle(normalized)).apply()
+            readerFontFamily = normalized.fontFamily
+            readerFontSizeSp = normalized.fontSizeSp
+            readerLineHeightPercent = normalized.lineHeightPercent
+            readerParagraphSpacingDp = normalized.paragraphSpacingDp
+        }
+
+    var novelMore: NovelMoreSettings
+        get() = decodeNovelMore(prefs.getString(KEY_NOVEL_MORE, "") ?: "")
+        set(value) = prefs.edit()
+            .putString(KEY_NOVEL_MORE, encodeNovelMore(value.normalized()))
+            .apply()
+
+    var novelTts: NovelTtsSettings
+        get() = decodeNovelTts(
+            prefs.getString(KEY_NOVEL_TTS, "") ?: "",
+            novelTtsSpeechRatePercent,
+        )
+        set(value) {
+            val normalized = value.normalized()
+            prefs.edit().putString(KEY_NOVEL_TTS, encodeNovelTts(normalized)).apply()
+            novelTtsSpeechRatePercent = normalized.speedPercent
+        }
+
+    fun novelTranslationOverride(bookId: Long?): NovelTranslationOverride =
+        decodeNovelTranslationOverride(
+            prefs.getString(KEY_NOVEL_TRANSLATION_PREFIX + (bookId ?: 0L), "") ?: "",
+        )
+
+    fun setNovelTranslationOverride(bookId: Long?, value: NovelTranslationOverride) {
+        prefs.edit().putString(
+            KEY_NOVEL_TRANSLATION_PREFIX + (bookId ?: 0L),
+            encodeNovelTranslationOverride(value),
+        ).apply()
+    }
+
+    var recentLanguagePairs: List<Pair<String, String>>
+        get() = decodeLanguagePairs(prefs.getString(KEY_RECENT_LANGUAGE_PAIRS, "") ?: "")
+        set(value) = prefs.edit()
+            .putString(KEY_RECENT_LANGUAGE_PAIRS, encodeLanguagePairs(value.take(6)))
+            .apply()
+
+    var favoriteLanguages: Set<String>
+        get() = prefs.getStringSet(KEY_FAVORITE_LANGUAGES, emptySet()) ?: emptySet()
+        set(value) = prefs.edit().putStringSet(KEY_FAVORITE_LANGUAGES, value).apply()
+
+    fun novelHighlights(bookId: Long?, chapterId: Long?): Set<Int> =
+        (prefs.getStringSet(highlightKey(bookId, chapterId), emptySet()) ?: emptySet())
+            .mapNotNull { it.toIntOrNull() }.toSet()
+
+    fun setNovelHighlights(bookId: Long?, chapterId: Long?, values: Set<Int>) {
+        prefs.edit().putStringSet(
+            highlightKey(bookId, chapterId),
+            values.map { it.toString() }.toSet(),
+        ).apply()
+    }
+
+    private fun highlightKey(bookId: Long?, chapterId: Long?): String =
+        KEY_NOVEL_HIGHLIGHTS_PREFIX + (bookId ?: 0L) + "_" + (chapterId ?: 0L)
 
     var pinnedSources: Set<String>
         get() = prefs.getStringSet(KEY_PINNED_SOURCES, emptySet()) ?: emptySet()
@@ -380,6 +535,7 @@ class KagiriSettingsStore(context: Context) {
         const val KEY_READING_TRANSLATION_MODE = "reading_translation_mode"
         const val KEY_MANGA_TRANSLATION_MODE = "manga_translation_mode"
         const val KEY_PAGES_AHEAD = "pages_ahead"
+        const val KEY_MANGA_OCR_LANGUAGES = "manga_ocr_languages"
         const val KEY_UPDATES_NOTIFY = "updates_notify"
         const val KEY_LIBRARY_SORT = "library_sort"
         const val KEY_MANGA_READING_MODE = "manga_reading_mode"
@@ -398,5 +554,58 @@ class KagiriSettingsStore(context: Context) {
         const val KEY_NOVEL_TTS_RATE = "novel_tts_speech_rate_percent"
         const val KEY_READER_FONT_FAMILY = "reader_font_family"
         const val KEY_READER_PARAGRAPH_SPACING = "reader_paragraph_spacing_dp"
+        const val KEY_NOVEL_STYLE = "novel_reader_style"
+        const val KEY_NOVEL_MORE = "novel_reader_more"
+        const val KEY_NOVEL_TTS = "novel_reader_tts"
+        const val KEY_NOVEL_TRANSLATION_PREFIX = "novel_translation_book_"
+        const val KEY_RECENT_LANGUAGE_PAIRS = "translation_recent_language_pairs"
+        const val KEY_FAVORITE_LANGUAGES = "translation_favorite_languages"
+        const val KEY_NOVEL_HIGHLIGHTS_PREFIX = "novel_highlights_"
     }
+}
+
+val MangaOcrLanguageCodes = listOf("ja", "en", "zh", "ko")
+
+fun normalizeMangaOcrLanguage(code: String): String =
+    when (code.trim().lowercase().substringBefore('-').substringBefore('_')) {
+        "jp" -> "ja"
+        "cn", "tw", "hk" -> "zh"
+        "kr" -> "ko"
+        else -> code.trim().lowercase().substringBefore('-').substringBefore('_')
+    }
+
+fun normalizeMangaOcrLanguages(values: Collection<String>?): Set<String> {
+    if (values == null) return MangaOcrLanguageCodes.toSet()
+    return values.map(::normalizeMangaOcrLanguage)
+        .filter { it in MangaOcrLanguageCodes }
+        .toSet()
+}
+
+sealed interface MangaVisionSource {
+    data class Ready(val languageCode: String) : MangaVisionSource
+    data class OcrLanguageDisabled(val languageCode: String) : MangaVisionSource
+    data object NoOcrLanguageEnabled : MangaVisionSource
+}
+
+fun mangaVisionSourceLanguage(
+    configuredSource: String,
+    enabledOcrLanguages: Set<String>,
+    readyOcrLanguages: Set<String>,
+): MangaVisionSource {
+    val enabled = normalizeMangaOcrLanguages(enabledOcrLanguages)
+    if (enabled.isEmpty()) return MangaVisionSource.NoOcrLanguageEnabled
+    val configured = normalizeMangaOcrLanguage(configuredSource)
+    if (configured.isNotBlank() && configured != "auto") {
+        return if (configured in MangaOcrLanguageCodes && configured !in enabled) {
+            MangaVisionSource.OcrLanguageDisabled(configured)
+        } else {
+            MangaVisionSource.Ready(configured)
+        }
+    }
+    val ready = readyOcrLanguages.map(::normalizeMangaOcrLanguage).toSet()
+    val autoOrder = listOf("ja", "ko", "zh", "en")
+    val picked = autoOrder.firstOrNull { it in enabled && it in ready }
+        ?: autoOrder.firstOrNull { it in enabled }
+        ?: enabled.first()
+    return MangaVisionSource.Ready(picked)
 }

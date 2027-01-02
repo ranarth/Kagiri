@@ -314,6 +314,21 @@ object KagiriIcons {
         }
     }
 
+    val Pencil: ImageVector by lazy {
+        strokeIcon("Pencil") {
+            stroke(this) {
+                moveTo(4f, 20f)
+                lineTo(5f, 16f)
+                lineTo(16.5f, 4.5f)
+                lineTo(19.5f, 7.5f)
+                lineTo(8f, 19f)
+                close()
+                moveTo(14.5f, 6.5f)
+                lineTo(17.5f, 9.5f)
+            }
+        }
+    }
+
     val Trash: ImageVector by lazy {
         strokeIcon("Trash") {
             stroke(this) {
@@ -630,5 +645,60 @@ object KagiriIcons {
                 moveTo(13.5f, 4f); lineTo(10.5f, 20f)
             }
         }
+    }
+    val Folder: ImageVector by lazy {
+        strokeIcon("Folder") { stroke(this) {
+            moveTo(3f, 7f); lineTo(9f, 7f); lineTo(11f, 9f); lineTo(21f, 9f)
+            lineTo(21f, 19f); lineTo(3f, 19f); close()
+        } }
+    }
+
+    val Ghost: ImageVector by lazy {
+        strokeIcon("Ghost") { stroke(this) {
+            moveTo(5f, 20f); lineTo(5f, 11f)
+            curveTo(5f, 6f, 8f, 3f, 12f, 3f)
+            curveTo(16f, 3f, 19f, 6f, 19f, 11f); lineTo(19f, 20f)
+            lineTo(16f, 17.5f); lineTo(13.5f, 20f); lineTo(11f, 17.5f)
+            lineTo(8.5f, 20f); close()
+            moveTo(9.5f, 11f); lineTo(9.51f, 11f)
+            moveTo(14.5f, 11f); lineTo(14.51f, 11f)
+        } }
+    }
+
+    val Swords: ImageVector by lazy {
+        strokeIcon("Swords") { stroke(this) {
+            moveTo(5f, 3f); lineTo(16f, 14f); moveTo(19f, 3f); lineTo(8f, 14f)
+            moveTo(14f, 16f); lineTo(19f, 21f); moveTo(10f, 16f); lineTo(5f, 21f)
+            moveTo(15f, 19f); lineTo(19f, 15f); moveTo(9f, 19f); lineTo(5f, 15f)
+        } }
+    }
+
+    val Flame: ImageVector by lazy {
+        strokeIcon("Flame") { stroke(this) {
+            moveTo(12f, 3f)
+            curveTo(13f, 7f, 18f, 9f, 18f, 14f)
+            curveTo(18f, 18f, 15.5f, 21f, 12f, 21f)
+            curveTo(8.5f, 21f, 6f, 18f, 6f, 14.5f)
+            curveTo(6f, 11f, 8f, 9f, 9.5f, 7f)
+            curveTo(10f, 9f, 11f, 10f, 12f, 10f)
+            curveTo(11.5f, 7.5f, 11.5f, 5f, 12f, 3f)
+        } }
+    }
+
+    val Rss: ImageVector by lazy {
+        strokeIcon("Rss") { stroke(this) {
+            moveTo(5f, 19f); lineTo(5.01f, 19f)
+            moveTo(4f, 11f); curveTo(9f, 11f, 13f, 15f, 13f, 20f)
+            moveTo(4f, 4f); curveTo(13f, 4f, 20f, 11f, 20f, 20f)
+        } }
+    }
+
+    val Feather: ImageVector by lazy {
+        strokeIcon("Feather") { stroke(this) {
+            moveTo(20f, 4f)
+            curveTo(14f, 4f, 7f, 9f, 5f, 16f); lineTo(4f, 20f); lineTo(8f, 19f)
+            curveTo(15f, 17f, 20f, 10f, 20f, 4f); close()
+            moveTo(4f, 20f); curveTo(8f, 15f, 13f, 10f, 18f, 6f)
+        } }
     }
 }

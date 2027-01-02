@@ -38,6 +38,9 @@ import androidx.core.content.FileProvider
 import ranarth.kagiri.core.BookExportFormat
 import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.core.scheduleReadingGoalReminder
+import ranarth.kagiri.core.NovelBlock
+import ranarth.kagiri.core.htmlToNovelBlocks
+import ranarth.kagiri.core.translationProviderLabel
 import ranarth.kagiri.core.StartupState
 import ranarth.kagiri.data.KagiriRepository
 import ranarth.kagiri.data.LibraryBook
@@ -72,6 +75,7 @@ import ranarth.kagiri.ui.screens.AboutSettingsScreen
 import ranarth.kagiri.ui.screens.AppearanceSettingsScreen
 import ranarth.kagiri.ui.screens.BookDetailScreen
 import ranarth.kagiri.ui.screens.ChapterRangeAction
+import ranarth.kagiri.ui.screens.BackupSettingsScreen
 import ranarth.kagiri.ui.screens.DataStorageSettingsScreen
 import ranarth.kagiri.ui.screens.LibrarySettingsScreen
 import ranarth.kagiri.ui.screens.ReaderSettingsScreen
@@ -102,6 +106,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        ranarth.kagiri.data.AutoBackupScheduler.apply(this)
 
         val app = application as KagiriApplication
 
@@ -258,6 +263,7 @@ private fun KagiriAppHost(
     }
 
     var currentRoute by remember { mutableStateOf<KagiriRoute>(KagiriRoute.Tab(KagiriTab.DASHBOARD)) }
+    var translationSettingsSection by remember { mutableStateOf("provider") }
     var activeChapter by remember { mutableStateOf<SampleChapterUi?>(null) }
     var chapterContent by remember { mutableStateOf<ChapterContent?>(null) }
     var chapterLoading by remember { mutableStateOf(false) }
@@ -362,7 +368,14 @@ private fun KagiriAppHost(
         } else if (entry != null && chapter.url.isNotBlank()) {
             chapterLoading = true
             scope.launch {
-                repository.loadChapterContent(entry, chapter.url)
+                val downloaded = if (book.isLightNovel && book.dbId != 0L &&
+                    chapter.dbId != 0L
+                ) {
+                    repository.loadDownloadedChapterContent(book.dbId, chapter.dbId)
+                } else {
+                    null
+                }
+                (downloaded ?: repository.loadChapterContent(entry, chapter.url))
                     .onSuccess { chapterContent = it }
                     .onFailure { chapterError = it.message ?: "Could not load chapter" }
                 chapterLoading = false
@@ -375,6 +388,48 @@ private fun KagiriAppHost(
         } else {
             KagiriRoute.MangaReader(book.id, chapterTitle)
         }
+    }
+
+    fun recordReaderProgress(
+        bookId: Long?,
+        chapterId: Long?,
+        position: Int,
+        total: Int,
+        completed: Boolean,
+    ) {
+        if (bookId == null || chapterId == null) return
+        scope.launch {
+            val newlyRead = repository.recordChapterProgress(
+                bookId = bookId,
+                chapterId = chapterId,
+                position = position,
+                total = total,
+                completed = completed,
+            )
+            if (newlyRead) {
+                repository.autoSyncTrackers(
+                    bookId = bookId,
+                    trigger = "after_reading",
+                )
+            }
+        }
+    }
+
+    fun advanceReader(book: SampleBookUi, targetIndex: Int) {
+        val target = book.chapters.getOrNull(targetIndex) ?: return
+        val current = activeChapter
+        if (book.dbId != 0L && current != null && current.dbId != 0L &&
+            current.dbId != target.dbId
+        ) {
+            scope.launch {
+                repository.markChapterRead(current.dbId, true)
+                repository.autoSyncTrackers(
+                    bookId = book.dbId,
+                    trigger = "after_reading",
+                )
+            }
+        }
+        openReader(book, target)
     }
 
     fun importBooks(uris: List<Uri>) {
@@ -581,6 +636,7 @@ private fun KagiriAppHost(
             is KagiriRoute.SettingsReader,
             is KagiriRoute.SettingsNetwork,
             is KagiriRoute.SettingsDataStorage,
+            is KagiriRoute.SettingsBackup,
             is KagiriRoute.SettingsAbout,
             is KagiriRoute.SettingsGlossary,
             is KagiriRoute.SettingsTranslation,
@@ -687,7 +743,12 @@ private fun KagiriAppHost(
                         translationSubtitle = "${translationProviderLabel(settingsStore.translationProvider)} \u00b7 Fallback ${if (settingsStore.translationFallbackProvider == "off") "off" else "on"}",
                         glossarySubtitle = "${glossary.size} of ${glossary.size} rules on",
                         networkSubtitle = "DNS Over HTTPS \u00b7 ${settingsStore.dohProvider.displayName}",
-                        storageSubtitle = "${formatStorageSize(storageUsedBytes(settingsStore))} used \u00b7 Backup",
+                        storageSubtitle = "Used: ${formatStorageSize(storageUsedBytes(settingsStore))}",
+                        backupSubtitle = if (ranarth.kagiri.data.BackupSettingsStore(settingsStore.appContext).autoBackupEnabled) {
+                            "Auto backup is on"
+                        } else {
+                            "Auto backup is off"
+                        },
                         aboutSubtitle = "Kagiri v${ranarth.kagiri.BuildConfig.VERSION_NAME} \u00b7 Check updates",
                         onOpenAppearance = { currentRoute = KagiriRoute.SettingsAppearance },
                         onOpenLibrarySettings = { currentRoute = KagiriRoute.SettingsLibrary },
@@ -699,6 +760,7 @@ private fun KagiriAppHost(
                         onOpenGlossary = { currentRoute = KagiriRoute.SettingsGlossary },
                         onOpenNetwork = { currentRoute = KagiriRoute.SettingsNetwork },
                         onOpenDataStorage = { currentRoute = KagiriRoute.SettingsDataStorage },
+                        onOpenBackup = { currentRoute = KagiriRoute.SettingsBackup },
                         onOpenAbout = { currentRoute = KagiriRoute.SettingsAbout },
                     )
                 }
@@ -766,6 +828,7 @@ private fun KagiriAppHost(
                             currentRoute = KagiriRoute.SettingsGlossary
                         },
                         glossaryItems = glossary.filter { it.bookId == book.dbId },
+                        globalGlossaryItems = glossary.filter { it.bookId == null },
                         onSaveGlossaryTerm = { item ->
                             scope.launch {
                                 repository.upsertGlossary(
@@ -1069,6 +1132,11 @@ private fun KagiriAppHost(
                     val chapter = book?.chapters?.getOrNull(index)
                     if (book != null && chapter != null) openReader(book, chapter)
                 },
+                onAdvanceChapter = { index ->
+                    val book = books.firstOrNull { it.id == route.bookId }
+                    if (book != null) advanceReader(book, index)
+                },
+                onReadingProgress = ::recordReaderProgress,
                 pageUrls = (chapterContent as? ChapterContent.MangaPages)
                     ?.pages?.map { it.imageUrl } ?: emptyList(),
                 isLoading = chapterLoading,
@@ -1078,18 +1146,18 @@ private fun KagiriAppHost(
                     ?.dbId?.takeIf { it != 0L },
                 chapterId = activeChapter?.dbId?.takeIf { it != 0L },
                 onBack = { currentRoute = KagiriRoute.BookDetail(route.bookId) },
+                onOpenTranslationSettings = { section ->
+                    translationSettingsSection = section
+                    currentRoute = KagiriRoute.SettingsTranslation
+                },
                 onSessionEnd = { minutes ->
                     val bookDbId = route.bookId.toLongOrNull()
-                    val chapterNumber = activeChapter?.number
-                        ?.removePrefix("Ch. ")?.trim()?.toDoubleOrNull()
-                        ?.toInt()
                     scope.launch {
                         repository.addReadingMinutes(minutes, bookDbId)
                         if (bookDbId != null) {
                             repository.autoSyncTrackers(
                                 bookId = bookDbId,
                                 trigger = "after_reading",
-                                chaptersReadOverride = chapterNumber,
                             )
                         }
                     }
@@ -1102,6 +1170,8 @@ private fun KagiriAppHost(
                     bookTitle = novelBook?.title ?: "",
                     paragraphs = (chapterContent as? ChapterContent.NovelHtml)
                         ?.let { htmlToParagraphs(it.html) } ?: emptyList(),
+                    blocks = (chapterContent as? ChapterContent.NovelHtml)
+                        ?.let { htmlToNovelBlocks(it.html) } ?: emptyList(),
                     isLoading = chapterLoading,
                     loadError = chapterError,
                     fontSizeSp = settingsStore.readerFontSizeSp,
@@ -1109,12 +1179,19 @@ private fun KagiriAppHost(
                     settingsStore = settingsStore,
                     tocEntries = novelBook?.chapters?.map { chapterDisplayTitle(it) }
                         ?: emptyList(),
+                    chapters = novelBook?.chapters ?: emptyList(),
+                    bookId = novelBook?.dbId?.takeIf { it != 0L },
+                    chapterId = activeChapter?.dbId?.takeIf { it != 0L },
                     onTocEntry = { index ->
                         val chapter = novelBook?.chapters?.getOrNull(index)
                         if (novelBook != null && chapter != null) {
                             openReader(novelBook, chapter)
                         }
                     },
+                    onAdvanceChapter = { index ->
+                        if (novelBook != null) advanceReader(novelBook, index)
+                    },
+                    onReadingProgress = ::recordReaderProgress,
                     onTranslate = { text ->
                         repository.translate(
                             text,
@@ -1122,19 +1199,60 @@ private fun KagiriAppHost(
                             chapterId = activeChapter?.dbId?.takeIf { it != 0L },
                         )
                     },
+                    chapterUrl = activeChapter?.url.orEmpty(),
+                    onDownloadChapter = {
+                        val bookDbId = novelBook?.dbId?.takeIf { it != 0L }
+                        val chapterDbId = activeChapter?.dbId?.takeIf { it != 0L }
+                        if (bookDbId != null && chapterDbId != null) {
+                            scope.launch {
+                                repository.enqueueDownload(bookDbId, chapterDbId)
+                                repository.processDownloadQueue(sourceCatalog)
+                            }
+                        }
+                    },
+                    glossaryItems = glossary.filter {
+                        it.bookId == novelBook?.dbId?.takeIf { id -> id != 0L }
+                    },
+                    globalGlossaryItems = glossary.filter { it.bookId == null },
+                    onSaveGlossaryTerm = { item ->
+                        scope.launch {
+                            repository.upsertGlossary(
+                                GlossaryEntryEntity(
+                                    id = item.id,
+                                    bookId = novelBook?.dbId?.takeIf { it != 0L },
+                                    sourceTerm = item.sourceTerm,
+                                    targetTerm = item.targetTerm,
+                                    sourceLang = item.sourceLang,
+                                    targetLang = item.targetLang.ifBlank { "id" },
+                                    type = item.type.uppercase(),
+                                    note = item.note.ifBlank { null },
+                                    caseSensitive = item.caseSensitive,
+                                ),
+                            )
+                        }
+                    },
+                    onDeleteGlossaryTerm = { id ->
+                        glossaryEntities.firstOrNull { it.id == id }
+                            ?.let { entity ->
+                                scope.launch { repository.deleteGlossary(entity) }
+                            }
+                    },
+                    onOpenCentralGlossary = {
+                        currentRoute = KagiriRoute.SettingsGlossary
+                    },
                     onBack = { currentRoute = KagiriRoute.BookDetail(route.bookId) },
+                    onOpenTranslationSettings = { section ->
+                        translationSettingsSection = section
+                        currentRoute = KagiriRoute.SettingsTranslation
+                    },
                     onSessionEnd = { minutes ->
                         val bookDbId = route.bookId.toLongOrNull()
-                        val chapterNumber = activeChapter?.number
-                            ?.removePrefix("Ch. ")?.trim()?.toDoubleOrNull()
-                            ?.toInt()
                         scope.launch {
                             repository.addReadingMinutes(minutes, bookDbId)
                             if (bookDbId != null) {
                                 repository.autoSyncTrackers(
                                     bookId = bookDbId,
                                     trigger = "after_reading",
-                                    chaptersReadOverride = chapterNumber,
                                 )
                             }
                         }
@@ -1209,6 +1327,7 @@ private fun KagiriAppHost(
             )
             is KagiriRoute.SettingsTranslation -> TranslationSettingsScreen(
                 settingsStore = settingsStore,
+                initialSection = translationSettingsSection,
                 onTestTranslate = { text -> repository.translate(text) },
                 onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
             )
@@ -1258,19 +1377,34 @@ private fun KagiriAppHost(
                 onBack = { settingsTick++; currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
             )
             is KagiriRoute.SettingsDataStorage -> DataStorageSettingsScreen(
-                settingsStore = settingsStore,
+                onLoadStorage = {
+                    runCatching { repository.storageManager.snapshot() }
+                },
+                onClearBucket = { bucket ->
+                    runCatching { repository.storageManager.clearBucket(bucket) }
+                },
+                onClearOutOfLibrary = {
+                    runCatching { repository.storageManager.clearOutOfLibrary() }
+                },
+                onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
+            )
+            is KagiriRoute.SettingsBackup -> BackupSettingsScreen(
                 onExportBackupData = {
                     runCatching { repository.backupManager.exportJson() }
                 },
                 onImportBackupData = { text ->
                     runCatching {
                         val report = repository.backupManager.importJson(text)
-                        "Restored ${report.booksImported} books, " +
-                            "${report.chaptersImported} chapters, " +
-                            "${report.glossaryImported} glossary terms."
+                        "Merge complete. Books: ${report.booksImported}, " +
+                            "chapters: ${report.chaptersImported}, " +
+                            "glossary: ${report.glossaryImported}, " +
+                            "tracker links: ${report.trackerLinksImported}."
                     }
                 },
-                onBack = { currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS) },
+                onBack = {
+                    settingsTick++
+                    currentRoute = KagiriRoute.Tab(KagiriTab.SETTINGS)
+                },
             )
             is KagiriRoute.SettingsAbout -> AboutSettingsScreen(
                 onExportLogs = {
@@ -1333,14 +1467,19 @@ private fun KagiriAppHost(
 }
 
 private fun LibraryBook.toUi(catalog: List<SourceCatalogEntry>): SampleBookUi {
-    val chapterUis = chapters.map { it.toUi() }
-    val lastChapter = chapterUis.firstOrNull { it.dbId != 0L && it.dbId == lastChapterId }
-    val progressPercent = lastChapter?.progressPercent?.takeIf { it > 0 }
-        ?: if (chapterUis.isEmpty()) {
-            0
-        } else {
-            chapterUis.count { it.isRead } * 100 / chapterUis.size
-        }
+    val chapterUis = chapters.map { chapter ->
+        chapter.toUi(
+            isLocal = book.sourceId.equals("local", ignoreCase = true),
+            isTranslated = chapter.id in translatedChapterIds,
+            isCurrent = chapter.id == lastChapterId,
+            downloadState = downloadStates[chapter.id],
+        )
+    }
+    val progressPercent = if (chapterUis.isEmpty()) {
+        0
+    } else {
+        chapterUis.count { it.isRead } * 100 / chapterUis.size
+    }
     return SampleBookUi(
         id = book.id.toString(),
         title = book.title,
@@ -1366,7 +1505,12 @@ private fun LibraryBook.toUi(catalog: List<SourceCatalogEntry>): SampleBookUi {
     )
 }
 
-private fun ChapterEntity.toUi(): SampleChapterUi {
+private fun ChapterEntity.toUi(
+    isLocal: Boolean = false,
+    isTranslated: Boolean = false,
+    isCurrent: Boolean = false,
+    downloadState: ranarth.kagiri.data.ChapterDownloadState? = null,
+): SampleChapterUi {
     val numberLabel = chapterNumber?.let { "Ch. ${formatChapterNumber(it)}" } ?: "Chapter"
     return SampleChapterUi(
         number = numberLabel,
@@ -1384,7 +1528,12 @@ private fun ChapterEntity.toUi(): SampleChapterUi {
         },
         url = url,
         sizeBytes = sizeBytes,
-        isDownloaded = isDownloaded,
+        isDownloaded = isDownloaded || isLocal ||
+            downloadState?.status == "COMPLETED",
+        isTranslated = isTranslated,
+        isCurrent = isCurrent,
+        downloadStatus = downloadState?.status,
+        downloadProgressPercent = downloadState?.progressPercent ?: 0,
     )
 }
 
@@ -1430,13 +1579,6 @@ private fun languageLabel(language: String): String =
     if (language.equals("auto", ignoreCase = true)) "Auto" else language.uppercase()
 
 
-private fun translationProviderLabel(provider: String): String = when (provider) {
-    "cloud", "google_cloud" -> "Google Cloud Translation"
-    "advance", "google_advance" -> "Google Translate Advance"
-    "openai", "openai_compatible", "llm" -> "OpenAI-compatible API"
-    else -> "Google Translate"
-}
-
 private fun settingsStoreContext(settingsStore: KagiriSettingsStore): android.content.Context =
     settingsStore.appContext
 
@@ -1452,19 +1594,5 @@ private fun storageUsedBytes(settingsStore: KagiriSettingsStore): Long {
     return size(context.filesDir) + size(context.cacheDir)
 }
 
-private fun htmlToParagraphs(html: String): List<String> {
-    val withBreaks = html
-        .replace(Regex("(?i)</p\\s*>"), "\n\n")
-        .replace(Regex("(?i)<br\\s*/?>"), "\n")
-    val text = withBreaks
-        .replace(Regex("<[^>]+>"), "")
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-    return text.split(Regex("\n\\s*\n"))
-        .map { it.replace(Regex("[ \\t]+"), " ").trim() }
-        .filter { it.isNotBlank() }
-}
+private fun htmlToParagraphs(html: String): List<String> =
+    htmlToNovelBlocks(html).filterIsInstance<NovelBlock.Text>().map { it.text }

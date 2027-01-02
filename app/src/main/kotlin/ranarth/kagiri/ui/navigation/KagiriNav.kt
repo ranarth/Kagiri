@@ -50,6 +50,7 @@ sealed interface KagiriRoute {
     data object SettingsReader : KagiriRoute
     data object SettingsNetwork : KagiriRoute
     data object SettingsDataStorage : KagiriRoute
+    data object SettingsBackup : KagiriRoute
     data object SettingsAbout : KagiriRoute
     data object SettingsGlossary : KagiriRoute
     data object SettingsTranslation : KagiriRoute

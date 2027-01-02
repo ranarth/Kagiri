@@ -12,6 +12,9 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import ranarth.kagiri.KagiriApplication
 import ranarth.kagiri.core.KagiriSettingsStore
+import ranarth.kagiri.core.MangaOcrLanguageCodes
+import ranarth.kagiri.core.MangaVisionSource
+import ranarth.kagiri.core.mangaVisionSourceLanguage
 import ranarth.kagiri.data.KagiriRepository
 import ranarth.kagiri.network.KagiriHttpClient
 import ranarth.kagiri.vision.KagiriVision
@@ -33,15 +36,44 @@ object VisionPageTranslator {
         try {
             val appContext = context.applicationContext
             val modelsDir = File(appContext.filesDir, "models")
-            val configuredSource = settingsStore.translationSourceLang.trim().lowercase()
-            val sourceLanguage = if (configuredSource.isBlank() || configuredSource == "auto") {
-                listOf("ja", "ko", "zh", "en").firstOrNull { language ->
-                    KagiriVision.availability(modelsDir, language).isReady
-                } ?: "ja"
-            } else {
-                configuredSource
+            val override = settingsStore.novelTranslationOverride(bookId)
+            val configuredSource = override.sourceLang.ifBlank {
+                settingsStore.translationSourceLang
+            }.trim().lowercase()
+            val enabledOcr = settingsStore.mangaOcrLanguages
+            val readyOcr = MangaOcrLanguageCodes.filter { language ->
+                KagiriVision.availability(modelsDir, language).isReady
+            }.toSet()
+            val sourceLanguage = when (
+                val source = mangaVisionSourceLanguage(
+                    configuredSource = configuredSource,
+                    enabledOcrLanguages = enabledOcr,
+                    readyOcrLanguages = readyOcr,
+                )
+            ) {
+                is MangaVisionSource.Ready -> source.languageCode
+                is MangaVisionSource.OcrLanguageDisabled ->
+                    return@withContext Result.failure(
+                        IllegalStateException(
+                            "OCR for ${source.languageCode} is turned off. " +
+                                "Enable it in Translation > Manga Translation > " +
+                                "OCR models, or change the source language.",
+                        ),
+                    )
+                MangaVisionSource.NoOcrLanguageEnabled ->
+                    return@withContext Result.failure(
+                        IllegalStateException(
+                            "No OCR language is enabled. Enable one in " +
+                                "Translation > Manga Translation > OCR models.",
+                        ),
+                    )
             }
-            val targetLanguage = settingsStore.translationTargetLang.trim().ifBlank { "id" }
+            val targetLanguage = override.targetLang.ifBlank {
+                settingsStore.translationTargetLang
+            }.trim().ifBlank { "id" }
+            val effectiveProvider = override.provider.ifBlank {
+                settingsStore.translationProvider
+            }
             val database = (appContext as? KagiriApplication)?.database
                 ?: return@withContext Result.failure(
                     IllegalStateException("Translation is not ready yet. Try again in a moment."),
@@ -71,7 +103,7 @@ object VisionPageTranslator {
                 pageUrl,
                 sourceLanguage,
                 targetLanguage,
-                settingsStore.translationProvider,
+                effectiveProvider,
                 bookId?.toString() ?: "global",
                 glossaryFingerprint,
             ).joinToString("|")
@@ -102,6 +134,9 @@ object VisionPageTranslator {
                         chapterId = chapterId,
                         unitKey = "vision:${pageUrl.hashCode()}:$index",
                         forceRetranslate = forceRetranslate,
+                        providerOverride = override.provider,
+                        sourceLangOverride = sourceLanguage,
+                        targetLangOverride = targetLanguage,
                     ).getOrThrow()
                 }
             }
@@ -164,12 +199,20 @@ object VisionPageTranslator {
             }
             .hashCode()
             .toString()
-        val configuredSource = settingsStore.translationSourceLang.trim().lowercase()
+        val override = settingsStore.novelTranslationOverride(bookId)
+        val configuredSource = override.sourceLang.ifBlank {
+            settingsStore.translationSourceLang
+        }.trim().lowercase()
         val sourceLanguages = (
-            listOf(configuredSource, "ja", "ko", "zh", "en", "id")
+            listOf(configuredSource) + MangaOcrLanguageCodes + listOf("id")
                 .filter { it.isNotBlank() && it != "auto" }
             ).distinct()
-        val targetLanguage = settingsStore.translationTargetLang.trim().ifBlank { "id" }
+        val targetLanguage = override.targetLang.ifBlank {
+            settingsStore.translationTargetLang
+        }.trim().ifBlank { "id" }
+        val effectiveProvider = override.provider.ifBlank {
+            settingsStore.translationProvider
+        }
         val cache = RenderedPageCache(
             File(appContext.cacheDir, KagiriVision.RENDERED_CACHE_DIR_NAME),
         )
@@ -180,7 +223,7 @@ object VisionPageTranslator {
                     pageUrl,
                     sourceLanguage,
                     targetLanguage,
-                    settingsStore.translationProvider,
+                    effectiveProvider,
                     bookId?.toString() ?: "global",
                     glossaryFingerprint,
                 ).joinToString("|")

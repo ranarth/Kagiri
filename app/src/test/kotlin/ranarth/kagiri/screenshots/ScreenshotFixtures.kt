@@ -36,6 +36,10 @@ object ScreenshotFixtures {
                 dbId = number.toLong(),
                 releaseDateMillis = now - (count - number) * DAY,
                 progressPercent = if (number == readUpTo + 1) 23 else 0,
+                isTranslated = number == readUpTo,
+                isCurrent = number == readUpTo + 1,
+                isDownloaded = number == readUpTo - 1,
+                downloadStatus = if (number == readUpTo - 1) "COMPLETED" else null,
             )
         }
 

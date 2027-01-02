@@ -67,7 +67,6 @@ import ranarth.kagiri.core.TranslationPromptPreset
 import ranarth.kagiri.core.createPromptPreset
 import ranarth.kagiri.core.deletePromptPreset
 import ranarth.kagiri.core.duplicatePromptPreset
-import ranarth.kagiri.core.insertPromptPlaceholder
 import ranarth.kagiri.core.renamePromptPreset
 import ranarth.kagiri.core.selectedPresetIdForDraft
 import ranarth.kagiri.core.updatePromptPreset
@@ -264,7 +263,7 @@ internal fun TranslationPromptOverlay(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            "Insert placeholder",
+                            "Placeholders",
                             color = colors.onSurfaceVariant,
                             fontSize = 12.5.sp,
                             modifier = Modifier.padding(top = 4.dp),
@@ -283,18 +282,6 @@ internal fun TranslationPromptOverlay(
                                             colors.cyan.copy(alpha = 0.35f),
                                             RoundedCornerShape(999.dp),
                                         )
-                                        .clickable {
-                                            val (updated, cursor) = insertPromptPlaceholder(
-                                                text = draft.text,
-                                                selectionStart = draft.selection.start,
-                                                selectionEnd = draft.selection.end,
-                                                placeholder = placeholder,
-                                            )
-                                            draft = TextFieldValue(
-                                                text = updated,
-                                                selection = TextRange(cursor),
-                                            )
-                                        }
                                         .padding(horizontal = 10.dp, vertical = 4.dp),
                                 ) {
                                     Text(

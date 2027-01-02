@@ -8,9 +8,12 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,9 +38,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -81,6 +87,13 @@ import ranarth.kagiri.auth.TrackerOAuth
 import ranarth.kagiri.auth.TrackerSyncModes
 import ranarth.kagiri.auth.authMetadata
 import ranarth.kagiri.core.KagiriSettingsStore
+import ranarth.kagiri.core.TranslationLimitTemplate
+import ranarth.kagiri.core.TranslationLimits
+import ranarth.kagiri.core.TranslationLimitsStore
+import ranarth.kagiri.core.TranslationProviderIds
+import ranarth.kagiri.core.TranslationProviderOptions
+import ranarth.kagiri.core.normalizeTranslationFallbackProvider
+import ranarth.kagiri.core.normalizeTranslationProvider
 import ranarth.kagiri.core.translationPromptRowLabel
 import ranarth.kagiri.models.ModelInstallState
 import ranarth.kagiri.models.ModelManager
@@ -92,6 +105,8 @@ import ranarth.kagiri.network.DohValidationResult
 import ranarth.kagiri.network.DohValidator
 import ranarth.kagiri.ui.DownloadItemUi
 import ranarth.kagiri.ui.GlossaryItemUi
+import ranarth.kagiri.ui.components.KagiriBlurSource
+import ranarth.kagiri.ui.components.KagiriGlassDialogOverlay
 import ranarth.kagiri.ui.components.KagiriGlassSurface
 import ranarth.kagiri.ui.components.KagiriIcons
 import ranarth.kagiri.ui.components.OcrFlagChip
@@ -357,245 +372,28 @@ fun NetworkSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
     }
 }
 
-@Composable
-fun GlossarySettingsScreen(
-    items: List<GlossaryItemUi>,
-    books: List<ranarth.kagiri.ui.SampleBookUi> = emptyList(),
-    pairLabel: String = "English \u2192 Indonesian",
-    onAddTerm: (GlossaryItemUi) -> Unit,
-    onDeleteTerm: (Long) -> Unit,
-    onBack: () -> Unit,
-) {
-    val colors = LocalKagiriColors.current
-    var tab by remember { mutableStateOf("All") }
-    var search by remember { mutableStateOf("") }
-    var editing by remember { mutableStateOf<GlossaryItemUi?>(null) }
-    var showAddDialog by remember { mutableStateOf(false) }
-    var addBookId by remember { mutableStateOf<Long?>(null) }
-
-    val bookItems = items.filter { it.bookId != null }
-    val globalItems = items.filter { it.bookId == null }
-    val visibleItems = when (tab) {
-        "Global" -> globalItems
-        "Per book" -> bookItems
-        else -> items
-    }.filter {
-        search.isBlank() ||
-            it.sourceTerm.contains(search, ignoreCase = true) ||
-            it.targetTerm.contains(search, ignoreCase = true)
-    }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        SubScreenHeader("Glossary", onBack)
-        Column(
-            modifier = Modifier.weight(1f).padding(horizontal = KagiriDimens.PageMargin),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("ACTIVE GLOBAL PAIR", color = colors.cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        Text(pairLabel, color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Default language pair for global terms", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                    }
-                    SmallChip("Active", colors.secondaryContainer, colors.cyan)
-                }
-            }
-            KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), contentPadding = PaddingValues(4.dp)) {
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    SegmentTab("All", tab == "All", { tab = "All" }, Modifier.weight(1f))
-                    SegmentTab("Global (${globalItems.size})", tab == "Global", { tab = "Global" }, Modifier.weight(1f))
-                    SegmentTab("Per book (${bookItems.size})", tab == "Per book", { tab = "Per book" }, Modifier.weight(1f))
-                }
-            }
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                placeholder = { Text("Search book title or glossary term...", color = colors.onSurfaceVariant) },
-                leadingIcon = { Icon(KagiriIcons.Search, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.cyan.copy(alpha = 0.6f),
-                    unfocusedBorderColor = colors.glassBorder,
-                    focusedTextColor = colors.onSurface,
-                    unfocusedTextColor = colors.onSurface,
-                    focusedContainerColor = colors.glassSurface,
-                    unfocusedContainerColor = colors.glassSurface,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 12.dp),
-            ) {
-                if (tab == "Per book") {
-                    item {
-                        Text("Per-book Glossary", color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        Text("Tap a book to add terms that override global rules.", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                    }
-                    if (books.isEmpty()) {
-                        item { Text("No books in your library yet.", color = colors.onSurfaceVariant, fontSize = 12.sp) }
-                    }
-                    items(books, key = { it.id }) { book ->
-                        val count = bookItems.count { it.bookId == book.dbId }
-                        KagiriGlassSurface(
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                addBookId = book.dbId.takeIf { it != 0L }
-                                showAddDialog = true
-                            },
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(book.title, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                    Text("${book.source} \u00b7 $count terms", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                                }
-                                Icon(KagiriIcons.Plus, contentDescription = "Add term for this book", tint = colors.cyan, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
-                if (visibleItems.isEmpty() && tab != "Per book") {
-                    item {
-                        Text("No terms yet. Add a term to keep names and terms consistent.", color = colors.onSurfaceVariant, fontSize = 12.sp)
-                    }
-                }
-                items(visibleItems, key = { it.id }) { entry ->
-                    KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    "${entry.sourceTerm} \u2192 ${entry.targetTerm.ifBlank { "(keep as is)" }}",
-                                    color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    SmallChip(entry.pairLabel, colors.secondaryContainer, colors.cyan)
-                                    SmallChip(if (entry.bookId == null) "Global" else "Per book", colors.glassSurface, colors.onSurfaceVariant)
-                                    if (entry.caseSensitive) SmallChip("Case-sensitive", colors.glassSurface, colors.onSurfaceVariant)
-                                }
-                                if (entry.note.isNotBlank()) Text(entry.note, color = colors.onSurfaceVariant, fontSize = 12.sp)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text("Edit", color = colors.cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.clickable { editing = entry })
-                                Icon(KagiriIcons.Trash, contentDescription = "Delete term", tint = colors.danger,
-                                    modifier = Modifier.size(20.dp).clickable { onDeleteTerm(entry.id) })
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = KagiriDimens.PageMargin, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            KagiriPrimaryButton(text = "Add term", onClick = { addBookId = null; showAddDialog = true }, modifier = Modifier.weight(1f))
-            KagiriSecondaryButton(text = "Close", onClick = onBack, modifier = Modifier.weight(1f))
-        }
-    }
-
-    val dialogItem = editing
-    if (showAddDialog || dialogItem != null) {
-        var sourceTerm by remember(dialogItem?.id, showAddDialog) { mutableStateOf(dialogItem?.sourceTerm.orEmpty()) }
-        var targetTerm by remember(dialogItem?.id, showAddDialog) { mutableStateOf(dialogItem?.targetTerm.orEmpty()) }
-        var note by remember(dialogItem?.id, showAddDialog) { mutableStateOf(dialogItem?.note.orEmpty()) }
-        var keepAsIs by remember(dialogItem?.id, showAddDialog) { mutableStateOf(dialogItem != null && dialogItem.targetTerm.isBlank()) }
-        var caseSensitive by remember(dialogItem?.id, showAddDialog) { mutableStateOf(dialogItem?.caseSensitive ?: false) }
-        var sourceLang by remember(dialogItem?.id, showAddDialog) { mutableStateOf(dialogItem?.sourceLang ?: "en") }
-        var targetLang by remember(dialogItem?.id, showAddDialog) { mutableStateOf(dialogItem?.targetLang ?: "id") }
-        AlertDialog(
-            onDismissRequest = { showAddDialog = false; editing = null },
-            title = { Text(if (dialogItem == null) "Add term" else "Edit term") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("LANGUAGE PAIR \u00b7 ${sourceLang.uppercase()} \u2192 ${targetLang.uppercase()}", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("en", "id", "ja", "zh", "ko").forEach { code ->
-                            FilterPill(label = code.uppercase(), selected = sourceLang == code, onClick = { sourceLang = code })
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("id", "en").forEach { code ->
-                            FilterPill(label = code.uppercase(), selected = targetLang == code, onClick = { targetLang = code })
-                        }
-                    }
-                    OutlinedTextField(value = sourceTerm, onValueChange = { sourceTerm = it }, label = { Text("Term") }, singleLine = true)
-                    OutlinedTextField(
-                        value = targetTerm, onValueChange = { targetTerm = it },
-                        label = { Text("Replacement (optional)") },
-                        placeholder = { Text("Leave blank to keep as is") },
-                        singleLine = true, enabled = !keepAsIs,
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Keep as is", fontSize = 14.sp)
-                        Switch(checked = keepAsIs, onCheckedChange = { keepAsIs = it; if (it) targetTerm = "" })
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Case-sensitive", fontSize = 14.sp)
-                        Switch(checked = caseSensitive, onCheckedChange = { caseSensitive = it })
-                    }
-                    OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Context note (optional)") }, singleLine = true)
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (sourceTerm.isNotBlank()) {
-                            onAddTerm(
-                                GlossaryItemUi(
-                                    id = dialogItem?.id ?: 0L,
-                                    bookId = dialogItem?.bookId ?: addBookId,
-                                    sourceTerm = sourceTerm.trim(),
-                                    targetTerm = if (keepAsIs) "" else targetTerm.trim(),
-                                    pairLabel = "",
-                                    type = dialogItem?.type ?: "Term",
-                                    note = note.trim(),
-                                    sourceLang = sourceLang,
-                                    targetLang = targetLang,
-                                    caseSensitive = caseSensitive,
-                                ),
-                            )
-                            showAddDialog = false
-                            editing = null
-                        }
-                    },
-                ) { Text("Save term") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddDialog = false; editing = null }) { Text("Close") }
-            },
-        )
-    }
-}
 
 @Composable
 fun TranslationSettingsScreen(
     settingsStore: KagiriSettingsStore,
     onTestTranslate: suspend (String) -> Result<String>,
     onBack: () -> Unit,
+    initialSection: String = "provider",
 ) {
     val colors = LocalKagiriColors.current
     val scope = rememberCoroutineScope()
-    var activeTab by remember { mutableStateOf("Provider & API") }
-    val providers = listOf(
-        "google" to "Google Translate",
-        "google_cloud" to "Google Cloud Translation",
-        "google_advance" to "Google Translate Advance",
-        "openai_compatible" to "OpenAI-compatible API",
-    )
-    var selectedProvider by remember {
+    var activeTab by remember(initialSection) {
         mutableStateOf(
-            when (settingsStore.translationProvider.trim().lowercase()) {
-                "cloud", "google_cloud", "google cloud translation" -> "google_cloud"
-                "advance", "google_advance", "google translate advance" -> "google_advance"
-                "openai", "openai_compatible", "llm", "openai-compatible api",
-                "openai-compatible (llm)" -> "openai_compatible"
-                else -> "google"
+            when (initialSection) {
+                "manga" -> "Manga"
+                "prompt" -> "Setup"
+                else -> "Provider & API"
             },
         )
+    }
+    val providers = TranslationProviderOptions.map { it.id to it.label }
+    var selectedProvider by remember {
+        mutableStateOf(normalizeTranslationProvider(settingsStore.translationProvider))
     }
     var sourceLang by remember {
         mutableStateOf(settingsStore.translationSourceLang.trim().ifBlank { "auto" })
@@ -606,34 +404,62 @@ fun TranslationSettingsScreen(
     var apiKeys by remember(selectedProvider) {
         mutableStateOf(settingsStore.translationApiKeysFor(selectedProvider))
     }
-    var showPairEditor by remember { mutableStateOf(false) }
+    var showPairEditor by remember(initialSection) {
+        mutableStateOf(initialSection == "language")
+    }
     var pagesAhead by remember { mutableIntStateOf(settingsStore.pagesAhead) }
     var translationEnabled by remember { mutableStateOf(settingsStore.translationEnabled) }
     var fallbackProvider by remember {
         mutableStateOf(
-            when (settingsStore.translationFallbackProvider.trim().lowercase()) {
-                "google", "google_translate", "gtx" -> "google"
-                "cloud", "google_cloud" -> "google_cloud"
-                "advance", "google_advance" -> "google_advance"
-                "openai", "openai_compatible", "llm" -> "openai_compatible"
-                else -> "off"
-            }.takeUnless { it == selectedProvider } ?: "off",
+            normalizeTranslationFallbackProvider(
+                settingsStore.translationFallbackProvider,
+            ).takeUnless { it == selectedProvider } ?: "off",
         )
     }
-    var endpoint by remember { mutableStateOf(settingsStore.translationEndpoint) }
-    var modelName by remember { mutableStateOf(settingsStore.translationModel) }
-    var fallbackModelList by remember {
+    var endpoint by remember(selectedProvider) {
         mutableStateOf(
-            settingsStore.translationFallbackModels.lineSequence()
+            settingsStore.translationProviderField(selectedProvider, "endpoint"),
+        )
+    }
+    var modelName by remember(selectedProvider) {
+        mutableStateOf(
+            settingsStore.translationProviderField(selectedProvider, "model"),
+        )
+    }
+    var fallbackModelList by remember(selectedProvider) {
+        mutableStateOf(
+            settingsStore.translationProviderField(selectedProvider, "fallback_models")
+                .lineSequence()
                 .map { it.trim() }.filter { it.isNotEmpty() }.take(5).toList(),
         )
     }
-    var responsePath by remember { mutableStateOf(settingsStore.translationResponsePath) }
+    var responsePath by remember(selectedProvider) {
+        mutableStateOf(
+            settingsStore.translationProviderField(selectedProvider, "response_path"),
+        )
+    }
+    var folderId by remember(selectedProvider) {
+        mutableStateOf(
+            settingsStore.translationProviderField(selectedProvider, "folder_id"),
+        )
+    }
+    var formality by remember(selectedProvider) {
+        mutableStateOf(
+            settingsStore.translationProviderField(selectedProvider, "formality"),
+        )
+    }
+    var maxTokens by remember(selectedProvider) {
+        mutableStateOf(
+            settingsStore.translationProviderField(selectedProvider, "max_tokens"),
+        )
+    }
     var deepThinkingLevel by remember { mutableStateOf(settingsStore.deepThinkingLevel) }
     var tuningJson by remember { mutableStateOf(settingsStore.translationTuningJson) }
     var mangaMode by remember { mutableStateOf(settingsStore.mangaTranslationMode) }
     var showDeleteVisionDialog by remember { mutableStateOf(false) }
-    var showPromptOverlay by remember { mutableStateOf(false) }
+    var showPromptOverlay by remember(initialSection) {
+        mutableStateOf(initialSection == "prompt")
+    }
     var promptRowLabel by remember {
         mutableStateOf(
             translationPromptRowLabel(
@@ -868,20 +694,45 @@ fun TranslationSettingsScreen(
                     }
                     item {
                         val testReady = when (selectedProvider) {
-                            "openai_compatible" -> endpoint.isNotBlank() && modelName.isNotBlank()
-                            "google_cloud", "google_advance" -> apiKeys.isNotBlank()
+                            TranslationProviderIds.OPENAI_COMPATIBLE ->
+                                endpoint.isNotBlank() && modelName.isNotBlank()
+                            TranslationProviderIds.OPENAI ->
+                                endpoint.isNotBlank() && modelName.isNotBlank() &&
+                                    apiKeys.isNotBlank()
+                            TranslationProviderIds.GEMINI,
+                            TranslationProviderIds.ANTHROPIC ->
+                                modelName.isNotBlank() && apiKeys.isNotBlank()
+                            TranslationProviderIds.GOOGLE_ADVANCED,
+                            TranslationProviderIds.DEEPL,
+                            TranslationProviderIds.YANDEX_CLOUD ->
+                                apiKeys.isNotBlank()
                             else -> true
                         }
-                        val testTitle = if (selectedProvider == "openai_compatible") {
+                        val testTitle = if (
+                            TranslationProviderOptions.first {
+                                it.id == selectedProvider
+                            }.isLlm
+                        ) {
                             "Test model"
                         } else {
                             "Test provider"
                         }
                         val testHelper = when {
                             isTesting -> "Testing\u2026"
-                            selectedProvider == "openai_compatible" && !testReady ->
-                                "Set the endpoint and model first"
-                            selectedProvider != "google" && !testReady ->
+                            selectedProvider in setOf(
+                                TranslationProviderIds.OPENAI,
+                                TranslationProviderIds.OPENAI_COMPATIBLE,
+                            ) && !testReady ->
+                                "Set the endpoint, model and API key first"
+                            selectedProvider in setOf(
+                                TranslationProviderIds.GEMINI,
+                                TranslationProviderIds.ANTHROPIC,
+                            ) && !testReady ->
+                                "Set the model and API key first"
+                            selectedProvider !in setOf(
+                                TranslationProviderIds.GOOGLE,
+                                TranslationProviderIds.YANDEX_FREE,
+                            ) && !testReady ->
                                 "Set an API key first"
                             else -> "Send a short test translation"
                         }
@@ -892,6 +743,204 @@ fun TranslationSettingsScreen(
                             TranslationCard {
                                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                     when (selectedProvider) {
+
+                                        TranslationProviderIds.OPENAI,
+                                        TranslationProviderIds.GEMINI,
+                                        TranslationProviderIds.ANTHROPIC -> {
+                                            if (selectedProvider == TranslationProviderIds.OPENAI) {
+                                                ProviderField(
+                                                    label = "API endpoint (base URL)",
+                                                    helper = "Official OpenAI API base URL.",
+                                                ) {
+                                                    ProviderTextField(
+                                                        value = endpoint,
+                                                        onValueChange = {
+                                                            endpoint = it
+                                                            settingsStore.setTranslationProviderField(
+                                                                selectedProvider,
+                                                                "endpoint",
+                                                                it,
+                                                            )
+                                                        },
+                                                        placeholder = "https://api.openai.com/v1",
+                                                        keyboardType = KeyboardType.Uri,
+                                                    )
+                                                }
+                                                ProviderDivider()
+                                            }
+                                            ApiKeysField(
+                                                value = apiKeys,
+                                                placeholder = "API key",
+                                                helper = "Your own key. Several keys are rotated " +
+                                                    "round-robin when rate limits are hit.",
+                                                onValueChange = {
+                                                    apiKeys = it
+                                                    settingsStore.setTranslationApiKeysFor(
+                                                        selectedProvider,
+                                                        it,
+                                                    )
+                                                },
+                                            )
+                                            ProviderDivider()
+                                            ProviderField(
+                                                label = "Model name",
+                                                helper = "Required. Use a model ID available " +
+                                                    "to your API key.",
+                                            ) {
+                                                ProviderTextField(
+                                                    value = modelName,
+                                                    onValueChange = {
+                                                        modelName = it
+                                                        settingsStore.setTranslationProviderField(
+                                                            selectedProvider,
+                                                            "model",
+                                                            it,
+                                                        )
+                                                    },
+                                                    placeholder = "Model ID",
+                                                )
+                                            }
+                                            ProviderDivider()
+                                            FallbackModelsField(
+                                                models = fallbackModelList,
+                                                onModelsChange = { models ->
+                                                    fallbackModelList = models
+                                                    settingsStore.setTranslationProviderField(
+                                                        selectedProvider,
+                                                        "fallback_models",
+                                                        models.map { it.trim() }
+                                                            .filter { it.isNotEmpty() }
+                                                            .joinToString("\n"),
+                                                    )
+                                                },
+                                            )
+                                            if (selectedProvider ==
+                                                TranslationProviderIds.ANTHROPIC
+                                            ) {
+                                                ProviderDivider()
+                                                ProviderField(
+                                                    label = "Max output tokens",
+                                                    helper = "Required by the Anthropic " +
+                                                        "Messages API.",
+                                                ) {
+                                                    ProviderTextField(
+                                                        value = maxTokens,
+                                                        onValueChange = {
+                                                            maxTokens = it
+                                                            settingsStore
+                                                                .setTranslationProviderField(
+                                                                    selectedProvider,
+                                                                    "max_tokens",
+                                                                    it,
+                                                                )
+                                                        },
+                                                        placeholder = "4096",
+                                                        keyboardType = KeyboardType.Number,
+                                                    )
+                                                }
+                                            }
+                                            ProviderDivider()
+                                            ProviderField(
+                                                label = "Translation Tuning",
+                                                helper = "Extra JSON merged into the request. " +
+                                                    "Empty = off.",
+                                            ) {
+                                                ProviderTextField(
+                                                    value = tuningJson,
+                                                    onValueChange = {
+                                                        tuningJson = it
+                                                        settingsStore.translationTuningJson = it
+                                                        settingsStore.translationTuning =
+                                                            it.isNotBlank()
+                                                    },
+                                                    placeholder = "{\"temperature\": 0.3}",
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    singleLine = false,
+                                                    minHeight = 58.dp,
+                                                )
+                                            }
+                                        }
+                                        TranslationProviderIds.DEEPL -> {
+                                            ApiKeysField(
+                                                value = apiKeys,
+                                                placeholder = "DeepL API key",
+                                                helper = "Your own DeepL key. Free keys ending " +
+                                                    "in :fx use the Free endpoint automatically.",
+                                                onValueChange = {
+                                                    apiKeys = it
+                                                    settingsStore.setTranslationApiKeysFor(
+                                                        selectedProvider,
+                                                        it,
+                                                    )
+                                                },
+                                            )
+                                            ProviderDivider()
+                                            ProviderDropdown(
+                                                label = "Formality",
+                                                helper = "Applied only when the target " +
+                                                    "language supports it.",
+                                                options = listOf(
+                                                    "" to "Default",
+                                                    "more" to "More formal",
+                                                    "less" to "Less formal",
+                                                    "prefer_more" to "Prefer formal",
+                                                    "prefer_less" to "Prefer informal",
+                                                ),
+                                                selectedKey = formality,
+                                                onSelect = {
+                                                    formality = it
+                                                    settingsStore.setTranslationProviderField(
+                                                        selectedProvider,
+                                                        "formality",
+                                                        it,
+                                                    )
+                                                },
+                                            )
+                                        }
+                                        TranslationProviderIds.YANDEX_CLOUD -> {
+                                            ApiKeysField(
+                                                value = apiKeys,
+                                                placeholder = "Yandex Cloud API key",
+                                                helper = "Your own service-account API key " +
+                                                    "with Translate permission.",
+                                                onValueChange = {
+                                                    apiKeys = it
+                                                    settingsStore.setTranslationApiKeysFor(
+                                                        selectedProvider,
+                                                        it,
+                                                    )
+                                                },
+                                            )
+                                            ProviderDivider()
+                                            ProviderField(
+                                                label = "Folder ID",
+                                                helper = "Optional for a service-account " +
+                                                    "API key; required for some IAM tokens.",
+                                            ) {
+                                                ProviderTextField(
+                                                    value = folderId,
+                                                    onValueChange = {
+                                                        folderId = it
+                                                        settingsStore.setTranslationProviderField(
+                                                            selectedProvider,
+                                                            "folder_id",
+                                                            it,
+                                                        )
+                                                    },
+                                                    placeholder = "Folder ID",
+                                                )
+                                            }
+                                        }
+                                        TranslationProviderIds.YANDEX_FREE -> {
+                                            Text(
+                                                "Experimental unofficial Yandex translation. " +
+                                                    "No API key is needed, but Yandex may " +
+                                                    "block or stop this service at any time.",
+                                                color = colors.onSurfaceVariant,
+                                                fontSize = 12.sp,
+                                                lineHeight = 19.5.sp,
+                                            )
+                                        }
                                         "openai_compatible" -> {
                                             ProviderField(
                                                 label = "API endpoint (base URL)",
@@ -903,7 +952,11 @@ fun TranslationSettingsScreen(
                                                     value = endpoint,
                                                     onValueChange = {
                                                         endpoint = it
-                                                        settingsStore.translationEndpoint = it
+                                                        settingsStore.setTranslationProviderField(
+                                                            selectedProvider,
+                                                            "endpoint",
+                                                            it,
+                                                        )
                                                     },
                                                     placeholder = "https://api.openai.com/v1",
                                                     keyboardType = KeyboardType.Uri,
@@ -928,7 +981,11 @@ fun TranslationSettingsScreen(
                                                     value = modelName,
                                                     onValueChange = {
                                                         modelName = it
-                                                        settingsStore.translationModel = it
+                                                        settingsStore.setTranslationProviderField(
+                                                            selectedProvider,
+                                                            "model",
+                                                            it,
+                                                        )
                                                     },
                                                     placeholder = "deepseek-chat",
                                                 )
@@ -938,10 +995,13 @@ fun TranslationSettingsScreen(
                                                 models = fallbackModelList,
                                                 onModelsChange = { models ->
                                                     fallbackModelList = models
-                                                    settingsStore.translationFallbackModels =
+                                                    settingsStore.setTranslationProviderField(
+                                                        selectedProvider,
+                                                        "fallback_models",
                                                         models.map { it.trim() }
                                                             .filter { it.isNotEmpty() }
-                                                            .joinToString("\n")
+                                                            .joinToString("\n"),
+                                                    )
                                                 },
                                             )
                                             ProviderDivider()
@@ -954,7 +1014,11 @@ fun TranslationSettingsScreen(
                                                     value = responsePath,
                                                     onValueChange = {
                                                         responsePath = it
-                                                        settingsStore.translationResponsePath = it
+                                                        settingsStore.setTranslationProviderField(
+                                                            selectedProvider,
+                                                            "response_path",
+                                                            it,
+                                                        )
                                                     },
                                                     placeholder = "choices[0].message.content",
                                                 )
@@ -1061,26 +1125,18 @@ fun TranslationSettingsScreen(
                                                 )
                                             }
                                         }
-                                        "google_cloud" -> {
-                                            ApiKeysField(
-                                                value = apiKeys,
-                                                placeholder = "AIza...",
-                                                helper = "Your own Google Cloud Translation key. Several keys " +
-                                                    "are rotated round-robin when rate limits are hit.",
-                                                onValueChange = {
-                                                    apiKeys = it
-                                                    settingsStore.setTranslationApiKeysFor(selectedProvider, it)
-                                                },
-                                            )
-                                        }
-                                        "google_advance" -> {
+                                        TranslationProviderIds.GOOGLE_ADVANCED -> {
                                             ApiKeysField(
                                                 value = apiKeys,
                                                 placeholder = "API key",
-                                                helper = "Several keys are rotated round-robin when rate limits are hit.",
+                                                helper = "Your own key. Several keys are rotated " +
+                                                    "round-robin when rate limits are hit.",
                                                 onValueChange = {
                                                     apiKeys = it
-                                                    settingsStore.setTranslationApiKeysFor(selectedProvider, it)
+                                                    settingsStore.setTranslationApiKeysFor(
+                                                        selectedProvider,
+                                                        it,
+                                                    )
                                                 },
                                             )
                                         }
@@ -1277,26 +1333,42 @@ fun TranslationSettingsScreen(
                             }
                         }
                     }
+                    if (BuildConfig.HAS_KAGIRI_VISION) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ProviderSectionTitle(
+                                    title = "Kagiri Vision",
+                                    subtitle = "Downloaded OCR and core engine packages",
+                                )
+                                TranslationCard {
+                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Text(
+                                            "Removing Kagiri Vision deletes the downloaded " +
+                                                "ONNX core engine and OCR packages from this " +
+                                                "device. Translations and glossary terms " +
+                                                "are kept.",
+                                            color = colors.onSurfaceVariant,
+                                            fontSize = 12.sp,
+                                            lineHeight = 18.sp,
+                                        )
+                                        KagiriSecondaryButton(
+                                            text = "Delete Kagiri Vision",
+                                            onClick = { showDeleteVisionDialog = true },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 "Setup" -> {
                     item {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Column(modifier = Modifier.padding(horizontal = 4.dp)) {
-                                Text(
-                                    "Translation prompt",
-                                    color = colors.onSurface,
-                                    fontSize = 15.5.sp,
-                                    lineHeight = 20.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    "Instructions for AI translation providers",
-                                    color = colors.onSurfaceVariant,
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 17.sp,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
-                            }
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ProviderSectionTitle(
+                                title = "Translation prompt",
+                                subtitle = "Instructions for AI translation providers",
+                            )
                             KagiriGlassSurface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(24.dp),
@@ -1342,85 +1414,160 @@ fun TranslationSettingsScreen(
                         }
                     }
                     item {
-                        var timeout by remember { mutableIntStateOf(settingsStore.translationTimeoutSeconds) }
-                        var retries by remember { mutableIntStateOf(settingsStore.translationRetryAttempts) }
-                        var chars by remember { mutableIntStateOf(settingsStore.translationCharsPerRequest) }
-                        var parallel by remember { mutableIntStateOf(settingsStore.translationParallelRequests) }
-                        var template by remember { mutableStateOf(settingsStore.limitTemplate) }
-                        var readingMode by remember { mutableStateOf(settingsStore.readingTranslationMode) }
-                        fun applyTemplate(name: String, t: Int, r: Int, c: Int, par: Int) {
-                            template = name; timeout = t; retries = r; chars = c; parallel = par
-                            settingsStore.limitTemplate = name
-                            settingsStore.translationTimeoutSeconds = t
-                            settingsStore.translationRetryAttempts = r
-                            settingsStore.translationCharsPerRequest = c
-                            settingsStore.translationParallelRequests = par
+                        val limitsStore = remember(settingsStore) {
+                            TranslationLimitsStore(settingsStore)
                         }
-                        KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text("Request limits", color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Text("Batching, retries and concurrency", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                                Text("Request timeout: $timeout s", color = colors.onSurface, fontSize = 14.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(60, 180, 500, 600).forEach { value ->
-                                        FilterPill(label = "${value}s", selected = timeout == value, onClick = { timeout = value; settingsStore.translationTimeoutSeconds = value })
+                        var limits by remember { mutableStateOf(limitsStore.load()) }
+                        var showTemplateDialog by remember { mutableStateOf(false) }
+                        fun updateLimits(updated: TranslationLimits) {
+                            limits = limitsStore.save(updated)
+                        }
+                        val currentTemplate = TranslationLimitTemplate.matching(limits)
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ProviderSectionTitle(
+                                title = "Advanced limits",
+                                subtitle = "Applies to every translation request",
+                            )
+                            TranslationCard(contentPadding = PaddingValues(0.dp)) {
+                                Column {
+                                    LimitSliderRow(
+                                        title = "Request timeout",
+                                        description = "Seconds before a request is " +
+                                            "cancelled. Default: 180",
+                                        valueText = "${limits.timeoutSeconds} s",
+                                        value = limits.timeoutSeconds.toFloat(),
+                                        range = TranslationLimits.MIN_TIMEOUT_SECONDS
+                                            .toFloat()..TranslationLimits
+                                            .MAX_TIMEOUT_SECONDS.toFloat(),
+                                        steps = 56,
+                                        onChange = { raw ->
+                                            updateLimits(
+                                                limits.copy(
+                                                    timeoutSeconds = TranslationLimits
+                                                        .snapTimeoutSeconds(raw.toInt()),
+                                                ),
+                                            )
+                                        },
+                                    )
+                                    ProviderDivider(
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                    LimitSliderRow(
+                                        title = "Retry attempts",
+                                        description = "Attempts per request when the " +
+                                            "service fails. Default: 6",
+                                        valueText = limits.retryAttempts.toString(),
+                                        value = limits.retryAttempts.toFloat(),
+                                        range = TranslationLimits.MIN_RETRY_ATTEMPTS
+                                            .toFloat()..TranslationLimits
+                                            .MAX_RETRY_ATTEMPTS.toFloat(),
+                                        steps = 8,
+                                        onChange = { raw ->
+                                            updateLimits(
+                                                limits.copy(
+                                                    retryAttempts = raw.toInt(),
+                                                ),
+                                            )
+                                        },
+                                    )
+                                    ProviderDivider(
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                    LimitSliderRow(
+                                        title = "Characters per request",
+                                        description = "Auto derives the limit from " +
+                                            "the model or endpoint. Default: Auto",
+                                        valueText = if (limits.charsPerRequest == 0) {
+                                            "Auto"
+                                        } else {
+                                            limits.charsPerRequest.toString()
+                                        },
+                                        value = limits.charsPerRequest.toFloat(),
+                                        range = 0f..TranslationLimits
+                                            .MAX_CHARS_PER_REQUEST.toFloat(),
+                                        steps = 49,
+                                        onChange = { raw ->
+                                            updateLimits(
+                                                limits.copy(
+                                                    charsPerRequest = TranslationLimits
+                                                        .snapCharsPerRequest(raw.toInt()),
+                                                ),
+                                            )
+                                        },
+                                    )
+                                    ProviderDivider(
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                    LimitSliderRow(
+                                        title = "Parallel requests",
+                                        description = "Chunks translated at once.",
+                                        valueText = limits.parallelRequests.toString(),
+                                        value = limits.parallelRequests.toFloat(),
+                                        range = TranslationLimits.MIN_PARALLEL_REQUESTS
+                                            .toFloat()..TranslationLimits
+                                            .MAX_PARALLEL_REQUESTS.toFloat(),
+                                        steps = 30,
+                                        onChange = { raw ->
+                                            updateLimits(
+                                                limits.copy(
+                                                    parallelRequests = raw.toInt(),
+                                                ),
+                                            )
+                                        },
+                                    )
+                                    ProviderDivider(
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    ) {
+                                        FilterPill(
+                                            label = "Limit Template",
+                                            selected = false,
+                                            icon = KagiriIcons.SlidersHorizontal,
+                                            onClick = { showTemplateDialog = true },
+                                        )
+                                        Spacer(Modifier.weight(1f))
+                                        Text(
+                                            text = currentTemplate?.label ?: "Custom",
+                                            color = colors.onSurfaceVariant,
+                                            fontSize = 13.5.sp,
+                                        )
                                     }
                                 }
-                                Text("Retry attempts: $retries", color = colors.onSurface, fontSize = 14.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(1, 4, 6, 10).forEach { value ->
-                                        FilterPill(label = "$value", selected = retries == value, onClick = { retries = value; settingsStore.translationRetryAttempts = value })
-                                    }
-                                }
-                                Text("Characters per request: ${if (chars == 0) "Auto" else chars}", color = colors.onSurface, fontSize = 14.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(0, 1000, 3000).forEach { value ->
-                                        FilterPill(label = if (value == 0) "Auto" else "$value", selected = chars == value, onClick = { chars = value; settingsStore.translationCharsPerRequest = value })
-                                    }
-                                }
-                                Text("Parallel requests: $parallel", color = colors.onSurface, fontSize = 14.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(1, 2, 3, 4).forEach { value ->
-                                        FilterPill(label = "$value", selected = parallel == value, onClick = { parallel = value; settingsStore.translationParallelRequests = value })
-                                    }
-                                }
-                                Text("Limit Template", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                Text("Choose a preset for timeout, retries, batch size and concurrency", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(
-                                        Triple("Default", "180s \u00b7 6 retries \u00b7 Auto \u00b7 2 parallel", listOf(180, 6, 0, 2)),
-                                        Triple("OpenRouter", "500s \u00b7 4 retries \u00b7 1000 chars \u00b7 2 parallel", listOf(500, 4, 1000, 2)),
-                                        Triple("Gemini", "180s \u00b7 6 retries \u00b7 3000 chars \u00b7 3 parallel", listOf(180, 6, 3000, 3)),
-                                        Triple("Paid API", "180s \u00b7 6 retries \u00b7 3000 chars \u00b7 4 parallel", listOf(180, 6, 3000, 4)),
-                                        Triple("Slower FREE API", "600s \u00b7 4 retries \u00b7 1000 chars \u00b7 1 parallel", listOf(600, 4, 1000, 1)),
-                                    ).forEach { (name, desc, values) ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                                                .background(if (template == name) colors.secondaryContainer.copy(alpha = 0.65f) else Color.Transparent)
-                                                .border(0.75.dp, if (template == name) colors.activeBorder else colors.glassBorder, RoundedCornerShape(14.dp))
-                                                .clickable { applyTemplate(name, values[0], values[1], values[2], values[3]) }
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(name, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                                Text(desc, color = colors.onSurfaceVariant, fontSize = 11.sp)
-                                            }
-                                            if (template == name) Icon(KagiriIcons.Check, contentDescription = "Selected", tint = colors.cyan, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                }
-                                Text("Translation while reading", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf("off" to "Off", "translation_first" to "Translation first", "original_first" to "Original first").forEach { (value, label) ->
-                                        FilterPill(label = label, selected = readingMode == value, onClick = { readingMode = value; settingsStore.readingTranslationMode = value })
-                                    }
-                                }
-                                KagiriSecondaryButton(
-                                    text = "Delete Kagiri Vision",
-                                    onClick = { showDeleteVisionDialog = true },
-                                    modifier = Modifier.fillMaxWidth(),
+                            }
+                        }
+                        if (showTemplateDialog) {
+                            LimitTemplateDialog(
+                                current = currentTemplate,
+                                onClose = { showTemplateDialog = false },
+                                onApply = { template ->
+                                    updateLimits(template.limits)
+                                    showTemplateDialog = false
+                                },
+                            )
+                        }
+                    }
+                    item {
+                        var readingMode by remember {
+                            mutableStateOf(settingsStore.readingTranslationMode)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ProviderSectionTitle(
+                                title = "Translation while reading",
+                                subtitle = "Show the translation together with " +
+                                    "the original and choose which text comes first",
+                            )
+                            TranslationCard {
+                                ReadingTranslationSegmented(
+                                    selected = readingMode,
+                                    onSelect = { mode ->
+                                        readingMode = mode
+                                        settingsStore.readingTranslationMode = mode
+                                    },
                                 )
                             }
                         }
@@ -1453,6 +1600,7 @@ fun TranslationSettingsScreen(
                             }
                         modelManifest = null
                         modelStatuses = emptyList()
+                        modelMessage = "Kagiri Vision models deleted."
                     }
                     showDeleteVisionDialog = false
                 }) { Text("Delete") }
@@ -2703,6 +2851,213 @@ private fun TranslationSegmentedTabs(
                         color = if (isSelected) Color(0xFFF5F7FF) else colors.onSurfaceVariant,
                         fontSize = 12.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun LimitSliderRow(
+    title: String,
+    description: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    onChange: (Float) -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                color = colors.onSurface,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                valueText,
+                color = colors.onSurfaceVariant,
+                fontSize = 13.sp,
+            )
+        }
+        Text(
+            description,
+            color = colors.onSurfaceVariant,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = range,
+            steps = steps,
+            colors = SliderDefaults.colors(
+                thumbColor = Color(0xFFF5F7FF),
+                activeTrackColor = colors.indigo,
+                inactiveTrackColor = colors.glassBorder,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+// Preset selector: single-select chips, nothing is written until APPLY.
+// A Custom current state starts with no chip selected.
+@Composable
+private fun LimitTemplateDialog(
+    current: TranslationLimitTemplate?,
+    onClose: () -> Unit,
+    onApply: (TranslationLimitTemplate) -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    var selected by remember(current) { mutableStateOf(current) }
+    KagiriGlassDialogOverlay(onDismiss = onClose, horizontalPadding = 20.dp, maxWidth = 350.dp) {
+        KagiriGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            contentPadding = PaddingValues(20.dp),
+            borderWidth = 1.dp,
+            blurSource = KagiriBlurSource.CONTENT,
+            blurRadius = 24.dp,
+            tintAlpha = 0.52f,
+            frostingAlphaFactor = 0.25f,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Limit Template",
+                        color = colors.onSurface,
+                        fontSize = 17.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "Select a preset to update Request timeout, Retry " +
+                            "attempts, Characters per request, and Parallel requests.",
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TranslationLimitTemplate.entries.forEach { template ->
+                        FilterPill(
+                            label = template.label,
+                            selected = selected == template,
+                            filledWhenSelected = true,
+                            onClick = { selected = template },
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onClose) {
+                        Text("Cancel", color = colors.onSurfaceVariant)
+                    }
+                    TextButton(
+                        onClick = { selected?.let(onApply) },
+                        enabled = selected != null,
+                    ) {
+                        Text(
+                            "APPLY",
+                            color = if (selected != null) {
+                                colors.cyan
+                            } else {
+                                colors.onSurfaceVariant.copy(alpha = 0.5f)
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadingTranslationSegmented(
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    val options = listOf(
+        "off" to "Off",
+        "translation_first" to "Translation first",
+        "original_first" to "Original first",
+    )
+    KagiriGlassSurface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(999.dp),
+        contentPadding = PaddingValues(4.dp),
+        borderWidth = 1.dp,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            options.forEach { (value, label) ->
+                val isSelected = value == selected ||
+                    (value == "off" && selected !in options.map { it.first })
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (isSelected) {
+                                providerGradient(colors)
+                            } else {
+                                Brush.horizontalGradient(
+                                    listOf(Color.Transparent, Color.Transparent),
+                                )
+                            },
+                        )
+                        .border(
+                            1.dp,
+                            if (isSelected) {
+                                colors.cyan.copy(alpha = 0.3f)
+                            } else {
+                                Color.Transparent
+                            },
+                            RoundedCornerShape(999.dp),
+                        )
+                        .clickable { onSelect(value) }
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        color = if (isSelected) {
+                            Color(0xFFF5F7FF)
+                        } else {
+                            colors.onSurfaceVariant
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = if (isSelected) {
+                            FontWeight.SemiBold
+                        } else {
+                            FontWeight.Medium
+                        },
                         maxLines = 1,
                     )
                 }

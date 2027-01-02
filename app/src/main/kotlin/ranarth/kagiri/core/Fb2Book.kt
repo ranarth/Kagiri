@@ -74,11 +74,18 @@ object Fb2Parser {
             ?.takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif") }
             ?.replace("jpeg", "jpg")
 
+        val binaries = document.select("binary").mapNotNull { binary ->
+            val id = binary.attr("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val encoded = binary.text().replace(Regex("\\s+"), "")
+                .takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val type = binary.attr("content-type").ifBlank { "image/jpeg" }
+            id to "data:$type;base64,$encoded"
+        }.toMap()
         val chapters = mutableListOf<Fb2Chapter>()
         document.select("body").forEach { body ->
             val topSections = body.children().filter { it.tagName() == "section" }
             if (topSections.isEmpty()) {
-                val html = bodyHtml(body)
+                val html = bodyHtml(body, binaries)
                 if (html.isNotBlank()) {
                     chapters += Fb2Chapter(
                         title = title ?: "Chapter 1",
@@ -87,7 +94,7 @@ object Fb2Parser {
                     )
                 }
             } else {
-                topSections.forEach { section -> collectSection(section, chapters) }
+                topSections.forEach { section -> collectSection(section, chapters, binaries) }
             }
         }
         Fb2Book(
@@ -102,9 +109,13 @@ object Fb2Parser {
         )
     }.getOrNull()
 
-    private fun collectSection(section: Element, chapters: MutableList<Fb2Chapter>) {
+    private fun collectSection(
+        section: Element,
+        chapters: MutableList<Fb2Chapter>,
+        binaries: Map<String, String>,
+    ) {
         val childSections = section.children().filter { it.tagName() == "section" }
-        val ownHtml = bodyHtml(section)
+        val ownHtml = bodyHtml(section, binaries)
         if (childSections.isEmpty() || ownHtml.isNotBlank()) {
             if (ownHtml.isNotBlank() || childSections.isEmpty()) {
                 val html = ownHtml.ifBlank { "<p></p>" }
@@ -115,7 +126,7 @@ object Fb2Parser {
                 )
             }
         }
-        childSections.forEach { collectSection(it, chapters) }
+        childSections.forEach { collectSection(it, chapters, binaries) }
     }
 
     private fun sectionTitle(section: Element): String? =
@@ -124,16 +135,43 @@ object Fb2Parser {
             ?.trim()
             ?.takeIf { it.isNotBlank() }
 
-    private fun bodyHtml(container: Element): String {
+    private fun bodyHtml(
+        container: Element,
+        binaries: Map<String, String>,
+    ): String {
         val blocks = mutableListOf<String>()
+        fun imageBlock(element: Element) {
+            val id = element.attr("l:href").ifBlank { element.attr("xlink:href") }
+                .ifBlank { element.attr("href") }.removePrefix("#")
+            binaries[id]?.let { dataUri ->
+                blocks += "<p><img src=\"$dataUri\" alt=\"\"></p>"
+            }
+        }
         container.children().forEach { child ->
             when (child.tagName()) {
-                "section", "title", "image", "epigraph" -> Unit
+                "section", "title" -> Unit
+                "image" -> imageBlock(child)
+                "epigraph" -> {
+                    child.select("p").forEach { line ->
+                        val text = line.text().trim()
+                        if (text.isNotBlank()) blocks += "<p>${escapeHtml(text)}</p>"
+                    }
+                    child.select("image").forEach(::imageBlock)
+                }
                 "p", "subtitle", "text-author" -> {
+                    val tag = if (child.tagName() == "subtitle") "h3" else "p"
+                    var emittedImage = false
+                    child.childNodes().forEach { node ->
+                        if (node is Element && node.tagName() == "image") {
+                            imageBlock(node)
+                            emittedImage = true
+                        }
+                    }
                     val text = child.text().trim()
                     if (text.isNotBlank()) {
-                        val tag = if (child.tagName() == "subtitle") "h3" else "p"
                         blocks += "<$tag>${escapeHtml(text)}</$tag>"
+                    } else if (!emittedImage) {
+                        child.select("image").forEach(::imageBlock)
                     }
                 }
                 "poem", "cite" -> {
@@ -141,9 +179,11 @@ object Fb2Parser {
                         val text = line.text().trim()
                         if (text.isNotBlank()) blocks += "<p>${escapeHtml(text)}</p>"
                     }
+                    child.select("image").forEach(::imageBlock)
                 }
                 "empty-line" -> Unit
                 else -> {
+                    child.select("image").forEach(::imageBlock)
                     val text = child.text().trim()
                     if (text.isNotBlank()) blocks += "<p>${escapeHtml(text)}</p>"
                 }

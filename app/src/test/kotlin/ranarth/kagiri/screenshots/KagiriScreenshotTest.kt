@@ -16,6 +16,9 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertDoesNotExist
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.longClick
@@ -260,6 +263,38 @@ class KagiriScreenshotTest {
         capture("finder_fixture_light", KagiriThemeMode.FROSTED_LIGHT, showNav = true, activeTab = KagiriTab.FINDER) { Finder(true) }
 
     @Test
+    fun finderStitchLayoutHasNoGlobalSearchPill() {
+        composeRule.setContent {
+            KagiriTheme(themeMode = KagiriThemeMode.FROSTED_DARK, glassBlurMode = GlassBlurMode.ON) {
+                CompositionLocalProvider(LocalKagiriStrings provides EnglishStrings) {
+                    KagiriAmbientBackdrop {
+                        KagiriContentHazeSource(modifier = Modifier.fillMaxSize()) {
+                            FinderScreen(
+                                installedCatalog = ScreenshotFixtures.sources,
+                                savedCounts = ScreenshotFixtures.savedCounts,
+                                spotlightBooks = ScreenshotFixtures.books,
+                                pinnedSourceIds = setOf("komiku"),
+                                onTogglePin = {},
+                                onOpenExtensions = {},
+                                onOpenBook = {},
+                                onGlobalSearch = { _, _ ->
+                                    Result.success(ranarth.kagiri.sourceapi.PagedResult(emptyList(), false))
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Search all installed sources").assertDoesNotExist()
+        composeRule.onNodeWithText("Pinned Sources").assertExists()
+        composeRule.onNodeWithText("Spotlight Picks").assertExists()
+        composeRule.onNodeWithText("Source Directory").assertExists()
+        composeRule.onNodeWithText("More \u25be").assertExists()
+    }
+
+    @Test
     fun settingsDark() =
         capture("settings_dark", KagiriThemeMode.FROSTED_DARK, showNav = true, activeTab = KagiriTab.SETTINGS) { Settings() }
 
@@ -326,7 +361,10 @@ class KagiriScreenshotTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Manga translator").assertExists()
         composeRule.onNodeWithText("Export to CBZ").assertExists()
-        composeRule.onNodeWithText("Export to EPUB").assertExists()
+        composeRule.onNodeWithText("Export to EPUB").assertDoesNotExist()
+        composeRule.onNodeWithText("Download unread").assertDoesNotExist()
+        composeRule.onNodeWithText("Mark all as read").assertDoesNotExist()
+        composeRule.onNodeWithText("Mark all as unread").assertDoesNotExist()
         composeRule.onNodeWithText("Glossary").assertExists()
         composeRule.onNodeWithText("Migrate book").assertExists()
         captureScreenRoboImage("book_detail_options_open_dark.png")
@@ -469,8 +507,13 @@ class KagiriScreenshotTest {
             }
         }
         composeRule.waitForIdle()
+        composeRule.onNodeWithText("Add to library").assertExists()
         composeRule.onNodeWithText("Select").performScrollTo().performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithText("Apply").assertIsNotEnabled()
+        composeRule.onNodeWithText("Mark read").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Apply").assertIsEnabled()
         captureScreenRoboImage("select_chapters_overlay_dark.png")
     }
 
@@ -726,7 +769,7 @@ class KagiriScreenshotTest {
         composeRule.onNodeWithText("TTS").assertExists()
         composeRule.onNodeWithText("Translation").assertExists()
         composeRule.onNodeWithText("Style").assertExists()
-        composeRule.onNodeWithText("Settings").assertExists()
+        composeRule.onNodeWithText("More").assertExists()
         composeRule.onNodeWithContentDescription("Chapter list")
             .performTouchInput { longClick() }
         composeRule.waitForIdle()

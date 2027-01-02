@@ -106,6 +106,7 @@ import ranarth.kagiri.ui.components.KagiriIcons
 import ranarth.kagiri.ui.components.KagiriLogo
 import ranarth.kagiri.ui.components.KagiriPrimaryButton
 import ranarth.kagiri.ui.theme.KagiriDimens
+import ranarth.kagiri.ui.theme.KagiriBodyFontFamily
 import ranarth.kagiri.ui.theme.KagiriDisplayFontFamily
 import ranarth.kagiri.ui.theme.KagiriMonoFontFamily
 import ranarth.kagiri.ui.theme.LocalKagiriColors
@@ -2084,122 +2085,151 @@ fun FinderScreen(
         contentPadding = PaddingValues(
             start = KagiriDimens.PageMargin,
             end = KagiriDimens.PageMargin,
-            top = 12.dp,
-            bottom = 120.dp,
+            top = 0.dp,
+            bottom = 112.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item {
-            Text(strings.finder, color = colors.onSurface, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text(strings.findHint, color = colors.onSurfaceVariant) },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { runGlobalSearch() }),
-                leadingIcon = { Icon(KagiriIcons.Search, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
-                trailingIcon = {
-                    Icon(
-                        KagiriIcons.Link,
-                        contentDescription = strings.manageExtensions,
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clickable(onClick = onOpenExtensions),
-                    )
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(24.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.cyan.copy(alpha = 0.6f),
-                    unfocusedBorderColor = colors.glassBorder,
-                    focusedTextColor = colors.onSurface,
-                    unfocusedTextColor = colors.onSurface,
-                    focusedContainerColor = colors.glassSurface,
-                    unfocusedContainerColor = colors.glassSurface,
-                ),
-                modifier = Modifier.fillMaxWidth(),
+            Text(
+                strings.finder,
+                color = colors.onSurface,
+                fontFamily = KagiriDisplayFontFamily,
+                fontSize = 24.sp,
+                lineHeight = 30.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
             )
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(colors.glassSurface)
-                    .border(0.75.dp, colors.glassBorder, RoundedCornerShape(24.dp))
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                listOf("All", "Manga", "Novel").forEach { label ->
-                    val selected = type == label
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .clip(CircleShape)
+                        .background(colors.glassSurface.copy(alpha = 0.65f))
+                        .border(1.dp, colors.glassBorder, CircleShape)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        KagiriIcons.Search,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (query.isEmpty()) {
+                            Text(
+                                strings.findHint,
+                                color = colors.onSurfaceVariant,
+                                fontFamily = KagiriBodyFontFamily,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                color = colors.onSurface,
+                                fontFamily = KagiriBodyFontFamily,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                            ),
+                            cursorBrush = SolidColor(colors.cyan),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { runGlobalSearch() }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(
-                                if (selected) {
-                                    Brush.horizontalGradient(listOf(colors.indigo, colors.primary))
-                                } else {
-                                    Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-                                },
-                            )
-                            .clickable { type = label }
-                            .padding(vertical = 9.dp),
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenExtensions),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            when (label) {
-                                "All" -> strings.all
-                                "Novel" -> strings.novel
-                                else -> strings.manga
-                            },
-                            color = if (selected) Color(0xFFF5F7FF) else colors.onSurfaceVariant,
-                            fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        Icon(
+                            KagiriIcons.Link,
+                            contentDescription = strings.manageExtensions,
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
                         )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .clip(CircleShape)
+                        .background(colors.glassSurface.copy(alpha = 0.65f))
+                        .border(1.dp, colors.glassBorder, CircleShape)
+                        .padding(4.dp),
+                ) {
+                    listOf("All", "Manga", "Novel").forEach { label ->
+                        val selected = type == label
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .background(if (selected) colors.primary else Color.Transparent)
+                                .clickable { type = label },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                when (label) {
+                                    "All" -> strings.all
+                                    "Novel" -> strings.novel
+                                    else -> strings.manga
+                                },
+                                color = if (selected) Color(0xFFF5F7FF) else colors.onSurfaceVariant,
+                                fontFamily = KagiriBodyFontFamily,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
                     }
                 }
             }
         }
 
-        if (onGlobalSearch != null && installedCatalog.isNotEmpty()) {
+        if (globalQuery != null) {
             item {
-                if (globalQuery == null) {
-                    KagiriPrimaryButton(
-                        text = strings.searchAllSources,
-                        onClick = { runGlobalSearch() },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = query.isNotBlank() && !globalSearching,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(strings.globalSearchHint, color = colors.onSurfaceVariant, fontSize = 11.sp)
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(strings.globalSearch, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "\u201c${globalQuery.orEmpty()}\u201d \u00b7 ${globalTargets.size} ${strings.source}",
-                                color = colors.onSurfaceVariant,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        FilterPill(
-                            label = strings.clearSearch,
-                            selected = false,
-                            onClick = {
-                                globalQuery = null
-                                globalResults = emptyList()
-                                globalErrors = emptyMap()
-                            },
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(strings.globalSearch, color = colors.onSurface, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "\u201c${globalQuery.orEmpty()}\u201d \u00b7 ${globalTargets.size} ${strings.source}",
+                            color = colors.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            lineHeight = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    FilterPill(
+                        label = strings.clearSearch,
+                        selected = false,
+                        height = 24.dp,
+                        onClick = {
+                            globalQuery = null
+                            globalResults = emptyList()
+                            globalErrors = emptyMap()
+                        },
+                    )
                 }
             }
         }
@@ -2307,8 +2337,8 @@ fun FinderScreen(
         } else {
         if (installedCatalog.isNotEmpty()) {
             item {
-                Text(strings.pinnedSources, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(10.dp))
+                Text(strings.pinnedSources, color = colors.onSurface, fontFamily = KagiriDisplayFontFamily, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(12.dp))
                 if (pinned.isEmpty()) {
                     Text(
                         strings.pinnedHint,
@@ -2316,33 +2346,38 @@ fun FinderScreen(
                         fontSize = 12.sp,
                     )
                 } else {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(pinned, key = { "pinned-${it.id}" }) { src ->
                             Column(
                                 modifier = Modifier
-                                    .width(62.dp)
-                                    .clickable { onBrowseSource(src) },
+                                    .width(64.dp)
+                                    .combinedClickable(
+                                        onClick = { onBrowseSource(src) },
+                                        onLongClick = { onTogglePin(src.id) },
+                                    ),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                val (sourceIcon, sourceTint) = finderSourceIcon(src, colors)
                                 Box(
                                     modifier = Modifier
                                         .size(56.dp)
                                         .clip(RoundedCornerShape(16.dp))
-                                        .background(Brush.linearGradient(listOf(colors.secondaryContainer, colors.primary)))
+                                        .background(colors.glassSurface.copy(alpha = 0.65f))
                                         .border(
-                                            width = if (selectedSourceId == src.id) 1.5.dp else 0.75.dp,
-                                            color = if (selectedSourceId == src.id) colors.cyan else colors.glassBorder,
+                                            width = 1.dp,
+                                            color = if (selectedSourceId == src.id) colors.cyan.copy(alpha = 0.4f) else colors.glassBorder,
                                             shape = RoundedCornerShape(16.dp),
                                         ),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(src.name.take(1), color = Color(0xFFF5F7FF), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                                    Icon(sourceIcon, contentDescription = null, tint = sourceTint, modifier = Modifier.size(24.dp))
                                 }
                                 Text(
                                     src.name,
-                                    color = colors.onSurfaceVariant,
-                                    fontSize = 11.sp,
+                                    color = colors.onSurface,
+                                    fontSize = 12.sp,
+                                    lineHeight = 14.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center,
@@ -2356,14 +2391,14 @@ fun FinderScreen(
 
         if (spotlightBooks.isNotEmpty()) {
             item {
-                Text(strings.spotlightPicks, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(10.dp))
+                Text(strings.spotlightPicks, color = colors.onSurface, fontFamily = KagiriDisplayFontFamily, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(12.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(spotlightBooks.take(6), key = { "spotlight-${it.id}" }) { book ->
                         Box(
                             modifier = Modifier
-                                .width(272.dp)
-                                .height(156.dp)
+                                .width(288.dp)
+                                .aspectRatio(16f / 10f)
                                 .clip(RoundedCornerShape(16.dp))
                                 .clickable { onOpenBook(book.id) },
                         ) {
@@ -2382,23 +2417,29 @@ fun FinderScreen(
                                         ),
                                     ),
                             )
-                            Column(
+                            Row(
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(book.title, color = Color(0xFFF5F7FF), fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(if (book.isLightNovel) strings.novel else strings.manga, color = colors.cyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(Color(0x66000000))
-                                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                                    ) {
-                                        Text(book.source, color = Color(0xFFF5F7FF), fontSize = 10.sp)
-                                    }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(book.title, color = Color(0xFFF5F7FF), fontFamily = KagiriDisplayFontFamily, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(if (book.isLightNovel) strings.novel else strings.manga, color = colors.cyan, fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF0A0E1B).copy(alpha = 0.8f))
+                                        .border(1.dp, colors.glassBorder, CircleShape)
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text(book.source, color = Color(0xFFF5F7FF), fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                                 }
                             }
                         }
@@ -2413,38 +2454,40 @@ fun FinderScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(strings.sourceDirectory, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(strings.sourceDirectory, color = colors.onSurface, fontFamily = KagiriDisplayFontFamily, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(colors.secondaryContainer)
-                        .border(0.75.dp, colors.activeBorder, CircleShape)
+                        .background(colors.glassSurface.copy(alpha = 0.65f))
+                        .border(1.dp, colors.glassBorder, CircleShape)
                         .clickable(onClick = onOpenExtensions)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(KagiriIcons.Extensions, contentDescription = null, tint = colors.cyan, modifier = Modifier.size(14.dp))
-                        Text(strings.extensions, color = colors.cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(strings.extensions, color = colors.cyan, fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(primaryLangs) { code ->
-                    FilterPill(label = code, selected = lang == code, onClick = { lang = code })
+                    FilterPill(label = code, selected = lang == code, filledWhenSelected = true, height = 24.dp, onClick = { lang = code })
                 }
-                if (extraLangs.isNotEmpty()) {
+                if (true) {
                     item {
                         FilterPill(
                             label = if (showMoreLangs) strings.less else "${strings.more} \u25be",
                             selected = lang in extraLangs,
+                            filledWhenSelected = true,
+                            height = 24.dp,
                             onClick = { showMoreLangs = !showMoreLangs },
                         )
                     }
                 }
                 if (showMoreLangs) {
                     items(extraLangs) { code ->
-                        FilterPill(label = code, selected = lang == code, onClick = { lang = code })
+                        FilterPill(label = code, selected = lang == code, filledWhenSelected = true, height = 24.dp, onClick = { lang = code })
                     }
                 }
             }
@@ -2456,10 +2499,8 @@ fun FinderScreen(
                     fontSize = 11.sp,
                 )
             }
-        }
-
-        if (installedCatalog.isEmpty()) {
-            item {
+            Spacer(Modifier.height(12.dp))
+            if (installedCatalog.isEmpty()) {
                 KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -2477,70 +2518,115 @@ fun FinderScreen(
                         KagiriPrimaryButton(text = strings.extensions, onClick = onOpenExtensions)
                     }
                 }
-            }
-        } else if (sources.isEmpty()) {
-            item {
-                Text(strings.noSourcesMatch, color = colors.onSurfaceVariant, fontSize = 12.sp)
-            }
-        }
-
-        items(sources.chunked(2), key = { row -> row.joinToString { it.id } }) { row ->
+            } else if (sources.isEmpty()) {
+                Text(strings.noSourcesMatch, color = colors.onSurfaceVariant, fontSize = 12.sp, lineHeight = 14.sp)
+            } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                sources.chunked(2).forEach { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 row.forEach { src ->
                     val saved = savedCounts[src.id] ?: 0
+                    val (sourceIcon, sourceTint) = finderSourceIcon(src, colors)
                     KagiriGlassSurface(
                         modifier = Modifier
                             .weight(1f)
+                            .height(116.dp)
                             .combinedClickable(
                                 onClick = { onBrowseSource(src) },
                                 onLongClick = { onTogglePin(src.id) },
                             ),
-                        contentPadding = PaddingValues(14.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(12.dp),
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = Alignment.Top,
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .size(36.dp)
-                                        .clip(RoundedCornerShape(11.dp))
-                                        .background(Brush.linearGradient(listOf(colors.secondaryContainer, colors.primary))),
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(sourceTint.copy(alpha = 0.15f)),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(src.name.take(1), color = Color(0xFFF5F7FF), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                    Icon(sourceIcon, contentDescription = null, tint = sourceTint, modifier = Modifier.size(16.dp))
                                 }
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(colors.glassSurface)
-                                        .border(0.75.dp, colors.glassBorder, CircleShape)
-                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        .background(colors.onSurface.copy(alpha = 0.10f))
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
-                                    Text(sourceLanguageLabel(src.language), color = colors.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        sourceLanguageLabel(src.language),
+                                        color = colors.onSurfaceVariant,
+                                        fontFamily = KagiriMonoFontFamily,
+                                        fontSize = 12.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
                                 }
                             }
-                            Text(src.name, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                "${sourceContentTypeLabel(src.contentType)} \u00b7 $saved ${strings.saved}",
-                                color = colors.onSurfaceVariant,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                            )
-                            if (src.id in pinnedSourceIds) {
-                                Text(strings.pinned, color = colors.cyan, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            Column {
+                                Text(
+                                    src.name,
+                                    color = colors.onSurface,
+                                    fontFamily = KagiriDisplayFontFamily,
+                                    fontSize = 14.sp,
+                                    lineHeight = 18.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${sourceContentTypeLabel(src.contentType)} \u00b7 $saved ${strings.saved}",
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    lineHeight = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }
                 }
                 if (row.size == 1) Spacer(Modifier.weight(1f))
             }
+                }
+            }
         }
+        }
+    }
+}
+
+private fun finderSourceIcon(
+    entry: SourceCatalogEntry,
+    colors: ranarth.kagiri.ui.theme.KagiriColors,
+): Pair<androidx.compose.ui.graphics.vector.ImageVector, Color> {
+    val key = "${entry.id} ${entry.name} ${entry.icon}".lowercase()
+    return when {
+        "local" in key || "vault" in key -> KagiriIcons.Folder to colors.cyan
+        "shinigami" in key || "ghost" in key -> KagiriIcons.Ghost to Color(0xFFFFB780)
+        "asura" in key || "sword" in key -> KagiriIcons.Swords to colors.indigo
+        "kiryuu" in key || "flame" in key -> KagiriIcons.Flame to colors.cyan
+        "chikari" in key || "sparkle" in key -> KagiriIcons.Sparkles to colors.onSurface
+        "opds" in key || "rss" in key -> KagiriIcons.Rss to colors.cyan
+        "syosetsu" in key || "feather" in key -> KagiriIcons.Feather to colors.onSurface
+        else -> when (entry.id.hashCode().mod(6)) {
+            0 -> KagiriIcons.Flame to colors.cyan
+            1 -> KagiriIcons.Swords to colors.indigo
+            2 -> KagiriIcons.Ghost to Color(0xFFFFB780)
+            3 -> KagiriIcons.Feather to colors.onSurface
+            4 -> KagiriIcons.Sparkles to colors.cyan
+            else -> KagiriIcons.BookOpen to colors.indigo
         }
     }
 }
@@ -2556,6 +2642,7 @@ fun SettingsScreen(
     glossarySubtitle: String,
     networkSubtitle: String,
     storageSubtitle: String,
+    backupSubtitle: String,
     aboutSubtitle: String,
     onOpenAppearance: () -> Unit,
     onOpenLibrarySettings: () -> Unit,
@@ -2567,6 +2654,7 @@ fun SettingsScreen(
     onOpenGlossary: () -> Unit,
     onOpenNetwork: () -> Unit,
     onOpenDataStorage: () -> Unit,
+    onOpenBackup: () -> Unit,
     onOpenAbout: () -> Unit,
 ) {
     val colors = LocalKagiriColors.current
@@ -2629,6 +2717,8 @@ fun SettingsScreen(
                     SettingsNavRow(strings.network, networkSubtitle, KagiriIcons.Globe, onOpenNetwork)
                     SettingsDivider()
                     SettingsNavRow(strings.dataAndStorage, storageSubtitle, KagiriIcons.Database, onOpenDataStorage)
+                    SettingsDivider()
+                    SettingsNavRow("Backup", backupSubtitle, KagiriIcons.Download, onOpenBackup)
                     SettingsDivider()
                     SettingsNavRow(strings.about, aboutSubtitle, KagiriIcons.Info, onOpenAbout)
                 }
@@ -3141,10 +3231,18 @@ fun ManageExtensionsScreen(
     val filtersActive = lang != "All" || typeFilter != "All"
 
     Column(modifier = Modifier.fillMaxSize()) {
+        KagiriGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(0.dp),
+            contentPadding = PaddingValues(0.dp),
+            borderWidth = 0.dp,
+            blurRadius = 24.dp,
+            tintAlpha = 0.30f,
+            frostingAlphaFactor = 0.18f,
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.backgroundDeep.copy(alpha = 0.80f))
                 .statusBarsPadding()
                 .padding(horizontal = KagiriDimens.PageMargin)
                 .padding(top = 16.dp, bottom = 12.dp),
@@ -3257,7 +3355,7 @@ fun ManageExtensionsScreen(
                 )
             }
         }
-
+        }
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
