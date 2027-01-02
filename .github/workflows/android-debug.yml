@@ -29,14 +29,38 @@ jobs:
 
       - name: Assemble Lite Debug
         run: ./gradlew assembleLiteDebug --no-daemon
+        env:
+          KAGIRI_MAL_CLIENT_ID: ${{ secrets.KAGIRI_MAL_CLIENT_ID }}
+          KAGIRI_MANGABAKA_CLIENT_ID: ${{ secrets.KAGIRI_MANGABAKA_CLIENT_ID }}
+          KAGIRI_ANILIST_CLIENT_ID: ${{ secrets.KAGIRI_ANILIST_CLIENT_ID }}
+          KAGIRI_ANILIST_CLIENT_SECRET: ${{ secrets.KAGIRI_ANILIST_CLIENT_SECRET }}
+          KAGIRI_SHIKIMORI_CLIENT_ID: ${{ secrets.KAGIRI_SHIKIMORI_CLIENT_ID }}
+          KAGIRI_SHIKIMORI_CLIENT_SECRET: ${{ secrets.KAGIRI_SHIKIMORI_CLIENT_SECRET }}
+          KAGIRI_BANGUMI_CLIENT_ID: ${{ secrets.KAGIRI_BANGUMI_CLIENT_ID }}
+          KAGIRI_BANGUMI_CLIENT_SECRET: ${{ secrets.KAGIRI_BANGUMI_CLIENT_SECRET }}
+          KAGIRI_HIKKA_CLIENT_ID: ${{ secrets.KAGIRI_HIKKA_CLIENT_ID }}
+          KAGIRI_HIKKA_CLIENT_SECRET: ${{ secrets.KAGIRI_HIKKA_CLIENT_SECRET }}
+          KAGIRI_COMICK_CLIENT_ID: ${{ secrets.KAGIRI_COMICK_CLIENT_ID }}
 
       - name: Assemble Kagiri Debug
         run: ./gradlew assembleKagiriDebug --no-daemon
+        env:
+          KAGIRI_MAL_CLIENT_ID: ${{ secrets.KAGIRI_MAL_CLIENT_ID }}
+          KAGIRI_MANGABAKA_CLIENT_ID: ${{ secrets.KAGIRI_MANGABAKA_CLIENT_ID }}
+          KAGIRI_ANILIST_CLIENT_ID: ${{ secrets.KAGIRI_ANILIST_CLIENT_ID }}
+          KAGIRI_ANILIST_CLIENT_SECRET: ${{ secrets.KAGIRI_ANILIST_CLIENT_SECRET }}
+          KAGIRI_SHIKIMORI_CLIENT_ID: ${{ secrets.KAGIRI_SHIKIMORI_CLIENT_ID }}
+          KAGIRI_SHIKIMORI_CLIENT_SECRET: ${{ secrets.KAGIRI_SHIKIMORI_CLIENT_SECRET }}
+          KAGIRI_BANGUMI_CLIENT_ID: ${{ secrets.KAGIRI_BANGUMI_CLIENT_ID }}
+          KAGIRI_BANGUMI_CLIENT_SECRET: ${{ secrets.KAGIRI_BANGUMI_CLIENT_SECRET }}
+          KAGIRI_HIKKA_CLIENT_ID: ${{ secrets.KAGIRI_HIKKA_CLIENT_ID }}
+          KAGIRI_HIKKA_CLIENT_SECRET: ${{ secrets.KAGIRI_HIKKA_CLIENT_SECRET }}
+          KAGIRI_COMICK_CLIENT_ID: ${{ secrets.KAGIRI_COMICK_CLIENT_ID }}
 
       - name: Upload Kagiri Lite Debug APK
         uses: actions/upload-artifact@v7
         with:
-          name: kagiri-lite-debug
+          name: kagiri-lite-debug-apk
           path: app/build/outputs/apk/lite/debug/*.apk
           retention-days: 7
           if-no-files-found: error
@@ -44,7 +68,7 @@ jobs:
       - name: Upload Kagiri Debug APK
         uses: actions/upload-artifact@v7
         with:
-          name: kagiri-debug
+          name: kagiri-debug-apk
           path: app/build/outputs/apk/kagiri/debug/*.apk
           retention-days: 7
           if-no-files-found: error
