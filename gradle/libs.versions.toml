@@ -22,7 +22,6 @@ coroutines = "1.11.0"
 haze = "2.3.0"
 luaj = "3.0.1"
 jsoup = "1.24.1"
-roborazzi = "1.85.0"
 robolectric = "4.18.1"
 onnxruntime = "1.32.0"
 junit = "4.13.2"
@@ -59,10 +58,6 @@ haze-blur = { group = "dev.chrisbanes.haze", name = "haze-blur", version.ref = "
 luaj-jse = { group = "org.luaj", name = "luaj-jse", version.ref = "luaj" }
 jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
 
-androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
-androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
-roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", version.ref = "roborazzi" }
-roborazzi-compose = { group = "io.github.takahirom.roborazzi", name = "roborazzi-compose", version.ref = "roborazzi" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 
 onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
@@ -73,4 +68,3 @@ android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
-roborazzi = { id = "io.github.takahirom.roborazzi", version.ref = "roborazzi" }
