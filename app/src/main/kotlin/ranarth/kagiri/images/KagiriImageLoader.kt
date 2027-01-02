@@ -8,11 +8,10 @@ import coil3.annotation.ExperimentalCoilApi
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.CacheStrategy
-import coil3.network.ConnectivityChecker
 import coil3.network.DeDupeConcurrentRequestStrategy
 import coil3.network.NetworkRequest
 import coil3.network.NetworkResponse
-import coil3.network.okhttp.OkHttpNetworkFetcher
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.Options
 import coil3.request.allowHardware
 import coil3.request.allowRgb565
@@ -40,11 +39,10 @@ fun buildKagiriImageLoader(context: Context): ImageLoader {
         .components {
             add(SvgDecoder.Factory())
             add(
-                OkHttpNetworkFetcher.factory(
-                    { KagiriImageLane.client() },
-                    { GuardedImageCacheStrategy },
-                    { ctx -> ConnectivityChecker(ctx) },
-                    { DeDupeConcurrentRequestStrategy() },
+                OkHttpNetworkFetcherFactory(
+                    callFactory = { KagiriImageLane.client() },
+                    cacheStrategy = { GuardedImageCacheStrategy },
+                    concurrentRequestStrategy = { DeDupeConcurrentRequestStrategy() },
                 ),
             )
         }

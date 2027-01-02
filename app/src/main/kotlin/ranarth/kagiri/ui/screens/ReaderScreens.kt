@@ -3,6 +3,7 @@ package ranarth.kagiri.ui.screens
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.view.WindowManager
@@ -787,6 +788,9 @@ fun MangaReaderScreen(
     var showTranslationSheet by remember { mutableStateOf(false) }
     var showChapterSelection by remember { mutableStateOf(false) }
     var mangaAutoscrollRunning by remember { mutableStateOf(false) }
+    var autoscrollFloatingEnabled by remember {
+        mutableStateOf(settingsStore?.mangaAutoscrollFloatingEnabled ?: false)
+    }
     LaunchedEffect(chapterId, chapterTitle) {
         showChapterSelection = false
         showSettingsSheet = false
@@ -1028,9 +1032,6 @@ fun MangaReaderScreen(
         enqueueVisionPages((start..(start + ahead).coerceAtMost(totalPages - 1)).toList())
     }
     var floatingNavEnabled by remember { mutableStateOf(settingsStore?.mangaFloatingNav ?: true) }
-    var autoscrollFloatingEnabled by remember {
-        mutableStateOf(settingsStore?.mangaAutoscrollFloatingEnabled ?: false)
-    }
     var autoscrollSpeedDpPerSec by remember {
         mutableIntStateOf(
             settingsStore?.mangaAutoscrollSpeedDpPerSec

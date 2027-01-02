@@ -3256,7 +3256,7 @@ class KagiriRepository(
                 }
             if (broken) {
                 runCatching { refreshLocalBook(book) }
-            } else if (book.author.contains(", ")) {
+            } else if (book.author?.contains(", ") == true) {
                 // Older builds credited translators/editors as authors.
                 val file = File(book.url)
                 val parsedAuthor = if (file.isFile &&
