@@ -55,14 +55,22 @@ interface ChapterDao {
 
     @Query(
         "UPDATE chapters SET isRead = :isRead, " +
+            "isReadManually = CASE WHEN :isRead = 0 THEN 0 " +
+            "WHEN isReadManually = 1 THEN 1 ELSE :isReadManually END, " +
             "lastPageRead = CASE WHEN :isRead THEN " +
             "CASE WHEN totalPages > 0 THEN totalPages ELSE lastPageRead END " +
             "ELSE 0 END, updatedAt = :updatedAt WHERE id = :chapterId",
     )
-    suspend fun markRead(chapterId: Long, isRead: Boolean, updatedAt: Long)
+    suspend fun markRead(
+        chapterId: Long,
+        isRead: Boolean,
+        isReadManually: Boolean,
+        updatedAt: Long,
+    )
 
     @Query(
         "UPDATE chapters SET isRead = :isRead, " +
+            "isReadManually = CASE WHEN :isRead THEN 1 ELSE 0 END, " +
             "lastPageRead = CASE WHEN :isRead THEN " +
             "CASE WHEN totalPages > 0 THEN totalPages ELSE lastPageRead END " +
             "ELSE 0 END, updatedAt = :updatedAt WHERE bookId IN (:bookIds)",
@@ -71,13 +79,15 @@ interface ChapterDao {
 
     @Query(
         "UPDATE chapters SET lastPageRead = :lastPageRead, totalPages = :totalPages, " +
-            "isRead = :isRead, updatedAt = :updatedAt WHERE id = :chapterId",
+            "isRead = :isRead, isReadManually = :isReadManually, " +
+            "updatedAt = :updatedAt WHERE id = :chapterId",
     )
     suspend fun updateReadingProgress(
         chapterId: Long,
         lastPageRead: Int,
         totalPages: Int,
         isRead: Boolean,
+        isReadManually: Boolean,
         updatedAt: Long,
     )
 

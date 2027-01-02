@@ -7,6 +7,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import android.content.Context
+import ranarth.kagiri.core.DEFAULT_PROMPT_PRESET_PROMPT
 import ranarth.kagiri.core.DEFAULT_TRANSLATION_PROMPT
 import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.core.TranslationPromptPreset
@@ -18,6 +20,7 @@ import ranarth.kagiri.core.encodePromptPresets
 import ranarth.kagiri.core.insertPromptPlaceholder
 import ranarth.kagiri.core.renamePromptPreset
 import ranarth.kagiri.core.resolveTranslationPrompt
+import ranarth.kagiri.core.seedDefaultPromptPreset
 import ranarth.kagiri.core.selectedPresetIdForDraft
 import ranarth.kagiri.core.translationPromptRowLabel
 import ranarth.kagiri.core.updatePromptPreset
@@ -211,6 +214,60 @@ class TranslationPromptTest {
         assertEquals(
             "",
             selectedPresetIdForDraft("Prompt", true, "missing", listOf(preset)),
+        )
+    }
+
+    @Test
+    fun defaultPresetSeededOnceAndResolvesBothTargetPlaceholders() {
+        val seeded = seedDefaultPromptPreset(emptyList())
+        assertEquals(1, seeded.size)
+        assertEquals("Default", seeded.first().name)
+        assertEquals(DEFAULT_PROMPT_PRESET_PROMPT, seeded.first().prompt)
+        assertEquals(seeded, seedDefaultPromptPreset(seeded))
+
+        val ownDefault = TranslationPromptPreset("mine", "default", "Mine", true)
+        assertEquals(
+            listOf(ownDefault),
+            seedDefaultPromptPreset(listOf(ownDefault)),
+        )
+
+        assertEquals(
+            "Translate the following Japanese story text into Indonesian. " +
+                "Use natural, fluent Indonesian, not literal or stiff, and " +
+                "match each character's way of speaking. Keep the author's " +
+                "voice, honorifics, and all names of characters, places, " +
+                "skills, items and story terms unchanged.",
+            resolveTranslationPrompt(
+                DEFAULT_PROMPT_PRESET_PROMPT,
+                "ja",
+                "id",
+                englishNames = true,
+            ),
+        )
+    }
+
+    @Test
+    fun settingsStoreSeedsDefaultPresetWithoutTouchingActivePrompt() {
+        val prefs = RuntimeEnvironment.getApplication()
+            .getSharedPreferences("kagiri_settings", Context.MODE_PRIVATE)
+        prefs.edit()
+            .remove("translation_prompt_presets")
+            .remove("default_translation_prompt_preset_seeded")
+            .putString("translation_prompt", "My active prompt")
+            .commit()
+
+        val store = KagiriSettingsStore(RuntimeEnvironment.getApplication())
+        assertEquals("My active prompt", store.translationPrompt)
+        assertEquals(listOf("Default"), store.translationPromptPresets.map { it.name })
+
+        store.translationPromptPresets = deletePromptPreset(
+            store.translationPromptPresets,
+            store.translationPromptPresets.first().id,
+        )
+        val reopened = KagiriSettingsStore(RuntimeEnvironment.getApplication())
+        assertEquals(
+            emptyList<TranslationPromptPreset>(),
+            reopened.translationPromptPresets,
         )
     }
 

@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BookReadingStatsEntity::class,
         TrackerLinkEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class KagiriDatabase : RoomDatabase() {
@@ -210,10 +210,20 @@ abstract class KagiriDatabase : RoomDatabase() {
                     "UPDATE `chapters` SET `isRead` = 1 " +
                         "WHERE `totalPages` > 0 AND `lastPageRead` >= `totalPages`",
                 )
+            }
+        }
+
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
-                    "UPDATE `chapters` SET `isRead` = 1 " +
-                        "WHERE `isRead` = 0 AND `lastPageRead` = 0 AND `totalPages` = 0 " +
-                        "AND `id` IN (SELECT `chapterId` FROM `history`)",
+                    "ALTER TABLE `chapters` ADD COLUMN `isReadManually` " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "UPDATE `chapters` SET `isRead` = 0 WHERE `isRead` = 1 AND (" +
+                        "(`totalPages` > 0 AND `lastPageRead` < `totalPages`) OR " +
+                        "(`totalPages` = 0 AND `lastPageRead` = 0 AND " +
+                        "`id` IN (SELECT `chapterId` FROM `history`)))",
                 )
             }
         }
@@ -231,6 +241,7 @@ abstract class KagiriDatabase : RoomDatabase() {
                 MIGRATION_5_6,
                 MIGRATION_6_7,
                 MIGRATION_7_8,
+                MIGRATION_8_9,
             ).build()
     }
 }

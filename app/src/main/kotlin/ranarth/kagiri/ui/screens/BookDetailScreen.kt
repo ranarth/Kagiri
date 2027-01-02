@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.net.Uri
+import ranarth.kagiri.core.orderChapters
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
@@ -76,12 +77,14 @@ import ranarth.kagiri.ui.BookReadStatsUi
 import ranarth.kagiri.ui.GlossaryItemUi
 import ranarth.kagiri.ui.TrackerLinkUi
 import ranarth.kagiri.ui.LocalKagiriStrings
+import ranarth.kagiri.ui.tr
 import ranarth.kagiri.ui.MigrationCandidateUi
 import ranarth.kagiri.ui.MigrationPreviewUi
 import ranarth.kagiri.ui.MigrationSearchUi
 import ranarth.kagiri.ui.SampleBookUi
 import ranarth.kagiri.ui.SampleChapterUi
 import ranarth.kagiri.ui.components.KagiriBlurSource
+import ranarth.kagiri.ui.components.SourceIcon
 import ranarth.kagiri.ui.components.KagiriGlassDialogOverlay
 import ranarth.kagiri.ui.components.KagiriGlassSurface
 import ranarth.kagiri.ui.components.KagiriInWindowOverlay
@@ -200,6 +203,8 @@ private fun Modifier.fadeBottomEdge(): Modifier =
 @OptIn(ExperimentalFoundationApi::class)
 fun BookDetailScreen(
     book: SampleBookUi,
+    chapterOrderNewestFirst: Boolean = true,
+    onChapterOrderChange: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     onReadChapter: (SampleChapterUi) -> Unit,
     onDownloadChapter: (SampleChapterUi) -> Unit,
@@ -212,6 +217,8 @@ fun BookDetailScreen(
     ratingCount: Int? = null,
     glossaryItems: List<GlossaryItemUi> = emptyList(),
     globalGlossaryItems: List<GlossaryItemUi> = emptyList(),
+    glossaryDefaultSourceLang: String = "auto",
+    glossaryDefaultTargetLang: String = "id",
     onSaveGlossaryTerm: (GlossaryItemUi) -> Unit = {},
     onDeleteGlossaryTerm: (Long) -> Unit = {},
     trackerLinks: List<TrackerLinkUi> = emptyList(),
@@ -220,7 +227,7 @@ fun BookDetailScreen(
         { tracker, _ ->
             Result.failure(
                 IllegalStateException(
-                    "${tracker.displayName} search is not available here.",
+                    tr("%s search is not available here.").format(tracker.displayName),
                 ),
             )
         },
@@ -232,7 +239,7 @@ fun BookDetailScreen(
     ) -> Result<Unit> = { result, _, _, _ ->
         Result.failure(
             IllegalStateException(
-                "${result.tracker.displayName} linking is not available here.",
+                tr("%s linking is not available here.").format(result.tracker.displayName),
             ),
         )
     },
@@ -243,13 +250,13 @@ fun BookDetailScreen(
         Double?,
     ) -> Result<Unit> = { tracker, _, _, _ ->
         Result.failure(
-            IllegalStateException("${tracker.displayName} sync is not available here."),
+            IllegalStateException(tr("%s sync is not available here.").format(tracker.displayName)),
         )
     },
     onUnlinkTracker: suspend (TrackerId, Boolean) -> Result<Unit> = { tracker, _ ->
         Result.failure(
             IllegalStateException(
-                "${tracker.displayName} unlinking is not available here.",
+                tr("%s unlinking is not available here.").format(tracker.displayName),
             ),
         )
     },
@@ -261,16 +268,16 @@ fun BookDetailScreen(
         Uri?,
         (Int, Int, String) -> Unit,
     ) -> Result<String> = { _, _, _ ->
-        Result.failure(IllegalStateException("Export is not available here."))
+        Result.failure(IllegalStateException(tr("Export is not available here.")))
     },
     onSearchMigration: suspend () -> Result<MigrationSearchUi> = {
-        Result.failure(IllegalStateException("Migration is not available here."))
+        Result.failure(IllegalStateException(tr("Migration is not available here.")))
     },
     onPreviewMigration: suspend (MigrationCandidateUi) -> Result<MigrationPreviewUi> = {
-        Result.failure(IllegalStateException("Migration is not available here."))
+        Result.failure(IllegalStateException(tr("Migration is not available here.")))
     },
     onMigrateBook: suspend (MigrationPreviewUi) -> Result<String> = {
-        Result.failure(IllegalStateException("Migration is not available here."))
+        Result.failure(IllegalStateException(tr("Migration is not available here.")))
     },
     readStats: BookReadStatsUi = BookReadStatsUi(),
     isRefreshing: Boolean = false,
@@ -280,7 +287,9 @@ fun BookDetailScreen(
     val strings = LocalKagiriStrings.current
     var chapterFilter by remember { mutableStateOf("All") }
     var chapterQuery by remember { mutableStateOf("") }
-    var newestFirst by remember { mutableStateOf(true) }
+    var newestFirst by remember(chapterOrderNewestFirst) {
+        mutableStateOf(chapterOrderNewestFirst)
+    }
     var showSelectChapters by remember { mutableStateOf(false) }
     var chapterSelectionMode by remember(book.title, book.source) {
         mutableStateOf(false)
@@ -321,11 +330,10 @@ fun BookDetailScreen(
                 }
                 exportMessage = result.fold(
                     onSuccess = { it },
-                    onFailure = { it.message ?: "Export failed" },
+                    onFailure = { it.message ?: tr("Export failed") },
                 )
             } catch (e: CancellationException) {
-                exportMessage = "Export cancelled. A partial file may remain " +
-                    "at the selected destination."
+                exportMessage = tr("Export cancelled. A partial file may remain at the selected destination.")
             } finally {
                 exportProgress = null
                 exportJob = null
@@ -344,12 +352,12 @@ fun BookDetailScreen(
     }
 
     val sortedChapters = remember(book.chapters, newestFirst) {
-        val byNumber = book.chapters.sortedWith(
-            compareBy<SampleChapterUi> {
-                it.number.removePrefix("Ch. ").toDoubleOrNull() ?: Double.MAX_VALUE
-            }.thenBy { it.dbId },
+        orderChapters(
+            chapters = book.chapters,
+            newestFirst = newestFirst,
+            number = { it.number.removePrefix("Ch. ").toDoubleOrNull() },
+            tieBreaker = { it.dbId },
         )
-        if (newestFirst) byNumber.reversed() else byNumber
     }
     val visibleChapters = sortedChapters.filter { chapter ->
         val matchesFilter = when (chapterFilter) {
@@ -500,12 +508,7 @@ fun BookDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.cyan),
-                                    )
+                                    SourceIcon(name = book.source, iconUrl = book.sourceIconUrl, size = 16.dp, cornerRadius = 5.dp)
                                     Text(
                                         book.source.uppercase(),
                                         color = colors.onSurface,
@@ -526,7 +529,7 @@ fun BookDetailScreen(
                             )
                             if (book.author.isNotBlank()) {
                                 Text(
-                                    text = "by ${book.author}",
+                                    text = tr("by %s").format(book.author),
                                     color = colors.onSurfaceVariant,
                                     fontSize = 13.sp,
                                     lineHeight = 17.sp,
@@ -596,8 +599,10 @@ fun BookDetailScreen(
                             .weight(1.55f)
                             .clip(RoundedCornerShape(percent = 50))
                             .background(
-                                Brush.horizontalGradient(
+                                colors.primaryActionBrush(
                                     listOf(colors.primary, colors.indigo),
+                                    enabled = continueChapter != null,
+                                    darkDisabledColors = listOf(colors.primary, colors.indigo),
                                 ),
                             )
                             .clickable(enabled = continueChapter != null) {
@@ -615,7 +620,7 @@ fun BookDetailScreen(
                                 Icon(
                                     KagiriIcons.Play,
                                     contentDescription = null,
-                                    tint = Color(0xFFF5F7FF),
+                                    tint = colors.onPrimaryAction,
                                     modifier = Modifier.size(14.dp),
                                 )
                             }
@@ -626,7 +631,7 @@ fun BookDetailScreen(
                                     isRefreshing -> strings.loading
                                     else -> strings.noChaptersYet
                                 },
-                                color = Color(0xFFF5F7FF),
+                                color = if (continueChapter != null) colors.onPrimaryAction else colors.onPrimaryActionDisabled,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -744,7 +749,7 @@ fun BookDetailScreen(
                 if (showTools) {
                     KagiriGlassSurface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(24.dp),
                         contentPadding = PaddingValues(16.dp),
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -763,12 +768,12 @@ fun BookDetailScreen(
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(percent = 50))
+                                        .clip(RoundedCornerShape(999.dp))
                                         .background(colors.onSurface.copy(alpha = 0.05f))
                                         .border(
                                             0.75.dp,
                                             colors.onSurface.copy(alpha = 0.10f),
-                                            RoundedCornerShape(percent = 50),
+                                            RoundedCornerShape(999.dp),
                                         )
                                         .padding(horizontal = 10.dp, vertical = 2.dp),
                                     contentAlignment = Alignment.Center,
@@ -787,7 +792,7 @@ fun BookDetailScreen(
                                     BookToolTile(
                                         modifier = modifier,
                                         icon = KagiriIcons.Translate,
-                                        badge = if (translationEnabled) "On" else "Off",
+                                        badge = if (translationEnabled) tr("On") else tr("Off"),
                                         title = strings.mangaTranslator,
                                         subtitle = strings.languagePairing,
                                         onClick = onOpenTranslation,
@@ -797,7 +802,7 @@ fun BookDetailScreen(
                                     BookToolTile(
                                         modifier = modifier,
                                         icon = KagiriIcons.Download,
-                                        badge = "$cbzCount ch.",
+                                        badge = tr("%s ch.").format(cbzCount),
                                         title = strings.exportToCbz,
                                         subtitle = if (cbzCount == 0) {
                                             strings.noDownloadsYet
@@ -816,7 +821,7 @@ fun BookDetailScreen(
                                     BookToolTile(
                                         modifier = modifier,
                                         icon = null,
-                                        badge = "${glossaryItems.size} terms",
+                                        badge = tr("%s terms").format(glossaryItems.size),
                                         title = strings.glossary,
                                         subtitle = strings.titleOnlyRules,
                                         onClick = { showGlossaryOverlay = true },
@@ -942,7 +947,10 @@ fun BookDetailScreen(
                             height = 32.dp,
                             fontSize = 12.5.sp,
                             selected = newestFirst,
-                            onClick = { newestFirst = !newestFirst },
+                            onClick = {
+                                newestFirst = !newestFirst
+                                onChapterOrderChange(newestFirst)
+                            },
                             icon = KagiriIcons.ArrowDown,
                         )
                     }
@@ -989,7 +997,7 @@ fun BookDetailScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         listOf("All", "Unread", "Read").forEach { label ->
                             FilterPill(
@@ -1001,6 +1009,8 @@ fun BookDetailScreen(
                                 selected = chapterFilter == label,
                                 onClick = { chapterFilter = label },
                                 filledWhenSelected = true,
+                                fontSize = 11.sp,
+                                horizontalPadding = 9.dp,
                             )
                         }
                         Spacer(Modifier.weight(1f))
@@ -1008,6 +1018,9 @@ fun BookDetailScreen(
                             label = strings.select,
                             selected = false,
                             icon = KagiriIcons.Check,
+                            fontSize = 11.sp,
+                            horizontalPadding = 9.dp,
+                            marquee = true,
                             onClick = { showSelectChapters = true },
                         )
                     }
@@ -1176,6 +1189,8 @@ fun BookDetailScreen(
             bookId = book.dbId.takeIf { it != 0L },
             items = glossaryItems,
             globalItems = globalGlossaryItems,
+            defaultSourceLang = glossaryDefaultSourceLang,
+            defaultTargetLang = glossaryDefaultTargetLang,
             onSaveTerm = onSaveGlossaryTerm,
             onDeleteTerm = onDeleteGlossaryTerm,
             onOpenCentralGlossary = {
@@ -1219,6 +1234,7 @@ private fun ChapterRow(
         SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(Date(it))
     } ?: chapter.releaseDate.takeIf { it.isNotBlank() }
     val titleLabel = when {
+        chapter.number.isBlank() -> chapter.title
         chapter.title.isBlank() -> chapter.number
         chapter.title == chapter.number -> chapter.title
         chapter.title.startsWith(chapter.number) -> chapter.title
@@ -1545,7 +1561,7 @@ private fun BookStatsCard(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                "Read time",
+                tr("Read time"),
                 color = colors.onSurfaceVariant,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
@@ -1556,13 +1572,16 @@ private fun BookStatsCard(
                 text = if (readStats.totalMinutes > 0) {
                     formatReadTime(readStats.totalMinutes) +
                         if (readStats.sessions > 0) {
-                            " · ${readStats.sessions} " +
-                                if (readStats.sessions == 1) "session" else "sessions"
+                            if (readStats.sessions == 1) {
+                                tr(" · %s session").format(readStats.sessions)
+                            } else {
+                                tr(" · %s sessions").format(readStats.sessions)
+                            }
                         } else {
                             ""
                         }
                 } else {
-                    "No reading time recorded yet"
+                    tr("No reading time recorded yet")
                 },
                 color = colors.onSurface,
                 fontSize = 11.sp,
@@ -1581,7 +1600,7 @@ private fun chapterShortLabel(chapter: SampleChapterUi): String =
     when {
         chapter.title.startsWith("Chapter", ignoreCase = true) -> chapter.title
         chapter.title.startsWith("Bab", ignoreCase = true) -> chapter.title
-        chapter.number.isNotBlank() -> "Chapter ${chapter.number.removePrefix("Ch. ")}"
+        chapter.number.isNotBlank() -> tr("Chapter %s").format(chapter.number.removePrefix("Ch. "))
         else -> chapter.title
     }
 
@@ -1780,7 +1799,7 @@ private fun ChapterActionGrid(
                             .clip(RoundedCornerShape(percent = 50))
                             .background(
                                 when {
-                                    isSelected -> Brush.horizontalGradient(
+                                    isSelected -> colors.primaryActionBrush(
                                         listOf(
                                             colors.cyan.copy(alpha = 0.55f),
                                             colors.primary,
@@ -2015,13 +2034,11 @@ private fun OverlayPrimaryButton(
         modifier = modifier
             .clip(RoundedCornerShape(percent = 50))
             .background(
-                if (enabled) {
-                    Brush.horizontalGradient(listOf(colors.primary, colors.indigo))
-                } else {
-                    Brush.horizontalGradient(
-                        listOf(colors.glassSurface, colors.glassSurface),
-                    )
-                },
+                colors.primaryActionBrush(
+                    listOf(colors.primary, colors.indigo),
+                    enabled = enabled,
+                    darkDisabledColors = listOf(colors.glassSurface, colors.glassSurface),
+                ),
             )
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 11.dp),
@@ -2029,7 +2046,7 @@ private fun OverlayPrimaryButton(
     ) {
         Text(
             label,
-            color = if (enabled) Color(0xFFF5F7FF) else colors.onSurfaceVariant,
+            color = if (enabled) colors.onPrimaryAction else colors.onPrimaryActionDisabled,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -2070,6 +2087,8 @@ internal fun BookGlossaryOverlay(
     bookId: Long?,
     items: List<GlossaryItemUi>,
     globalItems: List<GlossaryItemUi>,
+    defaultSourceLang: String = "auto",
+    defaultTargetLang: String = "id",
     onSaveTerm: (GlossaryItemUi) -> Unit,
     onDeleteTerm: (Long) -> Unit,
     onOpenCentralGlossary: () -> Unit,
@@ -2082,10 +2101,7 @@ internal fun BookGlossaryOverlay(
     var showForm by remember(bookId) { mutableStateOf(false) }
     var formKey by remember(bookId) { mutableStateOf(0) }
     val visibleItems = (if (tab == "This book") items else globalItems).filter {
-        search.isBlank() ||
-            it.sourceTerm.contains(search, ignoreCase = true) ||
-            it.targetTerm.contains(search, ignoreCase = true) ||
-            it.note.contains(search, ignoreCase = true)
+        glossaryItemMatchesSearch(it, search)
     }
 
     KagiriGlassDialogOverlay(onDismiss = onDismiss) {
@@ -2109,7 +2125,7 @@ internal fun BookGlossaryOverlay(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "Terms for this book only. They win over the global glossary.",
+                        tr("Terms for this book only. They win over the global glossary."),
                         color = colors.onSurfaceVariant,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
@@ -2122,13 +2138,13 @@ internal fun BookGlossaryOverlay(
                 ) {
                     Row(modifier = Modifier.fillMaxWidth()) {
                         GlossarySegment(
-                            "This book (${items.size})",
+                            tr("This book (%s)").format(items.size),
                             tab == "This book",
                             { tab = "This book" },
                             Modifier.weight(1f),
                         )
                         GlossarySegment(
-                            "Global (${globalItems.size})",
+                            tr("Global (%s)").format(globalItems.size),
                             tab == "Global",
                             { tab = "Global" },
                             Modifier.weight(1f),
@@ -2138,7 +2154,7 @@ internal fun BookGlossaryOverlay(
                 OverlayTextField(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = "Search glossary term...",
+                    placeholder = tr("Search glossary term..."),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Column(
@@ -2151,8 +2167,13 @@ internal fun BookGlossaryOverlay(
                         GlossaryTermFormCard(
                             key = formKey,
                             item = editing,
-                            bookId = editing?.bookId
-                                ?: bookId?.takeIf { it != 0L },
+                            bookId = if (editing != null) {
+                                editing?.bookId
+                            } else {
+                                bookId?.takeIf { it != 0L }
+                            },
+                            defaultSourceLang = defaultSourceLang,
+                            defaultTargetLang = defaultTargetLang,
                             onSave = {
                                 onSaveTerm(it)
                                 showForm = false
@@ -2167,9 +2188,9 @@ internal fun BookGlossaryOverlay(
                     } else if (visibleItems.isEmpty()) {
                         Text(
                             if (tab == "This book") {
-                                "No terms for this book yet."
+                                tr("No terms for this book yet.")
                             } else {
-                                "No global terms yet."
+                                tr("No global terms yet.")
                             },
                             color = colors.onSurfaceVariant,
                             fontSize = 12.5.sp,
@@ -2195,7 +2216,7 @@ internal fun BookGlossaryOverlay(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         OverlayPrimaryButton(
-                            label = "Add term",
+                            label = tr("Add term"),
                             enabled = true,
                             modifier = Modifier.weight(1f),
                         ) {
@@ -2204,7 +2225,7 @@ internal fun BookGlossaryOverlay(
                             showForm = true
                         }
                         OverlaySecondaryButton(
-                            label = "Close",
+                            label = tr("Close"),
                             modifier = Modifier.weight(1f),
                             onClick = onDismiss,
                         )
@@ -2279,7 +2300,7 @@ private fun BookTrackerOverlay(
             busy = false
             message = result.fold(
                 onSuccess = { successMessage },
-                onFailure = { it.message ?: "Tracker action failed." },
+                onFailure = { it.message ?: tr("Tracker action failed.") },
             )
             if (result.isSuccess) {
                 selectedResult = null
@@ -2330,7 +2351,7 @@ private fun BookTrackerOverlay(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(colors.glassSurface.copy(alpha = 0.65f))
+                                .background(colors.glassSurface.copy(alpha = 0.34f))
                                 .border(
                                     0.75.dp,
                                     if (link != null) {
@@ -2371,10 +2392,10 @@ private fun BookTrackerOverlay(
                                     Text(
                                         text = when {
                                             !tracker.supportsLinking ->
-                                                "Login and sync are not implemented yet."
+                                                tr("Login and sync are not implemented yet.")
                                             link != null -> link.remoteTitle
-                                            username != null -> "Connected as $username"
-                                            else -> "Not connected"
+                                            username != null -> tr("Connected as %s").format(username)
+                                            else -> tr("Not connected")
                                         },
                                         color = colors.onSurfaceVariant,
                                         fontSize = 11.sp,
@@ -2387,20 +2408,20 @@ private fun BookTrackerOverlay(
                                                 TrackerListStatus
                                                     .fromName(link.status)?.label,
                                                 link.chaptersRead
-                                                    ?.let { "Ch. $it" },
+                                                    ?.let { tr("Ch. %s").format(it) },
                                                 link.score?.takeIf { it > 0.0 }
                                                     ?.let {
-                                                        "Score " +
-                                                            trimSizeNumber(it)
+                                                        tr("Score %s").format(trimSizeNumber(it))
                                                     },
                                                 link.lastSyncedAt.takeIf { it > 0L }
                                                     ?.let {
-                                                        "Synced " +
+                                                        tr("Synced %s").format(
                                                             SimpleDateFormat(
                                                                 "dd MMM yyyy",
                                                                 Locale.ENGLISH,
-                                                            ).format(Date(it))
-                                                    } ?: "Not synced yet",
+                                                            ).format(Date(it)),
+                                                        )
+                                                    } ?: tr("Not synced yet"),
                                             ).joinToString(" · "),
                                             color = colors.onSurfaceVariant,
                                             fontSize = 11.sp,
@@ -2410,12 +2431,12 @@ private fun BookTrackerOverlay(
                                 when {
                                     !tracker.supportsLinking -> Unit
                                     username == null -> FilterPill(
-                                        label = "Log in",
+                                        label = tr("Log in"),
                                         selected = false,
                                         onClick = onOpenTrackerSettings,
                                     )
                                     link == null -> FilterPill(
-                                        label = if (expanded) "Close" else "Link",
+                                        label = if (expanded) tr("Close") else tr("Link"),
                                         selected = expanded,
                                         icon = KagiriIcons.Link,
                                         onClick = {
@@ -2428,7 +2449,7 @@ private fun BookTrackerOverlay(
                                         },
                                     )
                                     else -> FilterPill(
-                                        label = if (expanded) "Close" else "Edit",
+                                        label = if (expanded) tr("Close") else tr("Edit"),
                                         selected = expanded,
                                         onClick = {
                                             expandedTracker =
@@ -2461,11 +2482,11 @@ private fun BookTrackerOverlay(
                                         OverlayTextField(
                                             value = query,
                                             onValueChange = { query = it },
-                                            placeholder = "Search title",
+                                            placeholder = tr("Search title"),
                                             modifier = Modifier.weight(1f),
                                         )
                                         OverlayPrimaryButton(
-                                            label = if (busy) "Searching…" else "Search",
+                                            label = if (busy) tr("Searching…") else tr("Search"),
                                             enabled = !busy && query.isNotBlank(),
                                         ) {
                                             busy = true
@@ -2479,16 +2500,14 @@ private fun BookTrackerOverlay(
                                                     onSuccess = { found ->
                                                         results = found
                                                         if (found.isEmpty()) {
-                                                            message =
-                                                                "No matches on " +
-                                                                    tracker.displayName +
-                                                                    "."
+                                                            message = tr("No matches on %s.")
+                                                                .format(tracker.displayName)
                                                         }
                                                     },
                                                     onFailure = { error ->
                                                         results = emptyList()
                                                         message = error.message
-                                                            ?: "Search failed."
+                                                            ?: tr("Search failed.")
                                                     },
                                                 )
                                             }
@@ -2582,7 +2601,7 @@ private fun BookTrackerOverlay(
                                             chaptersText =
                                                 value.filter { it.isDigit() }
                                         },
-                                        placeholder = "Chapters read",
+                                        placeholder = tr("Chapters read"),
                                         modifier = Modifier.weight(1f),
                                     )
                                     OverlayTextField(
@@ -2592,16 +2611,16 @@ private fun BookTrackerOverlay(
                                                 it.isDigit() || it == '.' || it == ','
                                             }
                                         },
-                                        placeholder = "Score 0–10",
+                                        placeholder = tr("Score 0–10"),
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
                                 if (link == null) {
                                     OverlayPrimaryButton(
                                         label = if (busy) {
-                                            "Linking…"
+                                            tr("Linking…")
                                         } else {
-                                            "Link & sync"
+                                            tr("Link & sync")
                                         },
                                         enabled = !busy && selectedResult != null,
                                         modifier = Modifier.fillMaxWidth(),
@@ -2617,8 +2636,8 @@ private fun BookTrackerOverlay(
                                                     parsedScore(),
                                                 )
                                             },
-                                            successMessage = "Linked to " +
-                                                tracker.displayName + " and synced.",
+                                            successMessage = tr("Linked to %s and synced.")
+                                                .format(tracker.displayName),
                                         )
                                     }
                                 } else {
@@ -2628,9 +2647,9 @@ private fun BookTrackerOverlay(
                                     ) {
                                         OverlayPrimaryButton(
                                             label = if (busy) {
-                                                "Syncing…"
+                                                tr("Syncing…")
                                             } else {
-                                                "Save & sync"
+                                                tr("Save & sync")
                                             },
                                             enabled = !busy,
                                             modifier = Modifier.weight(1f),
@@ -2644,12 +2663,12 @@ private fun BookTrackerOverlay(
                                                         parsedScore(),
                                                     )
                                                 },
-                                                successMessage = "Synced to " +
-                                                    tracker.displayName + ".",
+                                                successMessage = tr("Synced to %s.")
+                                                    .format(tracker.displayName),
                                             )
                                         }
                                         OverlaySecondaryButton(
-                                            label = "Unlink",
+                                            label = tr("Unlink"),
                                             danger = true,
                                             modifier = Modifier.weight(1f),
                                         ) {
@@ -2658,8 +2677,8 @@ private fun BookTrackerOverlay(
                                     }
                                     if (confirmUnlink == tracker) {
                                         Text(
-                                            "Unlink this book from " +
-                                                tracker.displayName + "?",
+                                            tr("Unlink this book from %s?")
+                                                .format(tracker.displayName),
                                             color = colors.onSurface,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
@@ -2669,7 +2688,7 @@ private fun BookTrackerOverlay(
                                                 Arrangement.spacedBy(8.dp),
                                         ) {
                                             OverlaySecondaryButton(
-                                                label = "Kagiri only",
+                                                label = tr("Kagiri only"),
                                                 modifier = Modifier.weight(1f),
                                             ) {
                                                 runAction(
@@ -2680,13 +2699,12 @@ private fun BookTrackerOverlay(
                                                         )
                                                     },
                                                     successMessage =
-                                                        "Unlinked in Kagiri. The " +
-                                                            tracker.displayName +
-                                                            " entry was kept.",
+                                                        tr("Unlinked in Kagiri. The %s entry was kept.")
+                                                                .format(tracker.displayName),
                                                 )
                                             }
                                             OverlaySecondaryButton(
-                                                label = "Remove there too",
+                                                label = tr("Remove there too"),
                                                 danger = true,
                                                 modifier = Modifier.weight(1f),
                                             ) {
@@ -2697,9 +2715,8 @@ private fun BookTrackerOverlay(
                                                             true,
                                                         )
                                                     },
-                                                    successMessage = "Removed from " +
-                                                        tracker.displayName +
-                                                        " and unlinked.",
+                                                    successMessage = tr("Removed from %s and unlinked.")
+                                                        .format(tracker.displayName),
                                                 )
                                             }
                                         }
@@ -2709,7 +2726,7 @@ private fun BookTrackerOverlay(
                                 username != null
                             ) {
                                 OverlaySecondaryButton(
-                                    label = if (busy) "Syncing…" else "Sync now",
+                                    label = if (busy) tr("Syncing…") else tr("Sync now"),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     runAction(
@@ -2725,8 +2742,8 @@ private fun BookTrackerOverlay(
                                                 link.score,
                                             )
                                         },
-                                        successMessage = "Synced to " +
-                                            tracker.displayName + ".",
+                                        successMessage = tr("Synced to %s.")
+                                            .format(tracker.displayName),
                                     )
                                 }
                             }
@@ -2756,7 +2773,7 @@ private fun exportFileName(title: String, format: BookExportFormatUi): String {
         .replace(Regex("\\s+"), " ")
         .trim(' ', '.')
         .take(120)
-        .ifBlank { "Kagiri book" }
+        .ifBlank { tr("Kagiri book") }
     return "$safe.${format.name.lowercase()}"
 }
 
@@ -2774,12 +2791,12 @@ private fun BookToolTile(
     Column(
         modifier = modifier
             .alpha(if (enabled) 1f else 0.55f)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(colors.onSurface.copy(alpha = if (enabled) 0.05f else 0.04f))
             .border(
                 0.75.dp,
                 colors.onSurface.copy(alpha = if (enabled) 0.08f else 0.06f),
-                RoundedCornerShape(8.dp),
+                RoundedCornerShape(16.dp),
             )
             .clickable(enabled = enabled, onClick = onClick)
             .padding(12.dp),
@@ -2793,7 +2810,7 @@ private fun BookToolTile(
             Box(
                 modifier = Modifier
                     .size(36.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(colors.indigo.copy(alpha = if (enabled) 0.20f else 0.15f)),
                 contentAlignment = Alignment.Center,
             ) {
@@ -2816,12 +2833,12 @@ private fun BookToolTile(
             }
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(percent = 50))
+                    .clip(RoundedCornerShape(999.dp))
                     .background(colors.onSurface.copy(alpha = 0.07f))
                     .border(
                         0.75.dp,
                         colors.onSurface.copy(alpha = 0.10f),
-                        RoundedCornerShape(percent = 50),
+                        RoundedCornerShape(999.dp),
                     )
                     .padding(horizontal = 8.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center,
@@ -2877,7 +2894,7 @@ private fun ExportChoiceOverlay(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "Export to ${format.name}",
+                    tr("Export to %s").format(format.name),
                     color = colors.onSurface,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
@@ -2890,16 +2907,14 @@ private fun ExportChoiceOverlay(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "$chapterCount downloaded or local chapter(s) will be included. " +
-                        "Chapters that are not downloaded will be skipped and reported " +
-                        "after export.",
+                    tr("%s downloaded or local chapter(s) will be included. Chapters that are not downloaded will be skipped and reported after export.").format(chapterCount),
                     color = colors.onSurfaceVariant,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
                 )
-                OverlayActionButton("Save to device", primary = true, onClick = onSave)
-                OverlayActionButton("Share", primary = false, onClick = onShare)
-                OverlayActionButton("Cancel", primary = false, onClick = onDismiss)
+                OverlayActionButton(tr("Save to device"), primary = true, onClick = onSave)
+                OverlayActionButton(tr("Share"), primary = false, onClick = onShare)
+                OverlayActionButton(tr("Cancel"), primary = false, onClick = onDismiss)
             }
         }
     }
@@ -2919,7 +2934,7 @@ private fun ExportProgressOverlay(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "Exporting book",
+                    tr("Exporting book"),
                     color = colors.onSurface,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
@@ -2943,7 +2958,7 @@ private fun ExportProgressOverlay(
                     color = colors.cyan,
                     trackColor = colors.onSurface.copy(alpha = 0.12f),
                 )
-                OverlayActionButton("Cancel export", primary = false, onClick = onCancel)
+                OverlayActionButton(tr("Cancel export"), primary = false, onClick = onCancel)
             }
         }
     }
@@ -2961,11 +2976,15 @@ private fun OverlayActionButton(
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp)
-            .alpha(if (enabled) 1f else 0.5f)
+            .alpha(if (enabled || !colors.isDark) 1f else 0.5f)
             .clip(RoundedCornerShape(percent = 50))
             .background(
                 if (primary) {
-                    Brush.horizontalGradient(listOf(colors.primary, colors.indigo))
+                    colors.primaryActionBrush(
+                        listOf(colors.primary, colors.indigo),
+                        enabled = enabled,
+                        darkDisabledColors = listOf(colors.primary, colors.indigo),
+                    )
                 } else {
                     Brush.horizontalGradient(
                         listOf(colors.glassSurface, colors.glassSurface),
@@ -2982,7 +3001,11 @@ private fun OverlayActionButton(
     ) {
         Text(
             label,
-            color = if (primary) Color(0xFFF5F7FF) else colors.onSurface,
+            color = when {
+                primary && enabled -> colors.onPrimaryAction
+                primary -> colors.onPrimaryActionDisabled
+                else -> colors.onSurface
+            },
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
         )
@@ -3012,7 +3035,7 @@ private fun MigrationOverlay(
         scope.launch {
             onSearchMigration()
                 .onSuccess { search = it }
-                .onFailure { message = it.message ?: "Migration search failed" }
+                .onFailure { message = it.message ?: tr("Migration search failed") }
             loading = false
         }
     }
@@ -3040,13 +3063,13 @@ private fun MigrationOverlay(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "Migrate book",
+                            tr("Migrate book"),
                             color = colors.onSurface,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            "Current source: ${book.source}",
+                            tr("Current source: %s").format(book.source),
                             color = colors.onSurfaceVariant,
                             fontSize = 12.sp,
                             maxLines = 1,
@@ -3055,7 +3078,7 @@ private fun MigrationOverlay(
                     }
                     Icon(
                         KagiriIcons.Close,
-                        contentDescription = "Close",
+                        contentDescription = tr("Close"),
                         tint = colors.onSurfaceVariant,
                         modifier = Modifier
                             .size(22.dp)
@@ -3076,9 +3099,9 @@ private fun MigrationOverlay(
                             )
                             Text(
                                 if (working) {
-                                    "Working…"
+                                    tr("Working…")
                                 } else {
-                                    "Searching installed sources…"
+                                    tr("Searching installed sources…")
                                 },
                                 color = colors.onSurfaceVariant,
                                 fontSize = 12.sp,
@@ -3106,42 +3129,39 @@ private fun MigrationOverlay(
                                 fontWeight = FontWeight.SemiBold,
                             )
                             MigrationDetailRow(
-                                "Target chapters",
+                                tr("Target chapters"),
                                 current.targetChapterCount.toString(),
                             )
                             MigrationDetailRow(
-                                "Matched chapters",
+                                tr("Matched chapters"),
                                 current.matchedChapters.toString(),
                             )
                             MigrationDetailRow(
-                                "Read chapters",
+                                tr("Read chapters"),
                                 current.readChapters.toString(),
                             )
                             MigrationDetailRow(
-                                "History entries",
+                                tr("History entries"),
                                 current.historyEntries.toString(),
                             )
                             MigrationDetailRow(
-                                "Downloaded chapters copied",
+                                tr("Downloaded chapters copied"),
                                 current.downloadedChapters.toString(),
                             )
                             MigrationDetailRow(
-                                "Glossary terms",
+                                tr("Glossary terms"),
                                 current.glossaryTerms.toString(),
                             )
                             MigrationDetailRow(
-                                "Tracker links",
+                                tr("Tracker links"),
                                 current.trackerLinks.toString(),
                             )
                             MigrationDetailRow(
-                                "Library category",
-                                current.category ?: "Not in library",
+                                tr("Library category"),
+                                current.category ?: tr("Not in library"),
                             )
                             Text(
-                                "Library status, category, read progress, history, " +
-                                    "downloads, glossary, tracker links, and reading " +
-                                    "stats will move to the target. The original cached " +
-                                    "copy is kept, so unmatched data is not deleted.",
+                                tr("Library status, category, read progress, history, downloads, glossary, tracker links, and reading stats will move to the target. The original cached copy is kept, so unmatched data is not deleted."),
                                 color = colors.onSurfaceVariant,
                                 fontSize = 12.sp,
                                 lineHeight = 16.sp,
@@ -3156,7 +3176,7 @@ private fun MigrationOverlay(
                             }
                         }
                         OverlayActionButton(
-                            "Migrate to ${current.candidate.sourceName}",
+                            tr("Migrate to %s").format(current.candidate.sourceName),
                             primary = true,
                             onClick = {
                                 working = true
@@ -3164,14 +3184,14 @@ private fun MigrationOverlay(
                                 scope.launch {
                                     onMigrateBook(current)
                                         .onFailure {
-                                            message = it.message ?: "Migration failed"
+                                            message = it.message ?: tr("Migration failed")
                                             working = false
                                         }
                                 }
                             },
                         )
                         OverlayActionButton(
-                            "Back to results",
+                            tr("Back to results"),
                             primary = false,
                             onClick = {
                                 preview = null
@@ -3201,13 +3221,13 @@ private fun MigrationOverlay(
                         }
                         if (result == null || result.candidates.isEmpty()) {
                             Text(
-                                "No matching title was found in the other installed sources.",
+                                tr("No matching title was found in the other installed sources."),
                                 color = colors.onSurfaceVariant,
                                 fontSize = 12.sp,
                                 lineHeight = 16.sp,
                             )
                             OverlayActionButton(
-                                "Search again",
+                                tr("Search again"),
                                 primary = true,
                                 onClick = { loadCandidates() },
                             )
@@ -3239,7 +3259,7 @@ private fun MigrationOverlay(
                                                         .onSuccess { preview = it }
                                                         .onFailure {
                                                             message = it.message
-                                                                ?: "Could not load target chapters"
+                                                                ?: tr("Could not load target chapters")
                                                         }
                                                     working = false
                                                 }

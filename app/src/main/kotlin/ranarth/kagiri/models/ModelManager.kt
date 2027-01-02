@@ -10,7 +10,9 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
+import ranarth.kagiri.ui.KagiriLocale
 
 enum class ModelPackageKind {
     CORE_ENGINE,
@@ -48,6 +50,10 @@ data class ModelPackageStatus(
     val installedBytes: Long,
 )
 
+/** Delete-all is only offered for a package verified as installed on disk. */
+fun List<ModelPackageStatus>.hasVerifiedInstalledPackage(): Boolean =
+    any { it.state == ModelInstallState.INSTALLED }
+
 object ModelManifestParser {
     const val SUPPORTED_SCHEMA_VERSION = 1
 
@@ -55,7 +61,7 @@ object ModelManifestParser {
         val root = JSONObject(jsonText)
         val schemaVersion = root.optInt("schemaVersion", 1)
         require(schemaVersion in 1..SUPPORTED_SCHEMA_VERSION) {
-            "Unsupported model manifest schema version: $schemaVersion"
+            KagiriLocale.tr("Unsupported model manifest schema version: %s").format(schemaVersion)
         }
         val updatedAt = root.optString("updatedAt", "")
         val packagesArray = root.getJSONArray("packages")
@@ -66,7 +72,7 @@ object ModelManifestParser {
                 val kind = when (obj.getString("kind").uppercase()) {
                     "CORE_ENGINE", "CORE" -> ModelPackageKind.CORE_ENGINE
                     "OCR_LANGUAGE", "OCR" -> ModelPackageKind.OCR_LANGUAGE
-                    else -> throw IllegalArgumentException("Unknown model package kind: ${obj.getString("kind")}")
+                    else -> throw IllegalArgumentException(KagiriLocale.tr("Unknown model package kind: %s").format(obj.getString("kind")))
                 }
                 val pkg = ModelPackage(
                     id = obj.getString("id").trim(),
@@ -84,10 +90,10 @@ object ModelManifestParser {
             }
         }
         require(packages.map { it.id }.distinct().size == packages.size) {
-            "Model manifest contains duplicate package ids."
+            KagiriLocale.tr("Model manifest contains duplicate package ids.")
         }
         require(packages.map { it.fileName }.distinct().size == packages.size) {
-            "Model manifest contains duplicate file names."
+            KagiriLocale.tr("Model manifest contains duplicate file names.")
         }
 
         return ModelManifest(
@@ -98,14 +104,14 @@ object ModelManifestParser {
     }
 
     private fun validate(pkg: ModelPackage) {
-        require(pkg.id.isNotBlank()) { "Model package id is blank." }
-        require(pkg.version.isNotBlank()) { "Model package ${pkg.id} has no version." }
-        require(pkg.sizeBytes > 0) { "Model package ${pkg.id} has an invalid size." }
+        require(pkg.id.isNotBlank()) { KagiriLocale.tr("Model package id is blank.") }
+        require(pkg.version.isNotBlank()) { KagiriLocale.tr("Model package %s has no version.").format(pkg.id) }
+        require(pkg.sizeBytes > 0) { KagiriLocale.tr("Model package %s has an invalid size.").format(pkg.id) }
         require(pkg.downloadUrl.startsWith("https://")) {
-            "Model package ${pkg.id} download URL must use HTTPS."
+            KagiriLocale.tr("Model package %s download URL must use HTTPS.").format(pkg.id)
         }
         require(pkg.sha256.length == 64 && pkg.sha256.all { it in '0'..'9' || it in 'a'..'f' }) {
-            "Model package ${pkg.id} has an invalid SHA-256 checksum."
+            KagiriLocale.tr("Model package %s has an invalid SHA-256 checksum.").format(pkg.id)
         }
         require(
             pkg.fileName.isNotBlank() &&
@@ -114,10 +120,10 @@ object ModelManifestParser {
                 pkg.fileName != "." &&
                 pkg.fileName != ".." &&
                 !pkg.fileName.endsWith(".tmp"),
-        ) { "Model package ${pkg.id} has an invalid file name." }
+        ) { KagiriLocale.tr("Model package %s has an invalid file name.").format(pkg.id) }
         if (pkg.kind == ModelPackageKind.OCR_LANGUAGE) {
             require(!pkg.languageCode.isNullOrBlank()) {
-                "OCR model package ${pkg.id} has no language code."
+                KagiriLocale.tr("OCR model package %s has no language code.").format(pkg.id)
             }
         }
     }
@@ -171,15 +177,27 @@ class ModelManager(
         return runCatching { JSONObject(marker.readText()) }.getOrNull()
     }
 
+    private fun hasArchivePayload(pkg: ModelPackage): Boolean {
+        val dir = packageDir(pkg)
+        return dir.isDirectory && dir.walkTopDown().any {
+            it.isFile && it.name != MARKER_FILE_NAME && it.length() > 0L
+        }
+    }
+
+    private fun markerMatchesPackage(marker: JSONObject, pkg: ModelPackage): Boolean =
+        marker.optString("id") == pkg.id &&
+            marker.optString("version") == pkg.version &&
+            marker.optString("sha256").equals(pkg.sha256, ignoreCase = true) &&
+            marker.optLong("sizeBytes", -1L) == pkg.sizeBytes &&
+            marker.optString("fileName") == pkg.fileName
+
     fun isInstalled(pkg: ModelPackage): Boolean {
         if (!isArchive(pkg)) {
             val file = installedFile(pkg)
-            return file.exists() && file.length() == pkg.sizeBytes
+            return file.isFile && file.length() == pkg.sizeBytes
         }
         val marker = readMarker(pkg) ?: return false
-        return marker.optString("sha256").equals(pkg.sha256, ignoreCase = true) &&
-            marker.optString("version") == pkg.version &&
-            packageDir(pkg).walkTopDown().any { it.isFile && it.name != MARKER_FILE_NAME }
+        return markerMatchesPackage(marker, pkg) && hasArchivePayload(pkg)
     }
 
     suspend fun isVerified(pkg: ModelPackage): Boolean = withContext(Dispatchers.IO) {
@@ -195,18 +213,19 @@ class ModelManager(
         withContext(Dispatchers.IO) {
             if (isArchive(pkg)) {
                 val dir = packageDir(pkg)
-                if (!dir.exists()) {
+                // A cached manifest, an empty directory, or a stale marker alone
+                // is not an installation: extracted payload files must exist.
+                if (!hasArchivePayload(pkg)) {
                     return@withContext ModelPackageStatus(pkg, ModelInstallState.NOT_INSTALLED, 0L)
                 }
                 val marker = readMarker(pkg)
-                val cachedVersion = cachedManifest?.packages?.firstOrNull { it.id == pkg.id }?.version
                 val state = when {
                     marker == null -> ModelInstallState.CORRUPT
-                    marker.optString("sha256").equals(pkg.sha256, ignoreCase = true) &&
-                        marker.optString("version") == pkg.version -> ModelInstallState.INSTALLED
-                    cachedVersion != null && cachedVersion != pkg.version ->
+                    markerMatchesPackage(marker, pkg) -> ModelInstallState.INSTALLED
+                    marker.optString("id") == pkg.id &&
+                        marker.optString("version").isNotBlank() &&
+                        marker.optString("version") != pkg.version ->
                         ModelInstallState.UPDATE_AVAILABLE
-                    marker.optString("version") != pkg.version -> ModelInstallState.UPDATE_AVAILABLE
                     else -> ModelInstallState.CORRUPT
                 }
                 return@withContext ModelPackageStatus(pkg, state, directoryBytes(dir))
@@ -241,14 +260,14 @@ class ModelManager(
                     if (!response.isSuccessful) {
                         throw IOException(
                             if (response.code == 404) {
-                                "No model manifest is published yet (HTTP 404)."
+                                KagiriLocale.tr("No model manifest is published yet (HTTP 404).")
                             } else {
-                                "Failed to fetch model manifest: HTTP ${response.code}"
+                                KagiriLocale.tr("Failed to fetch model manifest: HTTP %s").format(response.code)
                             },
                         )
                     }
                     val body = response.body?.string()
-                        ?: throw IOException("Empty model manifest response body")
+                        ?: throw IOException(KagiriLocale.tr("Empty model manifest response body"))
                     val manifest = ModelManifestParser.parse(body)
                     saveManifestCache(body)
                     manifest
@@ -281,11 +300,14 @@ class ModelManager(
 
         runCatching {
             val request = Request.Builder().url(pkg.downloadUrl).get().build()
-            httpClient.newCall(request).execute().use { response ->
+            val downloadClient = httpClient.newBuilder()
+                .callTimeout(0, TimeUnit.SECONDS)
+                .build()
+            downloadClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw IOException("Failed to download model ${pkg.id}: HTTP ${response.code}")
+                    throw IOException(KagiriLocale.tr("Failed to download model %s: HTTP %s").format(pkg.id, response.code))
                 }
-                val body = response.body ?: throw IOException("Empty body for model ${pkg.id}")
+                val body = response.body ?: throw IOException(KagiriLocale.tr("Empty body for model %s").format(pkg.id))
                 val totalBytes = body.contentLength().takeIf { it > 0 } ?: pkg.sizeBytes
                 var downloadedBytes = 0L
 
@@ -304,13 +326,13 @@ class ModelManager(
                 }
                 if (downloadedBytes != pkg.sizeBytes) {
                     throw IOException(
-                        "Model ${pkg.id} size mismatch: got $downloadedBytes bytes, expected ${pkg.sizeBytes}.",
+                        KagiriLocale.tr("Model %s size mismatch: got %s bytes, expected %s.").format(pkg.id, downloadedBytes, pkg.sizeBytes),
                     )
                 }
             }
 
             if (!ModelSha256.verify(tempFile, pkg.sha256)) {
-                throw SecurityException("SHA-256 mismatch for model package ${pkg.id}")
+                throw SecurityException(KagiriLocale.tr("SHA-256 mismatch for model package %s").format(pkg.id))
             }
 
             if (isArchive(pkg)) {
@@ -318,7 +340,7 @@ class ModelManager(
                 tempFile.delete()
             } else {
                 if (finalFile.exists() && !finalFile.delete()) {
-                    throw IOException("Could not replace existing model file ${finalFile.name}")
+                    throw IOException(KagiriLocale.tr("Could not replace existing model file %s").format(finalFile.name))
                 }
                 if (!tempFile.renameTo(finalFile)) {
                     tempFile.copyTo(finalFile, overwrite = true)
@@ -359,13 +381,13 @@ class ModelManager(
                     val entry = zip.nextEntry ?: break
                     val name = entry.name.replace('\\', '/')
                     require(!name.startsWith("/") && name.split('/').none { it == ".." }) {
-                        "Model package ${pkg.id} contains an unsafe path: $name"
+                        KagiriLocale.tr("Model package %s contains an unsafe path: %s").format(pkg.id, name)
                     }
                     val destination = File(staging, name)
                     require(
                         destination.canonicalPath.startsWith(staging.canonicalPath + File.separator) ||
                             destination.canonicalPath == staging.canonicalPath,
-                    ) { "Model package ${pkg.id} contains an unsafe path: $name" }
+                    ) { KagiriLocale.tr("Model package %s contains an unsafe path: %s").format(pkg.id, name) }
                     if (entry.isDirectory) {
                         destination.mkdirs()
                     } else {
@@ -376,7 +398,7 @@ class ModelManager(
                     zip.closeEntry()
                 }
             }
-            require(extractedFiles > 0) { "Model package ${pkg.id} archive is empty" }
+            require(extractedFiles > 0) { KagiriLocale.tr("Model package %s archive is empty").format(pkg.id) }
             val marker = JSONObject()
                 .put("id", pkg.id)
                 .put("version", pkg.version)
@@ -385,7 +407,7 @@ class ModelManager(
                 .put("fileName", pkg.fileName)
             File(staging, MARKER_FILE_NAME).writeText(marker.toString())
             if (targetDir.exists() && !targetDir.deleteRecursively()) {
-                throw IOException("Could not replace existing model package ${pkg.id}")
+                throw IOException(KagiriLocale.tr("Could not replace existing model package %s").format(pkg.id))
             }
             if (!staging.renameTo(targetDir)) {
                 staging.copyRecursively(targetDir, overwrite = true)

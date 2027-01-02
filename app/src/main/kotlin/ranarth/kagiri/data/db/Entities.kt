@@ -53,6 +53,7 @@ data class ChapterEntity(
     val author: String? = null,
     val url: String,
     val isRead: Boolean = false,
+    val isReadManually: Boolean = false,
     val lastPageRead: Int = 0,
     val totalPages: Int = 0,
     val isDownloaded: Boolean = false,

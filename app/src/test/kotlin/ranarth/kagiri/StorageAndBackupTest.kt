@@ -24,6 +24,7 @@ import ranarth.kagiri.data.StorageBucket
 import ranarth.kagiri.data.autoBackupFilesToDelete
 import ranarth.kagiri.data.filterBackupCategories
 import ranarth.kagiri.data.isApiKeySetting
+import ranarth.kagiri.data.migrateBackupIntervalDays
 import ranarth.kagiri.data.orphanBookFolderIds
 import ranarth.kagiri.data.storageDirectorySize
 import ranarth.kagiri.data.db.BookEntity
@@ -69,6 +70,17 @@ class StorageAndBackupTest {
             autoBackupFilesToDelete(names, maxFiles = 2),
         )
         assertTrue(autoBackupFilesToDelete(names, maxFiles = 5).isEmpty())
+    }
+
+    @Test
+    fun oldBackupIntervalsMigrateToWholeDays() {
+        assertEquals(1, migrateBackupIntervalDays(60))
+        assertEquals(1, migrateBackupIntervalDays(6 * 60))
+        assertEquals(1, migrateBackupIntervalDays(12 * 60))
+        assertEquals(1, migrateBackupIntervalDays(24 * 60))
+        assertEquals(3, migrateBackupIntervalDays(3 * 24 * 60))
+        assertEquals(7, migrateBackupIntervalDays(7 * 24 * 60))
+        assertEquals(30, migrateBackupIntervalDays(90 * 24 * 60))
     }
 
     @Test

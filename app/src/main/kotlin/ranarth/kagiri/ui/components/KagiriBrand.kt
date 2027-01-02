@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -21,7 +22,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -59,16 +62,28 @@ fun OcrFlagChip(
     code: String,
     downloaded: Boolean,
     modifier: Modifier = Modifier,
+    selected: Boolean = downloaded,
+    onClick: (() -> Unit)? = null,
 ) {
     val colors = LocalKagiriColors.current
     val shape = RoundedCornerShape(14.dp)
     Row(
         modifier = modifier
-            .semantics { contentDescription = languageName }
+            .semantics {
+                contentDescription = languageName
+                this.selected = selected
+            }
             .clip(shape)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier
+                },
+            )
             .background(
-                if (downloaded) {
-                    Brush.horizontalGradient(listOf(colors.secondaryContainer, colors.primary))
+                if (selected) {
+                    colors.primaryActionBrush()
                 } else {
                     Brush.horizontalGradient(
                         listOf(
@@ -78,16 +93,16 @@ fun OcrFlagChip(
                     )
                 },
             )
-            .border(0.75.dp, if (downloaded) colors.activeBorder else colors.glassBorder, shape)
+            .border(0.75.dp, if (selected) colors.activeBorder else colors.glassBorder, shape)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (downloaded) {
+        if (selected) {
             Icon(
                 KagiriIcons.Check,
                 contentDescription = null,
-                tint = colors.cyan,
+                tint = if (colors.isDark) colors.cyan else colors.onPrimaryAction,
                 modifier = Modifier.size(14.dp),
             )
         }
@@ -95,7 +110,8 @@ fun OcrFlagChip(
             modifier = Modifier
                 .size(width = 26.dp, height = 18.dp)
                 .clip(RoundedCornerShape(4.dp))
-                .alpha(if (downloaded) 1f else 0.45f),
+                .border(0.5.dp, colors.glassBorder, RoundedCornerShape(4.dp))
+                .alpha(if (selected) 1f else 0.45f),
         ) {
             FlagCanvas(code = code, modifier = Modifier.matchParentSize())
         }
@@ -108,7 +124,7 @@ private fun FlagCanvas(code: String, modifier: Modifier = Modifier) {
         val w = size.width
         val h = size.height
         when (code.uppercase()) {
-            "JP" -> {
+            "JP", "JA" -> {
                 drawRect(Color.White)
                 drawCircle(Color(0xFFBC002D), radius = h * 0.3f, center = center)
             }
@@ -140,13 +156,26 @@ private fun FlagCanvas(code: String, modifier: Modifier = Modifier) {
                     size = androidx.compose.ui.geometry.Size(h * 0.64f, h * 0.64f))
                 drawCircle(Color(0xFFCD2E3A), radius = h * 0.16f, center = Offset(w / 2 - h * 0.16f, h / 2))
                 drawCircle(Color(0xFF0047A0), radius = h * 0.16f, center = Offset(w / 2 + h * 0.16f, h / 2))
+                val trigram = Color(0xFF111111)
+                val barW = w * 0.16f
+                val barH = h * 0.055f
+                listOf(0.10f to 0.16f, 0.74f to 0.16f, 0.10f to 0.66f, 0.74f to 0.66f)
+                    .forEach { (x, y) ->
+                        repeat(3) { row ->
+                            drawRect(
+                                trigram,
+                                topLeft = Offset(w * x, h * y + row * h * 0.09f),
+                                size = androidx.compose.ui.geometry.Size(barW, barH),
+                            )
+                        }
+                    }
             }
             "ID" -> {
                 drawRect(Color(0xFFE70011), size = androidx.compose.ui.geometry.Size(w, h / 2))
                 drawRect(Color.White, topLeft = Offset(0f, h / 2), size = androidx.compose.ui.geometry.Size(w, h / 2))
             }
             else -> {
-                drawRect(Color(0xFF2F3659))
+                drawRect(Color(0xFF3A3A3C))
             }
         }
     }

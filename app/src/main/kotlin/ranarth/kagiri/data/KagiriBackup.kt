@@ -5,8 +5,6 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -34,6 +32,7 @@ import java.util.Base64
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import ranarth.kagiri.ui.KagiriLocale
 
 data class BackupBook(
     val sourceId: String,
@@ -61,6 +60,7 @@ data class BackupChapter(
     val author: String? = null,
     val url: String,
     val isRead: Boolean = false,
+    val isReadManually: Boolean = false,
     val lastPageRead: Int = 0,
     val totalPages: Int = 0,
     val updatedAt: Long = 0L,
@@ -410,15 +410,15 @@ object KagiriBackupCodec {
         val root = try {
             JSONObject(text)
         } catch (e: Exception) {
-            throw IOException("Backup file is not valid JSON", e)
+            throw IOException(KagiriLocale.tr("Backup file is not valid JSON"), e)
         }
         val format = root.optString("format")
         if (format != KagiriBackupData.FORMAT) {
-            throw IOException("Not a Kagiri backup file")
+            throw IOException(KagiriLocale.tr("Not a Kagiri backup file"))
         }
         val version = root.optInt("version", 0)
         if (version < 1 || version > KagiriBackupData.CURRENT_VERSION) {
-            throw IOException("Unsupported backup version $version")
+            throw IOException(KagiriLocale.tr("Unsupported backup version %s").format(version))
         }
         return KagiriBackupData(
             format = format,
@@ -613,6 +613,7 @@ object KagiriBackupCodec {
                         .putOpt("author", chapter.author)
                         .put("url", chapter.url)
                         .put("isRead", chapter.isRead)
+                        .put("isReadManually", chapter.isReadManually)
                         .put("lastPageRead", chapter.lastPageRead)
                         .put("totalPages", chapter.totalPages)
                         .put("updatedAt", chapter.updatedAt),
@@ -631,6 +632,7 @@ object KagiriBackupCodec {
                 author = chapter.optNullableString("author"),
                 url = chapter.optString("url"),
                 isRead = chapter.optBoolean("isRead", false),
+                isReadManually = chapter.optBoolean("isReadManually", false),
                 lastPageRead = chapter.optInt("lastPageRead", 0),
                 totalPages = chapter.optInt("totalPages", 0),
                 updatedAt = chapter.optLong("updatedAt", 0L),
@@ -701,6 +703,7 @@ class KagiriBackupManager(
                     author = chapter.author,
                     url = chapter.url,
                     isRead = chapter.isRead,
+                    isReadManually = chapter.isReadManually,
                     lastPageRead = chapter.lastPageRead,
                     totalPages = chapter.totalPages,
                     updatedAt = chapter.updatedAt,
@@ -891,10 +894,10 @@ class KagiriBackupManager(
 
     suspend fun importData(data: KagiriBackupData): BackupImportReport {
         if (data.format != KagiriBackupData.FORMAT) {
-            throw IOException("Not a Kagiri backup file")
+            throw IOException(KagiriLocale.tr("Not a Kagiri backup file"))
         }
         if (data.version > KagiriBackupData.CURRENT_VERSION) {
-            throw IOException("Unsupported backup version ${data.version}")
+            throw IOException(KagiriLocale.tr("Unsupported backup version %s").format(data.version))
         }
         val now = System.currentTimeMillis()
         val bookIds = mutableMapOf<Pair<String, String>, Long>()
@@ -929,6 +932,8 @@ class KagiriBackupManager(
                     author = chapter.author ?: old?.author,
                     url = chapter.url.ifBlank { old?.url ?: chapter.externalId },
                     isRead = (old?.isRead ?: false) || chapter.isRead,
+                    isReadManually = ((old?.isRead == true) && old.isReadManually) ||
+                        (chapter.isRead && chapter.isReadManually),
                     lastPageRead = maxOf(old?.lastPageRead ?: 0, chapter.lastPageRead),
                     totalPages = maxOf(old?.totalPages ?: 0, chapter.totalPages),
                     isDownloaded = old?.isDownloaded ?: false,
@@ -1258,16 +1263,28 @@ class BackupSettingsStore(context: Context) {
         get() = prefs.getString(KEY_FOLDER_NAME, "") ?: ""
         set(value) = prefs.edit().putString(KEY_FOLDER_NAME, value).apply()
 
-    var intervalMinutes: Int
-        get() = prefs.getInt(KEY_INTERVAL_MINUTES, DEFAULT_INTERVAL_MINUTES)
-            .coerceAtLeast(MIN_INTERVAL_MINUTES)
-        set(value) = prefs.edit()
-            .putInt(KEY_INTERVAL_MINUTES, value.coerceAtLeast(MIN_INTERVAL_MINUTES))
-            .apply()
+    var intervalDays: Int
+        get() = if (prefs.contains(KEY_INTERVAL_DAYS)) {
+            prefs.getInt(KEY_INTERVAL_DAYS, DEFAULT_INTERVAL_DAYS)
+                .coerceIn(MIN_INTERVAL_DAYS, MAX_INTERVAL_DAYS)
+        } else {
+            migrateBackupIntervalDays(
+                prefs.getInt(KEY_INTERVAL_MINUTES, DEFAULT_INTERVAL_DAYS * MINUTES_PER_DAY),
+            )
+        }
+        set(value) {
+            val days = value.coerceIn(MIN_INTERVAL_DAYS, MAX_INTERVAL_DAYS)
+            prefs.edit()
+                .putInt(KEY_INTERVAL_DAYS, days)
+                .putInt(KEY_INTERVAL_MINUTES, days * MINUTES_PER_DAY)
+                .apply()
+        }
 
     var maxBackupFiles: Int
-        get() = prefs.getInt(KEY_MAX_FILES, DEFAULT_MAX_FILES).coerceIn(1, 50)
-        set(value) = prefs.edit().putInt(KEY_MAX_FILES, value.coerceIn(1, 50)).apply()
+        get() = prefs.getInt(KEY_MAX_FILES, DEFAULT_MAX_FILES).coerceIn(1, MAX_BACKUP_FILES)
+        set(value) = prefs.edit()
+            .putInt(KEY_MAX_FILES, value.coerceIn(1, MAX_BACKUP_FILES))
+            .apply()
 
     var lastManualBackupAt: Long
         get() = prefs.getLong(KEY_LAST_MANUAL, 0L)
@@ -1293,11 +1310,12 @@ class BackupSettingsStore(context: Context) {
 
     companion object {
         const val PREFS_NAME = "kagiri_backup"
-        const val MIN_INTERVAL_MINUTES = 60
-        const val DEFAULT_INTERVAL_MINUTES = 24 * 60
+        const val MIN_INTERVAL_DAYS = 1
+        const val MAX_INTERVAL_DAYS = 30
+        const val DEFAULT_INTERVAL_DAYS = 1
+        const val MAX_BACKUP_FILES = 30
         const val DEFAULT_MAX_FILES = 5
-        val INTERVAL_OPTIONS_MINUTES = listOf(60, 6 * 60, 12 * 60, 24 * 60, 3 * 24 * 60, 7 * 24 * 60)
-        val MAX_FILES_OPTIONS = listOf(1, 3, 5, 10, 20)
+        private const val MINUTES_PER_DAY = 24 * 60
         private const val KEY_COVERS = "include_covers"
         private const val KEY_SETTINGS = "include_settings"
         private const val KEY_API_KEYS = "include_api_keys"
@@ -1306,6 +1324,7 @@ class BackupSettingsStore(context: Context) {
         private const val KEY_AUTO_ENABLED = "auto_enabled"
         private const val KEY_FOLDER_URI = "folder_uri"
         private const val KEY_FOLDER_NAME = "folder_name"
+        private const val KEY_INTERVAL_DAYS = "interval_days"
         private const val KEY_INTERVAL_MINUTES = "interval_minutes"
         private const val KEY_MAX_FILES = "max_files"
         private const val KEY_LAST_MANUAL = "last_manual_at"
@@ -1313,6 +1332,11 @@ class BackupSettingsStore(context: Context) {
         private const val KEY_LAST_AUTO_ERROR = "last_auto_error"
     }
 }
+
+/** Old sub-day intervals become 1 day; longer ones round up to whole days. Pure. */
+fun migrateBackupIntervalDays(intervalMinutes: Int): Int =
+    ((intervalMinutes + 24 * 60 - 1) / (24 * 60))
+        .coerceIn(BackupSettingsStore.MIN_INTERVAL_DAYS, BackupSettingsStore.MAX_INTERVAL_DAYS)
 
 const val AUTO_BACKUP_FILE_PREFIX = "kagiri-backup-"
 
@@ -1332,7 +1356,6 @@ fun autoBackupFileName(now: Long): String {
 
 object AutoBackupScheduler {
     private const val UNIQUE_PERIODIC = "kagiri-auto-backup"
-    private const val UNIQUE_NOW = "kagiri-auto-backup-now"
 
     fun apply(context: Context) {
         val store = BackupSettingsStore(context)
@@ -1342,8 +1365,8 @@ object AutoBackupScheduler {
             return
         }
         val request = PeriodicWorkRequestBuilder<AutoBackupWorker>(
-            store.intervalMinutes.toLong(),
-            TimeUnit.MINUTES,
+            store.intervalDays.toLong(),
+            TimeUnit.DAYS,
         ).build()
         workManager.enqueueUniquePeriodicWork(
             UNIQUE_PERIODIC,
@@ -1352,11 +1375,6 @@ object AutoBackupScheduler {
         )
     }
 
-    fun runNow(context: Context) {
-        val request = OneTimeWorkRequestBuilder<AutoBackupWorker>().build()
-        WorkManager.getInstance(context.applicationContext)
-            .enqueueUniqueWork(UNIQUE_NOW, ExistingWorkPolicy.REPLACE, request)
-    }
 }
 
 class AutoBackupWorker(
@@ -1368,7 +1386,7 @@ class AutoBackupWorker(
         if (!store.autoBackupEnabled) return@withContext Result.success()
         if (!store.hasFolderAccess()) {
             store.autoBackupEnabled = false
-            store.lastAutoError = "Folder access was lost"
+            store.lastAutoError = KagiriLocale.tr("Folder access was lost")
             return@withContext Result.failure()
         }
         try {
@@ -1383,7 +1401,7 @@ class AutoBackupWorker(
             store.lastAutoError = ""
             Result.success()
         } catch (e: Exception) {
-            store.lastAutoError = e.message ?: "Auto backup failed"
+            store.lastAutoError = e.message ?: KagiriLocale.tr("Auto backup failed")
             Result.retry()
         }
     }
@@ -1397,10 +1415,10 @@ class AutoBackupWorker(
             parentUri,
             "application/json",
             fileName,
-        ) ?: throw IOException("Could not create backup file in the chosen folder")
+        ) ?: throw IOException(KagiriLocale.tr("Could not create backup file in the chosen folder"))
         resolver.openOutputStream(documentUri)?.use { out ->
             out.write(text.toByteArray(Charsets.UTF_8))
-        } ?: throw IOException("Could not write backup file")
+        } ?: throw IOException(KagiriLocale.tr("Could not write backup file"))
     }
 
     private fun rotateBackups(context: Context, treeUri: Uri, maxFiles: Int) {

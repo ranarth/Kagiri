@@ -30,7 +30,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,7 +56,9 @@ import ranarth.kagiri.core.TranslationProviderOptions
 import ranarth.kagiri.core.TtsVoicePreset
 import ranarth.kagiri.core.translationLanguageName
 import ranarth.kagiri.core.translationProviderLabel
+import ranarth.kagiri.ui.tr
 import ranarth.kagiri.ui.components.KagiriGlassSurface
+import ranarth.kagiri.ui.components.kagiriSwitchColors
 import ranarth.kagiri.ui.components.KagiriIcons
 import ranarth.kagiri.ui.components.KagiriPrimaryButton
 import ranarth.kagiri.ui.components.KagiriSecondaryButton
@@ -175,6 +176,7 @@ internal fun NovelSheetFooter(
 private fun SectionHeader(
     label: String,
     expanded: Boolean,
+    value: String? = null,
     onClick: () -> Unit,
 ) {
     val colors = LocalKagiriColors.current
@@ -188,15 +190,30 @@ private fun SectionHeader(
             .clickable(onClick = onClick)
             .padding(horizontal = 2.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
             label,
             color = colors.onSurfaceVariant,
-            fontSize = 12.sp,
+            fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.8.sp,
-            modifier = Modifier.weight(1f),
+            letterSpacing = 0.4.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.05f),
         )
+        if (!value.isNullOrBlank()) {
+            Text(
+                tr(value),
+                color = colors.cyan,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                modifier = Modifier.weight(1.45f),
+            )
+        }
         Icon(
             if (expanded) KagiriIcons.ChevronDown else KagiriIcons.ChevronRight,
             contentDescription = null,
@@ -237,7 +254,7 @@ private fun ChoicePills(
                     .padding(horizontal = 18.dp, vertical = 10.dp),
             ) {
                 Text(
-                    option,
+                    tr(option),
                     color = if (active) Color.White else colors.onSurface,
                     fontSize = 14.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
@@ -270,13 +287,7 @@ private fun ToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = colors.primary,
-                uncheckedThumbColor = colors.onSurfaceVariant,
-                uncheckedTrackColor = colors.glassSurface,
-                uncheckedBorderColor = colors.glassBorder,
-            ),
+            colors = kagiriSwitchColors(),
         )
     }
 }
@@ -326,7 +337,7 @@ private fun ValueRow(
     ) {
         Text(title, color = colors.onSurface, fontSize = 15.sp, modifier = Modifier.weight(1f))
         Text(
-            value,
+            tr(value),
             color = colors.cyan,
             fontSize = 13.sp,
             maxLines = 1,
@@ -358,13 +369,13 @@ internal fun NovelMoreSheet(
         expanded = if (expanded == name) null else name
     }
     NovelSheetShell(
-        title = "More",
-        subtitle = "Highlighting and extra reading options",
+        title = tr("More"),
+        subtitle = tr("Highlighting and extra reading options"),
         hazeState = hazeState,
         onClose = onClose,
-        footer = { NovelSheetFooter("Close", "Save", onClose, onSave) },
+        footer = { NovelSheetFooter(tr("Close"), tr("Save"), onClose, onSave) },
     ) {
-        SectionHeader("TOOLS", expanded == "tools") { toggle("tools") }
+        SectionHeader(tr("TOOLS"), expanded == "tools") { toggle("tools") }
         if (expanded == "tools") {
             Row(
                 modifier = Modifier
@@ -397,7 +408,7 @@ internal fun NovelMoreSheet(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "Rename terms across this book with rules",
+                        tr("Rename terms across this book with rules"),
                         color = colors.onSurfaceVariant,
                         fontSize = 12.5.sp,
                     )
@@ -410,7 +421,7 @@ internal fun NovelMoreSheet(
                 )
             }
         }
-        SectionHeader("READING MODE", expanded == "mode") { toggle("mode") }
+        SectionHeader(tr("READING MODE"), expanded == "mode") { toggle("mode") }
         if (expanded == "mode") {
             ChoicePills(
                 options = listOf("Feed", "Pages"),
@@ -421,23 +432,23 @@ internal fun NovelMoreSheet(
                 )
             }
         }
-        SectionHeader("READING", expanded == "reading") { toggle("reading") }
+        SectionHeader(tr("READING"), expanded == "reading") { toggle("reading") }
         if (expanded == "reading") {
-            ToggleRow("Keep screen on", checked = draft.keepScreenOn) {
+            ToggleRow(tr("Keep screen on"), checked = draft.keepScreenOn) {
                 onDraftChange(draft.copy(keepScreenOn = it))
             }
             ToggleRow(
-                "Fullscreen",
-                "Hides the system bars while the menu is closed",
+                tr("Fullscreen"),
+                tr("Hides the system bars while the menu is closed"),
                 draft.fullscreen,
             ) { onDraftChange(draft.copy(fullscreen = it)) }
             ToggleRow(
-                "Selectable text",
-                "Long-press to select and copy text",
+                tr("Selectable text"),
+                tr("Long-press to select and copy text"),
                 draft.selectableText,
             ) { onDraftChange(draft.copy(selectableText = it)) }
             Text(
-                "Menu opens with",
+                tr("Menu opens with"),
                 color = colors.onSurfaceVariant,
                 fontSize = 12.5.sp,
                 modifier = Modifier.padding(top = 6.dp),
@@ -449,7 +460,7 @@ internal fun NovelMoreSheet(
                 onDraftChange(draft.copy(menuTapCount = if (choice == "2 taps") 2 else 1))
             }
         }
-        SectionHeader("MENU OPENS WITH", expanded == "menu") { toggle("menu") }
+        SectionHeader(tr("MENU OPENS WITH"), expanded == "menu") { toggle("menu") }
         if (expanded == "menu") {
             ChoicePills(
                 options = listOf("1 tap", "2 taps"),
@@ -458,14 +469,14 @@ internal fun NovelMoreSheet(
                 onDraftChange(draft.copy(menuTapCount = if (choice == "2 taps") 2 else 1))
             }
         }
-        SectionHeader("HIGHLIGHTING", expanded == "highlight") { toggle("highlight") }
+        SectionHeader(tr("HIGHLIGHTING"), expanded == "highlight") { toggle("highlight") }
         if (expanded == "highlight") {
-            ToggleRow("Manual highlight", checked = draft.manualHighlight) {
+            ToggleRow(tr("Manual highlight"), checked = draft.manualHighlight) {
                 onDraftChange(draft.copy(manualHighlight = it))
             }
             if (draft.manualHighlight) {
                 Text(
-                    "Long-press a paragraph to highlight or remove its highlight.",
+                    tr("Long-press a paragraph to highlight or remove its highlight."),
                     color = colors.onSurfaceVariant,
                     fontSize = 12.5.sp,
                 )
@@ -474,7 +485,7 @@ internal fun NovelMoreSheet(
     }
 }
 
-private val NovelTextColors = listOf(
+internal val NovelTextColors = listOf(
     "theme" to null,
     "#000000" to Color(0xFF000000),
     "#333333" to Color(0xFF333333),
@@ -490,31 +501,32 @@ private val NovelTextColors = listOf(
     "#8E24AA" to Color(0xFF8E24AA),
 )
 
-private val NovelBackgroundColors = listOf(
+internal val NovelBackgroundColors = listOf(
     "theme" to null,
     "#FFFFFF" to Color(0xFFFFFFFF),
     "#FFF8E7" to Color(0xFFFFF8E7),
     "#F5EAD6" to Color(0xFFF5EAD6),
     "#E8DCC3" to Color(0xFFE8DCC3),
-    "#DCE8D5" to Color(0xFFDCE8D5),
-    "#20242B" to Color(0xFF20242B),
-    "#111318" to Color(0xFF111318),
+    "#EDEDED" to Color(0xFFEDEDED),
+    "#3A4547" to Color(0xFF3A4547),
+    "#262626" to Color(0xFF262626),
     "#000000" to Color(0xFF000000),
-    "#14231C" to Color(0xFF14231C),
-    "#1B2A22" to Color(0xFF1B2A22),
-    "#2A1E22" to Color(0xFF2A1E22),
-    "#241A1A" to Color(0xFF241A1A),
+    "#141A2E" to Color(0xFF141A2E),
+    "#1E2E1E" to Color(0xFF1E2E1E),
+    "#0F2E2E" to Color(0xFF0F2E2E),
+    "#2E1618" to Color(0xFF2E1618),
+    "#241A33" to Color(0xFF241A33),
 )
 
 @Composable
-private fun ColorPalette(
+internal fun ColorPalette(
     title: String,
     colorsList: List<Pair<String, Color?>>,
     selected: String,
     onSelect: (String) -> Unit,
 ) {
     val colors = LocalKagiriColors.current
-    Text(title, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    Text(tr(title), color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         colorsList.chunked(6).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -570,18 +582,18 @@ internal fun NovelStyleSheet(
         expanded = if (expanded == name) null else name
     }
     NovelSheetShell(
-        title = "Style",
-        subtitle = "Font, spacing, margins and text colors",
+        title = tr("Style"),
+        subtitle = tr("Font, spacing, margins and text colors"),
         hazeState = hazeState,
         onClose = onClose,
-        headerAction = "Reset style",
+        headerAction = tr("Reset style"),
         onHeaderAction = onReset,
-        footer = { NovelSheetFooter("Cancel", "Save", onClose, onSave) },
+        footer = { NovelSheetFooter(tr("Cancel"), tr("Save"), onClose, onSave) },
     ) {
-        SectionHeader("TYPOGRAPHY", expanded == "type") { toggle("type") }
+        SectionHeader(tr("TYPOGRAPHY"), expanded == "type") { toggle("type") }
         if (expanded == "type") {
             ValueRow(
-                "Font",
+                tr("Font"),
                 when (draft.fontFamily) {
                     "serif" -> "Serif"
                     "sans" -> "Sans"
@@ -613,98 +625,98 @@ internal fun NovelStyleSheet(
                 }
             }
             ValueRow(
-                "Custom font",
-                draft.customFontName.ifBlank { "Not selected" },
+                tr("Custom font"),
+                draft.customFontName.ifBlank { tr("Not selected") },
                 onPickCustomFont,
             )
             SliderRow(
-                "Font size",
+                tr("Font size"),
                 "${draft.fontSizeSp} sp",
                 draft.fontSizeSp.toFloat(),
                 12f..30f,
                 17,
             ) { onDraftChange(draft.copy(fontSizeSp = it.toInt())) }
             SliderRow(
-                "Line spacing",
+                tr("Line spacing"),
                 String.format(Locale.US, "%.2fx", draft.lineHeightPercent / 100f),
                 draft.lineHeightPercent.toFloat(),
                 100f..220f,
                 23,
             ) { onDraftChange(draft.copy(lineHeightPercent = it.toInt())) }
             SliderRow(
-                "Paragraph spacing",
+                tr("Paragraph spacing"),
                 "${draft.paragraphSpacingDp} dp",
                 draft.paragraphSpacingDp.toFloat(),
                 0f..48f,
                 23,
             ) { onDraftChange(draft.copy(paragraphSpacingDp = it.toInt())) }
             SliderRow(
-                "Letter spacing",
+                tr("Letter spacing"),
                 String.format(Locale.US, "%.2f em", draft.letterSpacingEm100 / 100f),
                 draft.letterSpacingEm100.toFloat(),
                 0f..30f,
                 29,
             ) { onDraftChange(draft.copy(letterSpacingEm100 = it.toInt())) }
-            ToggleRow("Bold", checked = draft.bold) {
+            ToggleRow(tr("Bold"), checked = draft.bold) {
                 onDraftChange(draft.copy(bold = it))
             }
-            ToggleRow("Italic", checked = draft.italic) {
+            ToggleRow(tr("Italic"), checked = draft.italic) {
                 onDraftChange(draft.copy(italic = it))
             }
-            ToggleRow("Underline", checked = draft.underline) {
+            ToggleRow(tr("Underline"), checked = draft.underline) {
                 onDraftChange(draft.copy(underline = it))
             }
-            ToggleRow("Shadow", checked = draft.shadow) {
+            ToggleRow(tr("Shadow"), checked = draft.shadow) {
                 onDraftChange(draft.copy(shadow = it))
             }
         }
-        SectionHeader("LAYOUT", expanded == "layout") { toggle("layout") }
+        SectionHeader(tr("LAYOUT"), expanded == "layout") { toggle("layout") }
         if (expanded == "layout") {
             SliderRow(
-                "Left margin",
+                tr("Left margin"),
                 "${draft.leftMarginDp} dp",
                 draft.leftMarginDp.toFloat(),
                 0f..64f,
                 31,
             ) { onDraftChange(draft.copy(leftMarginDp = it.toInt())) }
             SliderRow(
-                "Right margin",
+                tr("Right margin"),
                 "${draft.rightMarginDp} dp",
                 draft.rightMarginDp.toFloat(),
                 0f..64f,
                 31,
             ) { onDraftChange(draft.copy(rightMarginDp = it.toInt())) }
             SliderRow(
-                "Top margin",
+                tr("Top margin"),
                 "${draft.topMarginDp} dp",
                 draft.topMarginDp.toFloat(),
                 0f..64f,
                 31,
             ) { onDraftChange(draft.copy(topMarginDp = it.toInt())) }
             SliderRow(
-                "Bottom margin",
+                tr("Bottom margin"),
                 "${draft.bottomMarginDp} dp",
                 draft.bottomMarginDp.toFloat(),
                 0f..64f,
                 31,
             ) { onDraftChange(draft.copy(bottomMarginDp = it.toInt())) }
-            ToggleRow("Justify", checked = draft.justify) {
+            ToggleRow(tr("Justify"), checked = draft.justify) {
                 onDraftChange(draft.copy(justify = it))
             }
-            ToggleRow("Hyphenation", checked = draft.hyphenation) {
+            ToggleRow(tr("Hyphenation"), checked = draft.hyphenation) {
                 onDraftChange(draft.copy(hyphenation = it))
             }
-            ToggleRow("Paragraph indent", checked = draft.paragraphIndent) {
+            ToggleRow(tr("Paragraph indent"), checked = draft.paragraphIndent) {
                 onDraftChange(draft.copy(paragraphIndent = it))
             }
-            ToggleRow("First-letter bold", checked = draft.firstLetterBold) {
+            ToggleRow(tr("First-letter bold"), checked = draft.firstLetterBold) {
                 onDraftChange(draft.copy(firstLetterBold = it))
             }
-            ToggleRow("Split sentences", checked = draft.splitSentences) {
+            ToggleRow(tr("Split sentences"), checked = draft.splitSentences) {
                 onDraftChange(draft.copy(splitSentences = it))
             }
         }
-        SectionHeader("COLORS", expanded == "colors") { toggle("colors") }
+        SectionHeader(tr("COLORS"), expanded == "colors") { toggle("colors") }
         if (expanded == "colors") {
             ColorPalette("Text color", NovelTextColors, draft.textColor) {
                 onDraftChange(draft.copy(textColor = it))
@@ -719,8 +731,8 @@ internal fun NovelStyleSheet(
                 )
             }
             ValueRow(
-                "Custom background",
-                draft.customBackgroundName.ifBlank { "Not selected" },
+                tr("Custom background"),
+                draft.customBackgroundName.ifBlank { tr("Not selected") },
                 onPickCustomBackground,
             )
         }
@@ -847,31 +859,32 @@ internal fun NovelTranslationSheet(
     val effectiveSource = sourceOverride.ifBlank { globalSource }
     val effectiveTarget = targetOverride.ifBlank { globalTarget }
     val level = when {
-        !enabled || mode == "off" -> "Off"
-        mode == "replace" -> "Replace"
-        else -> "Bilingual"
+        !enabled -> tr("Off")
+        mode == "translation_first" -> tr("Bilingual · Translation first")
+        mode == "original_first" -> tr("Bilingual · Original first")
+        else -> tr("Replace")
     }
 
     if (languagePicker != null) {
         val pickingSource = languagePicker == "source"
         NovelSheetShell(
-            title = if (pickingSource) "Source language" else "Target language",
+            title = if (pickingSource) tr("Source language") else tr("Target language"),
             subtitle = "",
             hazeState = hazeState,
             onClose = { languagePicker = null },
             footer = {
                 KagiriSecondaryButton(
-                    "Close",
+                    tr("Close"),
                     { languagePicker = null },
                     Modifier.fillMaxWidth(),
                 )
             },
         ) {
-            SearchField(languageSearch, "Search languages") { languageSearch = it }
+            SearchField(languageSearch, tr("Search languages")) { languageSearch = it }
             Spacer(Modifier.height(12.dp))
             if (recentPairs.isNotEmpty()) {
                 Text(
-                    "RECENT PAIRS",
+                    tr("RECENT PAIRS"),
                     color = colors.onSurfaceVariant,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -892,7 +905,7 @@ internal fun NovelTranslationSheet(
                             modifier = Modifier.weight(1f),
                         )
                         Text(
-                            "Apply",
+                            tr("Apply"),
                             color = colors.cyan,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -906,7 +919,7 @@ internal fun NovelTranslationSheet(
                         )
                         Icon(
                             KagiriIcons.Trash,
-                            contentDescription = "Remove recent pair",
+                            contentDescription = tr("Remove recent pair"),
                             tint = colors.onSurfaceVariant,
                             modifier = Modifier
                                 .size(18.dp)
@@ -918,7 +931,7 @@ internal fun NovelTranslationSheet(
                 }
             }
             Text(
-                "ALL LANGUAGES",
+                tr("ALL LANGUAGES"),
                 color = colors.onSurfaceVariant,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -971,9 +984,9 @@ internal fun NovelTranslationSheet(
                     Icon(
                         KagiriIcons.Star,
                         contentDescription = if (language.code in favoriteLanguages) {
-                            "Remove favorite"
+                            tr("Remove favorite")
                         } else {
-                            "Add favorite"
+                            tr("Add favorite")
                         },
                         tint = if (language.code in favoriteLanguages) {
                             colors.warning
@@ -1000,22 +1013,28 @@ internal fun NovelTranslationSheet(
 
     NovelSheetShell(
         title = "Translation",
-        subtitle = "Translation for this novel",
+        subtitle = tr("Translation for this novel"),
         hazeState = hazeState,
         onClose = onClose,
-        footer = { NovelSheetFooter("Close", "Save", onClose, onSave) },
+        footer = { NovelSheetFooter(tr("Close"), tr("Save"), onClose, onSave) },
     ) {
         Text(
-            "Translation level: $level",
+            tr("Translation level: %s").format(level),
             color = colors.onSurfaceVariant,
             fontSize = 12.5.sp,
         )
-        ToggleRow("Enable translation", checked = enabled) { value ->
+        ToggleRow(tr("Enable translation"), checked = enabled) { value ->
             onEnabledChange(value)
-            if (value && mode == "off") onModeChange("replace")
-            if (!value) onModeChange("off")
         }
-        SectionHeader("TRANSLATION SERVICE", expanded == "provider") {
+        SectionHeader(
+            "TRANSLATION SERVICE",
+            expanded == "provider",
+            value = if (providerOverride.isBlank()) {
+                "Global \u2014 ${translationProviderLabel(globalProvider)}"
+            } else {
+                translationProviderLabel(providerOverride)
+            },
+        ) {
             expanded = if (expanded == "provider") null else "provider"
         }
         if (expanded == "provider") {
@@ -1029,7 +1048,12 @@ internal fun NovelTranslationSheet(
                 }
             }
         }
-        SectionHeader("LANGUAGE PAIR", expanded == "language") {
+        SectionHeader(
+            tr("LANGUAGE PAIR"),
+            expanded == "language",
+            value = "${translationLanguageName(effectiveSource)} \u2192 " +
+                translationLanguageName(effectiveTarget),
+        ) {
             expanded = if (expanded == "language") null else "language"
         }
         if (expanded == "language") {
@@ -1047,7 +1071,7 @@ internal fun NovelTranslationSheet(
                         .padding(12.dp),
                 ) {
                     Text(
-                        "Source language",
+                        tr("Source language"),
                         color = colors.onSurfaceVariant,
                         fontSize = 11.5.sp,
                     )
@@ -1070,7 +1094,7 @@ internal fun NovelTranslationSheet(
                         .padding(12.dp),
                 ) {
                     Text(
-                        "Target language",
+                        tr("Target language"),
                         color = colors.onSurfaceVariant,
                         fontSize = 11.5.sp,
                     )
@@ -1084,21 +1108,24 @@ internal fun NovelTranslationSheet(
                     )
                 }
             }
-        } else {
-            Text(
-                "${translationLanguageName(effectiveSource)} → " +
-                    translationLanguageName(effectiveTarget),
-                color = colors.cyan,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(bottom = 6.dp),
-            )
         }
-        SectionHeader("PARALLEL TRANSLATION", expanded == "parallel") {
+        SectionHeader(
+            tr("PARALLEL TRANSLATION"),
+            expanded == "parallel",
+            value = when (mode) {
+                "translation_first" -> "Translation first"
+                "original_first" -> "Original first"
+                else -> "Off"
+            },
+        ) {
             expanded = if (expanded == "parallel") null else "parallel"
         }
         if (expanded == "parallel") {
             Text(
-                "Each paragraph appears twice, one under the other",
+                tr(
+                    "Off replaces the original. Translation first and Original first " +
+                        "show each paragraph twice, one under the other",
+                ),
                 color = colors.onSurfaceVariant,
                 fontSize = 12.5.sp,
             )
@@ -1114,42 +1141,15 @@ internal fun NovelTranslationSheet(
                     when (choice) {
                         "Translation first" -> "translation_first"
                         "Original first" -> "original_first"
-                        else -> if (enabled) "replace" else "off"
+                        else -> "off"
                     },
                 )
             }
             Text(
-                "Global for all books · applies immediately",
+                tr("Global for all books · applies immediately"),
                 color = colors.onSurfaceVariant,
                 fontSize = 12.sp,
             )
-        }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            "Display",
-            color = colors.onSurfaceVariant,
-            fontSize = 12.5.sp,
-        )
-        ChoicePills(
-            listOf("Off", "Replace", "Bilingual"),
-            level,
-        ) { choice ->
-            when (choice) {
-                "Off" -> {
-                    onEnabledChange(false)
-                    onModeChange("off")
-                }
-                "Replace" -> {
-                    onEnabledChange(true)
-                    onModeChange("replace")
-                }
-                else -> {
-                    onEnabledChange(true)
-                    onModeChange(
-                        if (mode == "original_first") "original_first" else "translation_first",
-                    )
-                }
-            }
         }
         if (translating) {
             Row(
@@ -1158,26 +1158,26 @@ internal fun NovelTranslationSheet(
             ) {
                 CircularProgressIndicator(color = colors.cyan, modifier = Modifier.size(18.dp))
                 Text(
-                    "Translating $translatedCount / $paragraphCount",
+                    tr("Translating %s / %s").format(translatedCount, paragraphCount),
                     color = colors.onSurfaceVariant,
                     fontSize = 13.sp,
                 )
             }
             KagiriSecondaryButton(
-                "Cancel translation",
+                tr("Cancel translation"),
                 onCancelTranslation,
                 Modifier.fillMaxWidth(),
             )
         } else {
             if (translatedCount > 0) {
                 Text(
-                    "Translated $translatedCount / $paragraphCount paragraphs.",
+                    tr("Translated %s / %s paragraphs.").format(translatedCount, paragraphCount),
                     color = colors.onSurfaceVariant,
                     fontSize = 13.sp,
                 )
             }
             KagiriPrimaryButton(
-                if (translatedCount == 0) "Translate chapter" else "Translate remaining",
+                if (translatedCount == 0) tr("Translate chapter") else tr("Translate remaining"),
                 onTranslateChapter,
                 Modifier.fillMaxWidth(),
             )
@@ -1213,16 +1213,16 @@ internal fun NovelTtsSheet(
     var expanded by remember { mutableStateOf<String?>(null) }
 
     fun voiceLabel(id: String): String =
-        voices.firstOrNull { it.id == id }?.name ?: "System default"
+        voices.firstOrNull { it.id == id }?.name ?: tr("System default")
 
     if (subview == "saved") {
         NovelSheetShell(
-            title = "Saved voices",
+            title = tr("Saved voices"),
             subtitle = voiceLabel(settings.originalVoiceId),
             hazeState = hazeState,
             onClose = { subview = null },
             footer = {
-                KagiriSecondaryButton("Close", { subview = null }, Modifier.fillMaxWidth())
+                KagiriSecondaryButton(tr("Close"), { subview = null }, Modifier.fillMaxWidth())
             },
         ) {
             Row(
@@ -1239,7 +1239,7 @@ internal fun NovelTtsSheet(
                 ) {
                     if (presetName.isEmpty()) {
                         Text(
-                            "Preset name",
+                            tr("Preset name"),
                             color = colors.onSurfaceVariant,
                             fontSize = 13.5.sp,
                         )
@@ -1257,7 +1257,7 @@ internal fun NovelTtsSheet(
                     )
                 }
                 KagiriPrimaryButton(
-                    "Save",
+                    tr("Save"),
                     {
                         val name = presetName.trim()
                         if (name.isNotEmpty()) {
@@ -1283,7 +1283,7 @@ internal fun NovelTtsSheet(
             }
             if (settings.presets.isEmpty()) {
                 Text(
-                    "No saved voices yet. Set a voice, speed and pitch, then save it here.",
+                    tr("No saved voices yet. Set a voice, speed and pitch, then save it here."),
                     color = colors.onSurfaceVariant,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(vertical = 14.dp),
@@ -1334,7 +1334,7 @@ internal fun NovelTtsSheet(
                         }
                         Icon(
                             KagiriIcons.Trash,
-                            contentDescription = "Delete preset",
+                            contentDescription = tr("Delete preset"),
                             tint = colors.onSurfaceVariant,
                             modifier = Modifier
                                 .size(19.dp)
@@ -1359,18 +1359,18 @@ internal fun NovelTtsSheet(
             settings.originalVoiceId
         }
         NovelSheetShell(
-            title = "Voices",
-            subtitle = "Pick a voice. Saved favorites also apply their speed and pitch.",
+            title = tr("Voices"),
+            subtitle = tr("Pick a voice. Saved favorites also apply their speed and pitch."),
             hazeState = hazeState,
             onClose = { subview = null },
             footer = {
-                KagiriSecondaryButton("Close", { subview = null }, Modifier.fillMaxWidth())
+                KagiriSecondaryButton(tr("Close"), { subview = null }, Modifier.fillMaxWidth())
             },
         ) {
-            SearchField(voiceSearch, "Search voices") { voiceSearch = it }
+            SearchField(voiceSearch, tr("Search voices")) { voiceSearch = it }
             Spacer(Modifier.height(12.dp))
             Text(
-                "CURRENT",
+                tr("CURRENT"),
                 color = colors.onSurfaceVariant,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1401,16 +1401,16 @@ internal fun NovelTtsSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("System default", color = colors.cyan, fontSize = 14.5.sp)
+                    Text(tr("System default"), color = colors.cyan, fontSize = 14.5.sp)
                     Text(
-                        "Reads with the default voice of this engine.",
+                        tr("Reads with the default voice of this engine."),
                         color = colors.onSurfaceVariant,
                         fontSize = 12.sp,
                     )
                 }
                 Icon(
                     KagiriIcons.Play,
-                    contentDescription = "Preview system default voice",
+                    contentDescription = tr("Preview system default voice"),
                     tint = colors.onSurface,
                     modifier = Modifier
                         .size(20.dp)
@@ -1418,7 +1418,7 @@ internal fun NovelTtsSheet(
                 )
             }
             Text(
-                "ALL VOICES",
+                tr("ALL VOICES"),
                 color = colors.onSurfaceVariant,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1436,14 +1436,14 @@ internal fun NovelTtsSheet(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        "Loading voices...",
+                        tr("Loading voices..."),
                         color = colors.onSurfaceVariant,
                         fontSize = 13.sp,
                     )
                 }
             } else if (voices.isEmpty()) {
                 Text(
-                    "This TTS engine does not expose selectable voices.",
+                    tr("This TTS engine does not expose selectable voices."),
                     color = colors.onSurfaceVariant,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(vertical = 12.dp),
@@ -1506,8 +1506,10 @@ internal fun NovelTtsSheet(
                                 fontWeight = FontWeight.Medium,
                             )
                             Text(
-                                "${if (voice.quality >= 400) "High quality" else "Basic quality"}" +
-                                    " · ${if (voice.networkRequired) "Online only" else "On-device"}",
+                                tr("%s · %s").format(
+                                    if (voice.quality >= 400) tr("High quality") else tr("Basic quality"),
+                                    if (voice.networkRequired) tr("Online only") else tr("On-device"),
+                                ),
                                 color = colors.onSurfaceVariant,
                                 fontSize = 12.sp,
                             )
@@ -1521,7 +1523,7 @@ internal fun NovelTtsSheet(
                         }
                         Icon(
                             KagiriIcons.Play,
-                            contentDescription = "Preview voice",
+                            contentDescription = tr("Preview voice"),
                             tint = colors.onSurface,
                             modifier = Modifier
                                 .size(20.dp)
@@ -1531,9 +1533,9 @@ internal fun NovelTtsSheet(
                         Icon(
                             KagiriIcons.Star,
                             contentDescription = if (voice.id in settings.favoriteVoiceIds) {
-                                "Remove favorite"
+                                tr("Remove favorite")
                             } else {
-                                "Add favorite"
+                                tr("Add favorite")
                             },
                             tint = if (voice.id in settings.favoriteVoiceIds) {
                                 colors.warning
@@ -1560,7 +1562,7 @@ internal fun NovelTtsSheet(
             }
             if (engines.size > 1) {
                 Text(
-                    "ENGINE",
+                    tr("ENGINE"),
                     color = colors.onSurfaceVariant,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1589,11 +1591,11 @@ internal fun NovelTtsSheet(
     }
 
     NovelSheetShell(
-        title = "Text-to-speech",
-        subtitle = "Voice, speed and playback controls.",
+        title = tr("Text-to-speech"),
+        subtitle = tr("Voice, speed and playback controls."),
         hazeState = hazeState,
         onClose = onClose,
-        headerAction = "Reset",
+        headerAction = tr("Reset"),
         onHeaderAction = {
             onSettingsChange(
                 settings.copy(
@@ -1609,7 +1611,7 @@ internal fun NovelTtsSheet(
             )
         },
         footer = {
-            KagiriSecondaryButton("Close", onClose, Modifier.fillMaxWidth())
+            KagiriSecondaryButton(tr("Close"), onClose, Modifier.fillMaxWidth())
         },
     ) {
         if (error != null) {
@@ -1618,14 +1620,14 @@ internal fun NovelTtsSheet(
             Text(status, color = colors.onSurfaceVariant, fontSize = 12.5.sp)
         }
         SliderRow(
-            "Speed",
+            tr("Speed"),
             String.format(Locale.US, "%.2fx", settings.speedPercent / 100f),
             settings.speedPercent.toFloat(),
             50f..200f,
             29,
         ) { onSettingsChange(settings.copy(speedPercent = it.toInt())) }
         SliderRow(
-            "Pitch",
+            tr("Pitch"),
             String.format(Locale.US, "%.2f", settings.pitchPercent / 100f),
             settings.pitchPercent.toFloat(),
             50f..200f,
@@ -1650,13 +1652,15 @@ internal fun NovelTtsSheet(
                         .clickable { subview = target }
                         .padding(horizontal = 14.dp, vertical = 9.dp),
                 ) {
-                    Text(label, color = colors.onSurface, fontSize = 13.sp)
+                    Text(tr(label), color = colors.onSurface, fontSize = 13.sp)
                 }
             }
         }
         Text(
-            "Original: ${voiceLabel(settings.originalVoiceId)} · " +
-                "Translation: ${voiceLabel(settings.translationVoiceId)}",
+            tr("Original: %s · Translation: %s").format(
+                voiceLabel(settings.originalVoiceId),
+                voiceLabel(settings.translationVoiceId),
+            ),
             color = colors.onSurfaceVariant,
             fontSize = 12.sp,
         )
@@ -1666,29 +1670,29 @@ internal fun NovelTtsSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                KagiriPrimaryButton("Pause", onPause, Modifier.weight(1f))
-                KagiriSecondaryButton("Stop", onStop, Modifier.weight(1f))
+                KagiriPrimaryButton(tr("Pause"), onPause, Modifier.weight(1f))
+                KagiriSecondaryButton(tr("Stop"), onStop, Modifier.weight(1f))
             }
         } else {
             KagiriPrimaryButton(
-                if (paused) "Resume TTS" else "▶  Start TTS",
+                if (paused) tr("Resume TTS") else tr("▶  Start TTS"),
                 onStart,
                 Modifier.fillMaxWidth(),
             )
             if (paused) {
                 Spacer(Modifier.height(8.dp))
-                KagiriSecondaryButton("Stop", onStop, Modifier.fillMaxWidth())
+                KagiriSecondaryButton(tr("Stop"), onStop, Modifier.fillMaxWidth())
             }
         }
         Spacer(Modifier.height(8.dp))
         ToggleRow(
-            "Mini player",
-            "Keep the mini player in the reader menu even when TTS is stopped.",
+            tr("Mini player"),
+            tr("Keep the mini player in the reader menu even when TTS is stopped."),
             settings.miniPlayer,
         ) { onSettingsChange(settings.copy(miniPlayer = it)) }
         ToggleRow(
-            "Floating player",
-            "Show reading status and controls over the page.",
+            tr("Floating player"),
+            tr("Show reading status and controls over the page."),
             settings.floatingPlayer,
         ) { onSettingsChange(settings.copy(floatingPlayer = it)) }
         SectionHeader("AUTO-NEXT CHAPTER", expanded == "auto") {
@@ -1701,12 +1705,12 @@ internal fun NovelTtsSheet(
             ) { onSettingsChange(settings.copy(autoNextChapter = it == "On")) }
         } else {
             Text(
-                if (settings.autoNextChapter) "On" else "Off",
+                tr(if (settings.autoNextChapter) "On" else "Off"),
                 color = colors.cyan,
                 fontSize = 13.sp,
             )
         }
-        SectionHeader("SLEEP TIMER", expanded == "sleep") {
+        SectionHeader(tr("SLEEP TIMER"), expanded == "sleep") {
             expanded = if (expanded == "sleep") null else "sleep"
         }
         if (expanded == "sleep") {
@@ -1726,11 +1730,13 @@ internal fun NovelTtsSheet(
             }
         } else {
             Text(
-                if (settings.sleepTimerMinutes == 0) {
-                    "Off"
-                } else {
-                    "${settings.sleepTimerMinutes} min"
-                },
+                tr(
+                    if (settings.sleepTimerMinutes == 0) {
+                        "Off"
+                    } else {
+                        "${settings.sleepTimerMinutes} min"
+                    },
+                ),
                 color = colors.cyan,
                 fontSize = 13.sp,
             )

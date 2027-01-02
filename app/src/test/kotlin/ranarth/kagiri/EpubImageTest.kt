@@ -130,4 +130,154 @@ class EpubImageTest {
             (blocks[1] as NovelBlock.Image).url.startsWith("data:image/png;base64,"),
         )
     }
+
+    @Test
+    fun coverChapterKeepsContentsListAndSpineDocuments() {
+        val dir = Files.createTempDirectory("kagiri-epub-toc-test").toFile()
+        val epub = File(dir, "book.epub")
+        val png = Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+        )
+        ZipOutputStream(epub.outputStream()).use { zip ->
+            fun entry(name: String, bytes: ByteArray) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+            entry(
+                "META-INF/container.xml",
+                """<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"""
+                    .toByteArray(),
+            )
+            entry(
+                "OEBPS/content.opf",
+                """
+                <package><metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">Fixture</dc:title></metadata>
+                <manifest>
+                  <item id="cover" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>
+                  <item id="nav" href="Text/nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                  <item id="illus" href="Text/illus.xhtml" media-type="application/xhtml+xml"/>
+                  <item id="ch1" href="Text/ch1.xhtml" media-type="application/xhtml+xml"/>
+                  <item id="scene" href="Text/scene.xhtml" media-type="application/xhtml+xml"/>
+                  <item id="ch2" href="Text/ch2.xhtml" media-type="application/xhtml+xml"/>
+                  <item id="css" href="Styles/book.css" media-type="text/css"/>
+                  <item id="img1" href="Images/one.png" media-type="image/png"/>
+                  <item id="img2" href="Images/two.png" media-type="image/png"/>
+                  <item id="img3" href="Images/three.png" media-type="image/png"/>
+                </manifest>
+                <spine>
+                  <itemref idref="cover"/>
+                  <itemref idref="nav" linear="no"/>
+                  <itemref idref="illus"/>
+                  <itemref idref="ch1"/><itemref idref="scene"/>
+                  <itemref idref="ch2"/>
+                </spine></package>
+                """.trimIndent().toByteArray(),
+            )
+            entry(
+                "OEBPS/Text/nav.xhtml",
+                """
+                <html><body><nav epub:type="toc"><ol>
+                  <li><a href="cover.xhtml">Cover</a></li>
+                  <li><a href="ch1.xhtml">Chapter 1: Maomao</a></li>
+                  <li><a href="ch2.xhtml">Chapter 2: Next</a></li>
+                </ol></nav></body></html>
+                """.trimIndent().toByteArray(),
+            )
+            entry(
+                "OEBPS/Text/cover.xhtml",
+                """<html><body><div><img src="../Images/one.png" alt="Cover"/></div></body></html>"""
+                    .toByteArray(),
+            )
+            entry(
+                "OEBPS/Text/illus.xhtml",
+                """<html><body><img src="../Images/two.png"/><img src="../Images/three.png"/></body></html>"""
+                    .toByteArray(),
+            )
+            entry(
+                "OEBPS/Text/ch1.xhtml",
+                """<html><head><link rel="stylesheet" href="../Styles/book.css"/></head>
+                   <body><h1>Chapter 1: Maomao</h1><p>Opening text.</p>
+                   <div class="plate"></div><p>After plate.</p></body></html>"""
+                    .toByteArray(),
+            )
+            entry(
+                "OEBPS/Styles/book.css",
+                """.plate { background-image: url("../Images/two.png"); }"""
+                    .toByteArray(),
+            )
+            entry(
+                "OEBPS/Text/scene.xhtml",
+                """<html><body><img src="../Images/one.png"/><p>Scene text.</p>
+                   <img src="../Images/three.png"/></body></html>"""
+                    .toByteArray(),
+            )
+            entry(
+                "OEBPS/Text/ch2.xhtml",
+                """<html><body><h1>Chapter 2: Next</h1><p>Second.</p></body></html>"""
+                    .toByteArray(),
+            )
+            entry("OEBPS/Images/one.png", png)
+            entry("OEBPS/Images/two.png", png)
+            entry("OEBPS/Images/three.png", png)
+        }
+
+        val book = EpubParser.parse(epub)
+        assertEquals(
+            listOf("Cover", "Chapter 1: Maomao", "Chapter 2: Next"),
+            book?.chapters?.map { it.title },
+        )
+        assertEquals(
+            listOf(null, 1.0, 2.0),
+            book?.chapters?.map { it.number },
+        )
+        assertEquals(
+            listOf(
+                "OEBPS/Text/cover.xhtml",
+                "OEBPS/Text/nav.xhtml",
+                "OEBPS/Text/illus.xhtml",
+            ),
+            book?.chapters?.first()?.entryPaths,
+        )
+        assertEquals(
+            listOf("OEBPS/Text/ch1.xhtml", "OEBPS/Text/scene.xhtml"),
+            book?.chapters?.get(1)?.entryPaths,
+        )
+
+        val imageDir = File(dir, "images")
+        fun labels(html: String?) = htmlToNovelBlocks(html.orEmpty()).map {
+            when (it) {
+                is NovelBlock.Text -> it.text
+                is NovelBlock.Image -> "image"
+            }
+        }
+        assertEquals(
+            listOf(
+                "image", "Cover", "Chapter 1: Maomao", "Chapter 2: Next",
+                "image", "image",
+            ),
+            labels(
+                EpubParser.chapterHtml(
+                    epub,
+                    "OEBPS/Text/cover.xhtml",
+                    null,
+                    imageDir,
+                ),
+            ),
+        )
+        assertEquals(
+            listOf(
+                "Chapter 1: Maomao", "Opening text.", "image",
+                "After plate.", "image", "Scene text.", "image",
+            ),
+            labels(
+                EpubParser.chapterHtml(
+                    epub,
+                    "OEBPS/Text/ch1.xhtml",
+                    null,
+                    imageDir,
+                ),
+            ),
+        )
+    }
 }

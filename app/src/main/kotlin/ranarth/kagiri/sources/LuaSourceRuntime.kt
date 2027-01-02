@@ -29,6 +29,11 @@ import ranarth.kagiri.sourceapi.SourceBook
 import ranarth.kagiri.sourceapi.SourceChapter
 import ranarth.kagiri.sourceapi.SourceInfo
 import ranarth.kagiri.sourceapi.SourcePage
+import ranarth.kagiri.sourceapi.SourceCatalogFilters
+import ranarth.kagiri.sourceapi.SourceFilterGroup
+import ranarth.kagiri.sourceapi.SourceFilterKind
+import ranarth.kagiri.sourceapi.SourceFilterOption
+import ranarth.kagiri.sourceapi.SourceFilterSelection
 import java.io.File
 import java.net.URI
 import java.net.URLDecoder
@@ -38,11 +43,13 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.text.SimpleDateFormat
 import java.util.Locale
+import ranarth.kagiri.ui.KagiriLocale
 
 class LuaSourceRuntime(
     private val scriptFile: File,
     private val clientProvider: () -> OkHttpClient,
     fallbackInfo: SourceInfo,
+    private val cloudflareBypassProvider: () -> Boolean = { true },
 ) : KagiriSource {
 
     @Volatile
@@ -60,6 +67,11 @@ class LuaSourceRuntime(
     )
 
     override val info: SourceInfo = fallbackInfo
+
+    private companion object {
+        const val CLOUDFLARE_RETRY_DELAY_MS = 1200L
+        val SINGLE_FILTER_GROUPS = setOf("sort", "status", "type", "order")
+    }
 
     private suspend fun engine(): Globals = withContext(Dispatchers.IO) {
         globals ?: synchronized(this@LuaSourceRuntime) {
@@ -273,14 +285,14 @@ class LuaSourceRuntime(
             table
         })
         g.set("unpack_packed", fn {
-            throw IllegalStateException("unpack_packed is not supported by Kagiri yet")
+            throw IllegalStateException(KagiriLocale.tr("unpack_packed is not supported by Kagiri yet"))
         })
         g.set("require_lib", fn { args ->
             when (val name = args.arg1().optjstring("")) {
                 "catalog" -> catalogLib()
                 "text" -> textLib()
                 "urls" -> urlsLib()
-                else -> throw IllegalStateException("Shared library '$name' is not available in Kagiri yet")
+                else -> throw IllegalStateException(KagiriLocale.tr("Shared library '%s' is not available in Kagiri yet").format(name))
             }
         })
     }
@@ -426,31 +438,27 @@ class LuaSourceRuntime(
                 }
                 builder.post(postBody.toRequestBody(contentType.toMediaType()))
             }
-            httpClient(useCookieJar = !explicitCookieHeader)
-                .newCall(builder.build()).execute().use { response ->
-                    if (explicitCookieHeader) {
-                        cookieJar.saveFromResponse(
-                            response.request.url,
-                            Cookie.parseAll(response.request.url, response.headers),
-                        )
-                    }
-                    val body = response.body?.string().orEmpty()
-                    finalUrl = response.request.url
-                    lastHttpFailure = if (response.isSuccessful) {
-                        null
-                    } else {
-                        "HTTP ${response.code} from ${response.request.url.host}"
-                    }
-                    table.set("success", LuaValue.valueOf(response.isSuccessful))
-                    table.set("body", LuaValue.valueOf(body))
-                    table.set("code", LuaValue.valueOf(response.code))
-                    table.set("url", LuaValue.valueOf(response.request.url.toString()))
-                }
+            val request = builder.build()
+            var result = executeHttp(request, explicitCookieHeader)
+            if (cloudflareBypassProvider() && isCloudflareChallenge(result)) {
+                Thread.sleep(CLOUDFLARE_RETRY_DELAY_MS)
+                result = executeHttp(request, explicitCookieHeader)
+            }
+            finalUrl = result.finalUrl
+            lastHttpFailure = if (result.code in 200..299) {
+                null
+            } else {
+                KagiriLocale.tr("HTTP %s from %s").format(result.code, result.finalUrl.host)
+            }
+            table.set("success", LuaValue.valueOf(result.code in 200..299))
+            table.set("body", LuaValue.valueOf(result.body))
+            table.set("code", LuaValue.valueOf(result.code))
+            table.set("url", LuaValue.valueOf(result.finalUrl.toString()))
             fillCookies(table, finalUrl)
             table
         } catch (e: Exception) {
             lastHttpFailure = e.message?.takeIf { it.isNotBlank() }
-                ?: "Network request failed"
+                ?: KagiriLocale.tr("Network request failed")
             table.set("success", LuaValue.FALSE)
             table.set("body", LuaValue.valueOf(""))
             table.set("code", LuaValue.valueOf(0))
@@ -458,6 +466,40 @@ class LuaSourceRuntime(
             fillCookies(table, finalUrl)
             table
         }
+    }
+
+    private data class HttpCallResult(
+        val code: Int,
+        val body: String,
+        val finalUrl: HttpUrl,
+        val cfMitigated: String?,
+    )
+
+    private fun executeHttp(request: Request, explicitCookieHeader: Boolean): HttpCallResult =
+        httpClient(useCookieJar = !explicitCookieHeader)
+            .newCall(request).execute().use { response ->
+                if (explicitCookieHeader) {
+                    cookieJar.saveFromResponse(
+                        response.request.url,
+                        Cookie.parseAll(response.request.url, response.headers),
+                    )
+                }
+                HttpCallResult(
+                    code = response.code,
+                    body = response.body?.string().orEmpty(),
+                    finalUrl = response.request.url,
+                    cfMitigated = response.header("cf-mitigated"),
+                )
+            }
+
+    private fun isCloudflareChallenge(result: HttpCallResult): Boolean {
+        if (result.code != 403 && result.code != 503) return false
+        if (result.cfMitigated.equals("challenge", ignoreCase = true)) return true
+        val body = result.body
+        return body.contains("challenge-platform") ||
+            body.contains("cf-chl-") ||
+            body.contains("Just a moment...") ||
+            body.contains("Attention Required! | Cloudflare")
     }
 
     private fun rootElement(value: LuaValue): Element? = when {
@@ -553,7 +595,7 @@ class LuaSourceRuntime(
         withContext(Dispatchers.IO) {
             val fn = engine().get(name)
             if (!fn.isfunction()) {
-                throw IllegalStateException("Source ${info.name} does not provide $name")
+                throw IllegalStateException(KagiriLocale.tr("Source %s does not provide %s").format(info.name, name))
             }
             fn.invoke(LuaValue.varargsOf(args.copyOf())).arg1()
         }
@@ -604,11 +646,95 @@ class LuaSourceRuntime(
         if (!empty) return
         val failure = lastPluginError?.takeIf { it.isNotBlank() } ?: lastHttpFailure
         if (failure != null) {
-            throw IllegalStateException("${info.name} $what failed: $failure")
+            val message = when (what) {
+                "search" -> KagiriLocale.tr("%s search failed: %s")
+                "catalog" -> KagiriLocale.tr("%s catalog failed: %s")
+                else -> KagiriLocale.tr("%s chapter list failed: %s")
+            }
+            throw IllegalStateException(message.format(info.name, failure))
         }
     }
 
-    override suspend fun search(query: String, page: Int): PagedResult<SourceBook> {
+    private fun filtersTable(selection: SourceFilterSelection): LuaTable {
+        val table = LuaTable()
+        for ((group, values) in selection) {
+            if (values.size == 1 && group in SINGLE_FILTER_GROUPS) {
+                table.set(group, LuaValue.valueOf(values.first()))
+            } else {
+                val list = LuaTable()
+                values.forEachIndexed { index, value ->
+                    list.set(index + 1, LuaValue.valueOf(value))
+                }
+                table.set(group, list)
+            }
+        }
+        return table
+    }
+
+    override suspend fun catalogFilters(): SourceCatalogFilters {
+        val g = engine()
+        if (!g.get("getCatalogFilters").isfunction()) return SourceCatalogFilters()
+        val result = runCatching { callPlugin("getCatalogFilters") }.getOrNull()
+            ?: return SourceCatalogFilters()
+        if (!result.istable()) return SourceCatalogFilters()
+        val table = result.checktable()
+        val groupsValue = table.get("groups")
+        val list = if (groupsValue.istable()) groupsValue.checktable() else table
+        val groups = mutableListOf<SourceFilterGroup>()
+        for (i in 1..list.length()) {
+            val item = list.get(i)
+            if (!item.istable()) continue
+            val group = item.checktable()
+            val id = group.get("id").optjstring("").trim()
+            val title = cleanText(group.get("title").optjstring(""))
+            if (id.isBlank() || title.isBlank()) continue
+            val options = mutableListOf<SourceFilterOption>()
+            val optionsValue = group.get("options")
+            if (optionsValue.istable()) {
+                val optionsTable = optionsValue.checktable()
+                for (j in 1..optionsTable.length()) {
+                    val option = optionsTable.get(j)
+                    if (option.istable()) {
+                        val value = option.checktable().get("value").optjstring("").trim()
+                        val label = cleanText(option.checktable().get("label").optjstring(""))
+                        if (value.isNotBlank() && label.isNotBlank()) {
+                            options += SourceFilterOption(value, label)
+                        }
+                    } else if (option.isstring()) {
+                        val label = cleanText(option.tojstring())
+                        if (label.isNotBlank()) options += SourceFilterOption(label, label)
+                    }
+                }
+            }
+            if (options.isEmpty()) continue
+            groups += SourceFilterGroup(
+                id = id,
+                title = title,
+                kind = if (group.get("kind").optjstring("").equals("single", true)) {
+                    SourceFilterKind.SINGLE
+                } else {
+                    SourceFilterKind.MULTI
+                },
+                options = options.distinctBy { it.value },
+                defaultValue = group.get("default").optjstring("").trim()
+                    .takeIf { it.isNotBlank() },
+                searchable = group.get("searchable").optboolean(false),
+            )
+        }
+        return SourceCatalogFilters(
+            siteUrl = table.get("siteUrl").optjstring("").trim(),
+            groups = groups,
+        )
+    }
+
+    override suspend fun search(query: String, page: Int): PagedResult<SourceBook> =
+        search(query, page, emptyMap())
+
+    override suspend fun search(
+        query: String,
+        page: Int,
+        filters: SourceFilterSelection,
+    ): PagedResult<SourceBook> {
         lastHttpFailure = null
         lastPluginError = null
         val result = parseCatalogResult(
@@ -616,17 +742,28 @@ class LuaSourceRuntime(
                 "getCatalogSearch",
                 LuaValue.valueOf(page - 1),
                 LuaValue.valueOf(query),
+                filtersTable(filters),
             ),
         )
         throwIfEmptyWithFailure(result.items.isEmpty(), "search")
         return result
     }
 
-    override suspend fun popular(page: Int): PagedResult<SourceBook> {
+    override suspend fun popular(page: Int): PagedResult<SourceBook> =
+        popular(page, emptyMap())
+
+    override suspend fun popular(
+        page: Int,
+        filters: SourceFilterSelection,
+    ): PagedResult<SourceBook> {
         lastHttpFailure = null
         lastPluginError = null
         val result = parseCatalogResult(
-            callPlugin("getCatalogList", LuaValue.valueOf(page - 1)),
+            callPlugin(
+                "getCatalogList",
+                LuaValue.valueOf(page - 1),
+                filtersTable(filters),
+            ),
         )
         throwIfEmptyWithFailure(result.items.isEmpty(), "catalog")
         return result
@@ -699,7 +836,7 @@ class LuaSourceRuntime(
             val title = cleanText(chapter.get("title").optjstring(""))
             chapters += SourceChapter(
                 id = resolveUrl(info.baseUrl, url),
-                title = title.ifBlank { "Chapter ${chapters.size + 1}" },
+                title = title.ifBlank { KagiriLocale.tr("Chapter %s").format(chapters.size + 1) },
                 url = resolveUrl(info.baseUrl, url),
                 number = chapter.get("number").optdouble(Double.NaN)
                     .takeIf { !it.isNaN() }
@@ -821,7 +958,7 @@ class LuaSourceRuntime(
             val request = Request.Builder().url(chapterUrl).get().build()
             httpClient().newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw IllegalStateException("HTTP ${response.code} for chapter")
+                    throw IllegalStateException(KagiriLocale.tr("HTTP %s for chapter").format(response.code))
                 }
                 response.body?.string().orEmpty()
             }
@@ -875,9 +1012,9 @@ class LuaSourceRuntime(
         val failure = lastPluginError?.takeIf { it.isNotBlank() } ?: lastHttpFailure
         throw IllegalStateException(
             if (failure != null) {
-                "Source ${info.name} chapter failed: $failure"
+                KagiriLocale.tr("Source %s chapter failed: %s").format(info.name, failure)
             } else {
-                "Source ${info.name} returned no chapter content"
+                KagiriLocale.tr("Source %s returned no chapter content").format(info.name)
             },
         )
     }

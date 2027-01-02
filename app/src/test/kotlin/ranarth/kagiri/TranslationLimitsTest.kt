@@ -24,6 +24,7 @@ import ranarth.kagiri.core.isRetryableTranslationError
 import ranarth.kagiri.core.mapWithParallelLimit
 import ranarth.kagiri.core.splitTranslationText
 import ranarth.kagiri.core.translationRetryBackoffMs
+import ranarth.kagiri.data.openAiMaxTokensField
 
 @RunWith(RobolectricTestRunner::class)
 class TranslationLimitsTest {
@@ -108,6 +109,49 @@ class TranslationLimitsTest {
         assertEquals("Custom", store.limitTemplate)
         limitsStore.save(TranslationLimitTemplate.Default.limits)
         assertEquals("Default", store.limitTemplate)
+    }
+
+    @Test
+    fun maxOutputTokensSnapPersistAndIgnoreTemplate() {
+        assertEquals(4_096, TranslationLimits().maxOutputTokens)
+        assertEquals(256, TranslationLimits.snapMaxOutputTokens(0))
+        assertEquals(4_096, TranslationLimits.snapMaxOutputTokens(4_000))
+        assertEquals(32_768, TranslationLimits.snapMaxOutputTokens(99_999))
+        val store = KagiriSettingsStore(RuntimeEnvironment.getApplication())
+        val limitsStore = TranslationLimitsStore(store)
+        limitsStore.save(TranslationLimits(maxOutputTokens = 8_192))
+        assertEquals(8_192, limitsStore.load().maxOutputTokens)
+        // Presets do not cover max output tokens, so they still match.
+        assertEquals(
+            TranslationLimitTemplate.Default,
+            TranslationLimitTemplate.matching(
+                TranslationLimits(maxOutputTokens = 8_192),
+            ),
+        )
+        assertEquals("Default", store.limitTemplate)
+    }
+
+    @Test
+    fun openAiMaxTokensFieldByModel() {
+        assertEquals(
+            "max_completion_tokens",
+            openAiMaxTokensField(TranslationProviderIds.OPENAI, "gpt-5-mini"),
+        )
+        assertEquals(
+            "max_completion_tokens",
+            openAiMaxTokensField(TranslationProviderIds.OPENAI, "o3-mini"),
+        )
+        assertEquals(
+            "max_tokens",
+            openAiMaxTokensField(TranslationProviderIds.OPENAI, "gpt-4o-mini"),
+        )
+        assertEquals(
+            "max_tokens",
+            openAiMaxTokensField(
+                TranslationProviderIds.OPENAI_COMPATIBLE,
+                "gpt-5-mini",
+            ),
+        )
     }
 
     @Test

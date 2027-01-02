@@ -9,7 +9,17 @@ import ranarth.kagiri.core.AppBootstrapState
 import ranarth.kagiri.core.scheduleUpdatesCheck
 import ranarth.kagiri.data.db.KagiriDatabase
 
-class KagiriApplication : Application() {
+class KagiriApplication : Application(),
+    coil3.SingletonImageLoader.Factory {
+    override fun newImageLoader(
+        context: android.content.Context,
+    ): coil3.ImageLoader = coil3.ImageLoader.Builder(context)
+        .components {
+            add(coil3.svg.SvgDecoder.Factory())
+            add(coil3.network.okhttp.OkHttpNetworkFetcherFactory())
+        }
+        .build()
+
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val bootstrap = AppBootstrapState()
 
@@ -19,6 +29,11 @@ class KagiriApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        runCatching {
+            ranarth.kagiri.ui.KagiriLocale.setLanguage(
+                getSharedPreferences("kagiri_settings", MODE_PRIVATE).getString("app_language", "en") ?: "en",
+            )
+        }
         runCatching { scheduleUpdatesCheck(this) }
         appScope.launch(Dispatchers.IO) {
             runCatching {

@@ -92,7 +92,7 @@ fun KagiriBottomNav(
             ) {
                 KagiriTab.entries.forEach { tab ->
                     val selected = tab == activeTab
-                    val tint = if (selected) colors.cyan else colors.onSurfaceVariant
+                    val tint = if (selected) colors.selectedNavContent else colors.onSurfaceVariant
                     val label = when (tab) {
                         KagiriTab.DASHBOARD -> strings.home
                         KagiriTab.LIBRARY -> strings.library
@@ -105,11 +105,14 @@ fun KagiriBottomNav(
                             .clip(RoundedCornerShape(18.dp))
                             .background(
                                 if (selected) {
-                                    Brush.horizontalGradient(
-                                        listOf(
-                                            colors.secondaryContainer.copy(alpha = 0.85f),
-                                            colors.primary.copy(alpha = 0.55f),
+                                    colors.solidInLight(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                Color.White.copy(alpha = 0.20f),
+                                                Color.White.copy(alpha = 0.09f),
+                                            ),
                                         ),
+                                        colors.selectedNavBackground,
                                     )
                                 } else {
                                     Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
@@ -117,7 +120,11 @@ fun KagiriBottomNav(
                             )
                             .border(
                                 width = 0.75.dp,
-                                color = if (selected) colors.activeBorder else Color.Transparent,
+                                color = if (selected) {
+                                        if (colors.isDark) Color.White.copy(alpha = 0.28f) else colors.activeBorder
+                                    } else {
+                                        Color.Transparent
+                                    },
                                 shape = RoundedCornerShape(18.dp),
                             )
                             .clickable { onSelectTab(tab) }

@@ -149,7 +149,7 @@ class KagiriScreenshotTest {
     @Composable
     private fun Settings() {
         SettingsScreen(
-            appearanceSubtitle = "iOS Frosted Glass Dark · 100%",
+            appearanceSubtitle = "iOS Liquid Glass Dark · 100%",
             librarySubtitle = "Grid · 3 columns",
             updatesSubtitle = "Every 12 hours",
             readerSubtitle = "Webtoon · 18sp",
@@ -292,7 +292,8 @@ class KagiriScreenshotTest {
         composeRule.onNodeWithText("Pinned Sources").assertExists()
         composeRule.onNodeWithText("Spotlight Picks").assertExists()
         composeRule.onNodeWithText("Source Directory").assertExists()
-        composeRule.onNodeWithText("More \u25be").assertExists()
+        composeRule.onNodeWithText("JP").assertDoesNotExist()
+        composeRule.onNodeWithText("More \u25be").assertDoesNotExist()
     }
 
     @Test
@@ -828,6 +829,11 @@ class KagiriScreenshotTest {
             swipeUp(durationMillis = 400)
         }
         composeRule.waitForIdle()
+        // Deliberate second pull starting at the exact bottom.
+        composeRule.onNodeWithTag("novelReaderList").performTouchInput {
+            swipeUp(durationMillis = 400)
+        }
+        composeRule.waitForIdle()
         assert(selected == 1) { "end overscroll should open next chapter, selected=$selected" }
     }
 
@@ -856,6 +862,11 @@ class KagiriScreenshotTest {
             }
         }
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("mangaWebtoonReaderList").performTouchInput {
+            swipeUp(durationMillis = 400)
+        }
+        composeRule.waitForIdle()
+        // Deliberate second pull starting at the exact bottom.
         composeRule.onNodeWithTag("mangaWebtoonReaderList").performTouchInput {
             swipeUp(durationMillis = 400)
         }

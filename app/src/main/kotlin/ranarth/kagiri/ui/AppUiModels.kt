@@ -24,6 +24,7 @@ data class SampleBookUi(
     val rating: Float? = null,
     val ratingCount: Int? = null,
     val isInLibrary: Boolean = false,
+    val sourceIconUrl: String? = null,
 )
 
 @Immutable
@@ -35,6 +36,8 @@ data class SampleChapterUi(
     val dbId: Long = 0L,
     val releaseDateMillis: Long? = null,
     val progressPercent: Int = 0,
+    val lastPageRead: Int = 0,
+    val totalPages: Int = 0,
     val url: String = "",
     val sizeBytes: Long? = null,
     val isDownloaded: Boolean = false,

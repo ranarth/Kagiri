@@ -3,6 +3,7 @@ package ranarth.kagiri.auth
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import ranarth.kagiri.ui.KagiriLocale
 
 data class TrackerAuthMetadata(
     val needsClientId: Boolean = false,
@@ -18,53 +19,65 @@ val TrackerId.authMetadata: TrackerAuthMetadata
         TrackerId.MYANIMELIST -> TrackerAuthMetadata(
             needsClientId = true,
             supportsRefresh = true,
-            setupHint = "Create a MyAnimeList API client with redirect URI $redirectUri.",
+            setupHint = KagiriLocale.tr("Create a MyAnimeList API client with redirect URI %s.").format(redirectUri),
         )
         TrackerId.MANGABAKA -> TrackerAuthMetadata(
             needsClientId = true,
             supportsRefresh = true,
-            setupHint = "Create a MangaBaka Native/Other public application with redirect URI " +
-                "$redirectUri. No client secret is used.",
+            setupHint = KagiriLocale.tr(
+                "Create a MangaBaka Native/Other public application with redirect URI " +
+                    "%s. No client secret is used.",
+            ).format(redirectUri),
         )
         TrackerId.ANILIST -> TrackerAuthMetadata(
             needsClientId = true,
-            setupHint = "Create an AniList API client with redirect URI $redirectUri.",
+            setupHint = KagiriLocale.tr("Create an AniList API client with redirect URI %s.").format(redirectUri),
         )
         TrackerId.KITSU -> TrackerAuthMetadata(
             needsUsernamePassword = true,
             supportsRefresh = true,
-            setupHint = "Sign in with your Kitsu username or email and password. " +
-                "Client ID and secret fields are optional and only sent if you fill them in.",
+            setupHint = KagiriLocale.tr(
+                "Sign in with your Kitsu username or email and password. " +
+                    "Client ID and secret fields are optional and only sent if you fill them in.",
+            ),
         )
         TrackerId.MANGAUPDATES -> TrackerAuthMetadata(
             needsUsernamePassword = true,
-            setupHint = "Sign in with your MangaUpdates username and password.",
+            setupHint = KagiriLocale.tr("Sign in with your MangaUpdates username and password."),
         )
         TrackerId.SHIKIMORI -> TrackerAuthMetadata(
             needsClientId = true,
             supportsRefresh = true,
-            setupHint = "Create a Shikimori public application with redirect URI $redirectUri. " +
-                "No client secret is used.",
+            setupHint = KagiriLocale.tr(
+                "Create a Shikimori public application with redirect URI %s. " +
+                    "No client secret is used.",
+            ).format(redirectUri),
         )
         TrackerId.BANGUMI -> TrackerAuthMetadata(
             needsClientId = true,
             needsClientSecret = true,
             needsAccessToken = true,
             supportsRefresh = true,
-            setupHint = "Either paste a Bangumi access token, or create a Bangumi application " +
-                "with redirect URI $redirectUri and enter its client ID and secret.",
+            setupHint = KagiriLocale.tr(
+                "Either paste a Bangumi access token, or create a Bangumi application " +
+                    "with redirect URI %s and enter its client ID and secret.",
+            ).format(redirectUri),
         )
         TrackerId.HIKKA -> TrackerAuthMetadata(
             needsClientId = true,
             needsClientSecret = true,
-            setupHint = "Create a Hikka application in Settings, Applications with redirect " +
-                "URI $redirectUri, then enter its identifier and key.",
+            setupHint = KagiriLocale.tr(
+                "Create a Hikka application in Settings, Applications with redirect " +
+                    "URI %s, then enter its identifier and key.",
+            ).format(redirectUri),
         )
         TrackerId.COMICK -> TrackerAuthMetadata(
             needsClientId = true,
             supportsRefresh = true,
-            setupHint = "Register a Comick public/native application with library writes " +
-                "enabled and redirect URI $redirectUri. No client secret is used.",
+            setupHint = KagiriLocale.tr(
+                "Register a Comick public/native application with library writes " +
+                    "enabled and redirect URI %s. No client secret is used.",
+            ).format(redirectUri),
         )
     }
 
@@ -362,7 +375,7 @@ object TrackerParsers {
                     item.text("status", "publishing_status").replace('_', ' ')
                         .takeIf { it.isNotBlank() },
                     item.optInt("total_chapters", item.optInt("chapters", 0))
-                        .takeIf { it > 0 }?.let { "$it chapters" },
+                        .takeIf { it > 0 }?.let { KagiriLocale.tr("%s chapters").format(it) },
                     rating?.let { "★ ${"%.2f".format(if (it > 10.0) it / 10.0 else it)}" },
                 ),
                 coverUrl = cover.takeIf { it.isNotBlank() },
@@ -390,7 +403,7 @@ object TrackerParsers {
                     attributes.text("subtype").takeIf { it.isNotBlank() },
                     attributes.text("status").takeIf { it.isNotBlank() },
                     attributes.optInt("chapterCount", 0).takeIf { it > 0 }
-                        ?.let { "$it chapters" },
+                        ?.let { KagiriLocale.tr("%s chapters").format(it) },
                     rating?.takeIf { it > 0.0 }?.let { "★ ${"%.2f".format(it / 10.0)}" },
                 ),
                 coverUrl = attributes.optJSONObject("posterImage")
@@ -421,7 +434,7 @@ object TrackerParsers {
                 subtitle = subtitle(
                     item.text("kind").replace('_', ' ').takeIf { it.isNotBlank() },
                     item.text("status").takeIf { it.isNotBlank() },
-                    item.optInt("chapters", 0).takeIf { it > 0 }?.let { "$it chapters" },
+                    item.optInt("chapters", 0).takeIf { it > 0 }?.let { KagiriLocale.tr("%s chapters").format(it) },
                     score?.takeIf { it > 0.0 }?.let { "★ ${"%.2f".format(it)}" },
                 ),
                 coverUrl = cover,
@@ -445,8 +458,8 @@ object TrackerParsers {
                 title = title,
                 subtitle = subtitle(
                     item.text("date", "air_date").takeIf { it.isNotBlank() },
-                    item.optInt("volumes", 0).takeIf { it > 0 }?.let { "$it volumes" },
-                    item.optInt("eps", 0).takeIf { it > 0 }?.let { "$it chapters" },
+                    item.optInt("volumes", 0).takeIf { it > 0 }?.let { KagiriLocale.tr("%s volumes").format(it) },
+                    item.optInt("eps", 0).takeIf { it > 0 }?.let { KagiriLocale.tr("%s chapters").format(it) },
                     score?.let { "★ ${"%.2f".format(it)}" },
                 ),
                 coverUrl = item.optJSONObject("images")
@@ -471,7 +484,7 @@ object TrackerParsers {
                 subtitle = subtitle(
                     item.text("media_type").replace('_', ' ').takeIf { it.isNotBlank() },
                     item.text("status").takeIf { it.isNotBlank() },
-                    item.optInt("chapters", 0).takeIf { it > 0 }?.let { "$it chapters" },
+                    item.optInt("chapters", 0).takeIf { it > 0 }?.let { KagiriLocale.tr("%s chapters").format(it) },
                     score?.let { "★ ${"%.2f".format(it)}" },
                 ),
                 coverUrl = item.text("image").takeIf { it.isNotBlank() },
@@ -506,7 +519,7 @@ object TrackerParsers {
                     item.text("country").uppercase().takeIf { it.isNotBlank() },
                     item.optInt("year", 0).takeIf { it > 0 }?.toString(),
                     item.text("last_released_number").takeIf { it.isNotBlank() }
-                        ?.let { "ch. $it" },
+                        ?.let { KagiriLocale.tr("ch. %s").format(it) },
                     rating?.let { "★ ${"%.2f".format(it)}" },
                 ),
                 coverUrl = item.text("cover_url").takeIf { it.isNotBlank() },

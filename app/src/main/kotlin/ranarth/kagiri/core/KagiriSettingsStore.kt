@@ -6,9 +6,55 @@ import ranarth.kagiri.ui.theme.GlassBlurMode
 import ranarth.kagiri.ui.theme.KagiriBackgroundMode
 import ranarth.kagiri.ui.theme.KagiriThemeMode
 
+val REQUEST_TIMEOUT_OPTIONS_SECONDS: List<Int> = listOf(15, 30, 45, 60)
+
+const val DEFAULT_REQUEST_TIMEOUT_SECONDS: Int = 60
+
+fun snapRequestTimeoutSeconds(value: Int): Int =
+    if (value <= 0) {
+        DEFAULT_REQUEST_TIMEOUT_SECONDS
+    } else {
+        REQUEST_TIMEOUT_OPTIONS_SECONDS.minBy { kotlin.math.abs(it - value) }
+    }
+
+const val DEFAULT_AUTOSCROLL_SPEED_DP_PER_SEC: Int = 40
+const val MIN_AUTOSCROLL_SPEED_DP_PER_SEC: Int = 10
+const val MAX_AUTOSCROLL_SPEED_DP_PER_SEC: Int = 200
+
+fun normalizeAutoscrollSpeedDpPerSec(value: Int): Int =
+    value.coerceIn(MIN_AUTOSCROLL_SPEED_DP_PER_SEC, MAX_AUTOSCROLL_SPEED_DP_PER_SEC)
+
+fun autoscrollDeltaPx(
+    speedDpPerSec: Int,
+    density: Float,
+    elapsedNanos: Long,
+): Float {
+    if (density <= 0f || elapsedNanos <= 0L) return 0f
+    val speedPxPerSec = normalizeAutoscrollSpeedDpPerSec(speedDpPerSec) * density
+    return speedPxPerSec * (elapsedNanos / 1_000_000_000f)
+}
+
 class KagiriSettingsStore(context: Context) {
     val appContext: Context = context.applicationContext
     private val prefs = context.getSharedPreferences("kagiri_settings", Context.MODE_PRIVATE)
+
+    init {
+        if (!prefs.getBoolean(KEY_DEFAULT_PROMPT_PRESET_SEEDED, false)) {
+            val existing = decodePromptPresets(
+                prefs.getString(KEY_TRANSLATION_PROMPT_PRESETS, "") ?: "",
+            )
+            val seeded = seedDefaultPromptPreset(existing)
+            val editor = prefs.edit()
+                .putBoolean(KEY_DEFAULT_PROMPT_PRESET_SEEDED, true)
+            if (seeded != existing) {
+                editor.putString(
+                    KEY_TRANSLATION_PROMPT_PRESETS,
+                    encodePromptPresets(seeded),
+                )
+            }
+            editor.apply()
+        }
+    }
 
     var themeMode: KagiriThemeMode
         get() = enumOrDefault(prefs.getString(KEY_THEME, null), KagiriThemeMode.FROSTED_DARK)
@@ -35,8 +81,12 @@ class KagiriSettingsStore(context: Context) {
         set(value) = prefs.edit().putString(KEY_USER_AGENT, value).apply()
 
     var requestTimeoutSeconds: Int
-        get() = prefs.getInt(KEY_TIMEOUT, 30)
-        set(value) = prefs.edit().putInt(KEY_TIMEOUT, value).apply()
+        get() = snapRequestTimeoutSeconds(
+            prefs.getInt(KEY_TIMEOUT, DEFAULT_REQUEST_TIMEOUT_SECONDS),
+        )
+        set(value) = prefs.edit()
+            .putInt(KEY_TIMEOUT, snapRequestTimeoutSeconds(value))
+            .apply()
 
     var autoRetry: Boolean
         get() = prefs.getBoolean(KEY_AUTO_RETRY, true)
@@ -109,11 +159,9 @@ class KagiriSettingsStore(context: Context) {
                 else -> ""
             }
         }
-        return when {
-            normalized == TranslationProviderIds.OPENAI && field == "endpoint" ->
-                "https://api.openai.com/v1"
-            normalized == TranslationProviderIds.ANTHROPIC && field == "max_tokens" ->
-                "4096"
+        return when (field) {
+            "deep_thinking" -> deepThinkingLevel
+            "tuning_json" -> translationTuningJson
             else -> ""
         }
     }
@@ -151,6 +199,20 @@ class KagiriSettingsStore(context: Context) {
         get() = prefs.getStringSet(KEY_DISABLED_SOURCES, emptySet()) ?: emptySet()
         set(value) = prefs.edit().putStringSet(KEY_DISABLED_SOURCES, value).apply()
 
+    fun sourceFilterSelection(sourceId: String): String =
+        prefs.getString("source_filters_$sourceId", "") ?: ""
+
+    fun setSourceFilterSelection(sourceId: String, value: String) {
+        prefs.edit().putString("source_filters_$sourceId", value).apply()
+    }
+
+    fun sourceFilterPresets(sourceId: String): String =
+        prefs.getString("source_filter_presets_$sourceId", "") ?: ""
+
+    fun setSourceFilterPresets(sourceId: String, value: String) {
+        prefs.edit().putString("source_filter_presets_$sourceId", value).apply()
+    }
+
     var appLanguage: String
         get() = prefs.getString(KEY_APP_LANGUAGE, "en") ?: "en"
         set(value) = prefs.edit().putString(KEY_APP_LANGUAGE, value).apply()
@@ -168,8 +230,22 @@ class KagiriSettingsStore(context: Context) {
         set(value) = prefs.edit().putString(KEY_CUSTOM_BACKGROUND, value).apply()
 
     var libraryColumns: Int
-        get() = prefs.getInt(KEY_LIBRARY_COLUMNS, 3)
-        set(value) = prefs.edit().putInt(KEY_LIBRARY_COLUMNS, value.coerceIn(2, 4)).apply()
+        get() = normalizeLibraryColumns(prefs.getInt(KEY_LIBRARY_COLUMNS, 3))
+        set(value) = prefs.edit()
+            .putInt(KEY_LIBRARY_COLUMNS, normalizeLibraryColumns(value))
+            .apply()
+
+    var libraryCardStyle: LibraryCardStyle
+        get() = normalizeLibraryCardStyle(prefs.getString(KEY_LIBRARY_CARD_STYLE, null))
+        set(value) = prefs.edit()
+            .putString(KEY_LIBRARY_CARD_STYLE, value.storageValue)
+            .apply()
+
+    var chapterOrderNewestFirst: Boolean
+        get() = prefs.getBoolean(KEY_CHAPTER_ORDER_NEWEST_FIRST, true)
+        set(value) = prefs.edit()
+            .putBoolean(KEY_CHAPTER_ORDER_NEWEST_FIRST, value)
+            .apply()
 
     var libraryViewMode: String
         get() = if (prefs.getString(KEY_LIBRARY_VIEW, "grid") == "list") "list" else "grid"
@@ -206,11 +282,11 @@ class KagiriSettingsStore(context: Context) {
         set(value) = prefs.edit().putInt(KEY_GOAL_REMINDER_MINUTE, value.coerceIn(0, 59)).apply()
 
     var cloudflareBypass: Boolean
-        get() = prefs.getBoolean(KEY_CLOUDFLARE_BYPASS, false)
+        get() = prefs.getBoolean(KEY_CLOUDFLARE_BYPASS, true)
         set(value) = prefs.edit().putBoolean(KEY_CLOUDFLARE_BYPASS, value).apply()
 
     var coverBackfill: Boolean
-        get() = prefs.getBoolean(KEY_COVER_BACKFILL, false)
+        get() = prefs.getBoolean(KEY_COVER_BACKFILL, true)
         set(value) = prefs.edit().putBoolean(KEY_COVER_BACKFILL, value).apply()
 
     var trackerSyncMode: String
@@ -273,6 +349,7 @@ class KagiriSettingsStore(context: Context) {
         get() = decodePromptPresets(prefs.getString(KEY_TRANSLATION_PROMPT_PRESETS, "") ?: "")
         set(value) = prefs.edit()
             .putString(KEY_TRANSLATION_PROMPT_PRESETS, encodePromptPresets(value))
+            .putBoolean(KEY_DEFAULT_PROMPT_PRESET_SEEDED, true)
             .apply()
 
     var selectedTranslationPromptPresetId: String
@@ -307,13 +384,35 @@ class KagiriSettingsStore(context: Context) {
         get() = prefs.getInt(KEY_TRANSLATION_PARALLEL, 2)
         set(value) = prefs.edit().putInt(KEY_TRANSLATION_PARALLEL, value).apply()
 
+    var translationMaxOutputTokens: Int
+        get() = prefs.getInt(KEY_TRANSLATION_MAX_OUTPUT_TOKENS, 4_096)
+        set(value) = prefs.edit()
+            .putInt(KEY_TRANSLATION_MAX_OUTPUT_TOKENS, value).apply()
+
     var limitTemplate: String
         get() = prefs.getString(KEY_LIMIT_TEMPLATE, "Default") ?: ""
         set(value) = prefs.edit().putString(KEY_LIMIT_TEMPLATE, value).apply()
 
     var readingTranslationMode: String
-        get() = prefs.getString(KEY_READING_TRANSLATION_MODE, "off") ?: ""
-        set(value) = prefs.edit().putString(KEY_READING_TRANSLATION_MODE, value).apply()
+        get() {
+            val raw = prefs.getString(
+                KEY_READING_TRANSLATION_MODE,
+                ParallelTranslationModes.OFF,
+            )
+            val normalized = normalizeParallelTranslationMode(raw)
+            if (raw != normalized) {
+                prefs.edit()
+                    .putString(KEY_READING_TRANSLATION_MODE, normalized)
+                    .apply()
+            }
+            return normalized
+        }
+        set(value) = prefs.edit()
+            .putString(
+                KEY_READING_TRANSLATION_MODE,
+                normalizeParallelTranslationMode(value),
+            )
+            .apply()
 
     var mangaTranslationMode: String
         get() = prefs.getString(KEY_MANGA_TRANSLATION_MODE, "per_page") ?: ""
@@ -335,9 +434,27 @@ class KagiriSettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_UPDATES_NOTIFY, true)
         set(value) = prefs.edit().putBoolean(KEY_UPDATES_NOTIFY, value).apply()
 
+    var appUpdateNotificationEnabled: Boolean
+        get() = prefs.getBoolean(KEY_APP_UPDATE_NOTIFICATION, true)
+        set(value) = prefs.edit()
+            .putBoolean(KEY_APP_UPDATE_NOTIFICATION, value).apply()
+
+    var appUpdateInformationEnabled: Boolean
+        get() = prefs.getBoolean(KEY_APP_UPDATE_INFORMATION, true)
+        set(value) = prefs.edit()
+            .putBoolean(KEY_APP_UPDATE_INFORMATION, value).apply()
+
     var librarySort: String
-        get() = prefs.getString(KEY_LIBRARY_SORT, "recent") ?: ""
-        set(value) = prefs.edit().putString(KEY_LIBRARY_SORT, value).apply()
+        get() = prefs.getString(KEY_LIBRARY_SORT, "recent")
+            ?.takeIf { it in setOf("recent", "title", "source", "unread") }
+            ?: "recent"
+        set(value) = prefs.edit()
+            .putString(
+                KEY_LIBRARY_SORT,
+                value.takeIf { it in setOf("recent", "title", "source", "unread") }
+                    ?: "recent",
+            )
+            .apply()
 
     var mangaReadingMode: String
         get() = prefs.getString(KEY_MANGA_READING_MODE, "webtoon") ?: ""
@@ -356,8 +473,14 @@ class KagiriSettingsStore(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_MANGA_FLOATING_NAV, value).apply()
 
     var mangaDoubleTap: String
-        get() = prefs.getString(KEY_MANGA_DOUBLE_TAP, "zoom") ?: ""
-        set(value) = prefs.edit().putString(KEY_MANGA_DOUBLE_TAP, value).apply()
+        get() = if (prefs.getString(KEY_MANGA_DOUBLE_TAP, null) == "zoom") {
+            "zoom"
+        } else {
+            "nothing"
+        }
+        set(value) = prefs.edit()
+            .putString(KEY_MANGA_DOUBLE_TAP, if (value == "zoom") "zoom" else "nothing")
+            .apply()
 
     var mangaImageBrightness: Int
         get() = prefs.getInt(KEY_MANGA_BRIGHTNESS, 100).coerceIn(20, 100)
@@ -412,6 +535,28 @@ class KagiriSettingsStore(context: Context) {
         get() = decodeNovelMore(prefs.getString(KEY_NOVEL_MORE, "") ?: "")
         set(value) = prefs.edit()
             .putString(KEY_NOVEL_MORE, encodeNovelMore(value.normalized()))
+            .apply()
+
+    var novelAutoscrollSpeedDpPerSec: Int
+        get() = normalizeAutoscrollSpeedDpPerSec(
+            prefs.getInt(
+                KEY_NOVEL_AUTOSCROLL_SPEED,
+                DEFAULT_AUTOSCROLL_SPEED_DP_PER_SEC,
+            ),
+        )
+        set(value) = prefs.edit()
+            .putInt(KEY_NOVEL_AUTOSCROLL_SPEED, normalizeAutoscrollSpeedDpPerSec(value))
+            .apply()
+
+    var mangaAutoscrollSpeedDpPerSec: Int
+        get() = normalizeAutoscrollSpeedDpPerSec(
+            prefs.getInt(
+                KEY_MANGA_AUTOSCROLL_SPEED,
+                DEFAULT_AUTOSCROLL_SPEED_DP_PER_SEC,
+            ),
+        )
+        set(value) = prefs.edit()
+            .putInt(KEY_MANGA_AUTOSCROLL_SPEED, normalizeAutoscrollSpeedDpPerSec(value))
             .apply()
 
     var novelTts: NovelTtsSettings
@@ -505,6 +650,8 @@ class KagiriSettingsStore(context: Context) {
         const val KEY_CUSTOM_BACKGROUND = "custom_background_path"
         const val KEY_LIBRARY_COLUMNS = "library_columns"
         const val KEY_LIBRARY_VIEW = "library_view_mode"
+        const val KEY_LIBRARY_CARD_STYLE = "library_card_style"
+        const val KEY_CHAPTER_ORDER_NEWEST_FIRST = "chapter_order_newest_first"
         const val KEY_UPDATES_INTERVAL = "updates_interval_hours"
         const val KEY_UPDATES_AUTO = "updates_auto_check"
         const val KEY_READER_FONT_SIZE = "reader_font_size_sp"
@@ -527,16 +674,22 @@ class KagiriSettingsStore(context: Context) {
         const val KEY_PROMPT_ENGLISH_NAMES = "prompt_english_names"
         const val KEY_TRANSLATION_PROMPT_PRESETS = "translation_prompt_presets"
         const val KEY_SELECTED_PROMPT_PRESET = "selected_translation_prompt_preset"
+        const val KEY_DEFAULT_PROMPT_PRESET_SEEDED =
+            "default_translation_prompt_preset_seeded"
         const val KEY_TRANSLATION_TIMEOUT = "translation_timeout_seconds"
         const val KEY_TRANSLATION_RETRIES = "translation_retry_attempts"
         const val KEY_TRANSLATION_CHARS = "translation_chars_per_request"
         const val KEY_TRANSLATION_PARALLEL = "translation_parallel_requests"
+        const val KEY_TRANSLATION_MAX_OUTPUT_TOKENS =
+            "translation_max_output_tokens"
         const val KEY_LIMIT_TEMPLATE = "limit_template"
         const val KEY_READING_TRANSLATION_MODE = "reading_translation_mode"
         const val KEY_MANGA_TRANSLATION_MODE = "manga_translation_mode"
         const val KEY_PAGES_AHEAD = "pages_ahead"
         const val KEY_MANGA_OCR_LANGUAGES = "manga_ocr_languages"
         const val KEY_UPDATES_NOTIFY = "updates_notify"
+        const val KEY_APP_UPDATE_NOTIFICATION = "app_update_notification"
+        const val KEY_APP_UPDATE_INFORMATION = "app_update_information"
         const val KEY_LIBRARY_SORT = "library_sort"
         const val KEY_MANGA_READING_MODE = "manga_reading_mode"
         const val KEY_MANGA_MARGINS = "manga_margins"
@@ -556,6 +709,8 @@ class KagiriSettingsStore(context: Context) {
         const val KEY_READER_PARAGRAPH_SPACING = "reader_paragraph_spacing_dp"
         const val KEY_NOVEL_STYLE = "novel_reader_style"
         const val KEY_NOVEL_MORE = "novel_reader_more"
+        const val KEY_NOVEL_AUTOSCROLL_SPEED = "novel_autoscroll_speed_dp_per_sec"
+        const val KEY_MANGA_AUTOSCROLL_SPEED = "manga_autoscroll_speed_dp_per_sec"
         const val KEY_NOVEL_TTS = "novel_reader_tts"
         const val KEY_NOVEL_TRANSLATION_PREFIX = "novel_translation_book_"
         const val KEY_RECENT_LANGUAGE_PAIRS = "translation_recent_language_pairs"

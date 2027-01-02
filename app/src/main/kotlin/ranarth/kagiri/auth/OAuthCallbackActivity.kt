@@ -19,6 +19,7 @@ import java.security.MessageDigest
 import java.net.URLEncoder
 import java.security.SecureRandom
 import kotlin.concurrent.thread
+import ranarth.kagiri.ui.KagiriLocale
 
 enum class TrackerAuthKind {
     OAUTH_PKCE,
@@ -176,20 +177,20 @@ object TrackerOAuth {
         ) {
             return Result.failure(
                 IllegalStateException(
-                    "${tracker.displayName} uses username and password login, not a browser redirect.",
+                    KagiriLocale.tr("%s uses username and password login, not a browser redirect.").format(tracker.displayName),
                 ),
             )
         }
         val clientId = store.userClientId(tracker)
         if (clientId.isBlank()) {
             return Result.failure(
-                IllegalStateException("Add your own ${tracker.displayName} client ID first. Kagiri does not bundle one."),
+                IllegalStateException(KagiriLocale.tr("Add your own %s client ID first. Kagiri does not bundle one.").format(tracker.displayName)),
             )
         }
         if (tracker.authMetadata.needsClientSecret && store.userClientSecret(tracker).isBlank()) {
             return Result.failure(
                 IllegalStateException(
-                    "Add your own ${tracker.displayName} client secret first. Kagiri does not bundle one.",
+                    KagiriLocale.tr("Add your own %s client secret first. Kagiri does not bundle one.").format(tracker.displayName),
                 ),
             )
         }
@@ -263,7 +264,7 @@ object TrackerOAuth {
             }
             TrackerId.KITSU, TrackerId.MANGAUPDATES -> return Result.failure(
                 IllegalStateException(
-                    "${tracker.displayName} uses username and password login, not a browser redirect.",
+                    KagiriLocale.tr("%s uses username and password login, not a browser redirect.").format(tracker.displayName),
                 ),
             )
         }
@@ -272,10 +273,10 @@ object TrackerOAuth {
 
     fun parseCallback(uri: Uri?): TrackerCallback {
         if (uri == null || uri.scheme != "kagiri" || uri.host != "auth") {
-            return TrackerCallback.Failure(null, "Unrecognized tracker callback.")
+            return TrackerCallback.Failure(null, KagiriLocale.tr("Unrecognized tracker callback."))
         }
         val tracker = TrackerId.fromSlug(uri.pathSegments.firstOrNull())
-            ?: return TrackerCallback.Failure(null, "Unknown tracker in callback.")
+            ?: return TrackerCallback.Failure(null, KagiriLocale.tr("Unknown tracker in callback."))
         val error = uri.getQueryParameter("error")
             ?: fragmentParams(uri)["error"]
         if (!error.isNullOrBlank()) {
@@ -283,7 +284,7 @@ object TrackerOAuth {
                 ?: fragmentParams(uri)["error_description"]
             return TrackerCallback.Failure(
                 tracker,
-                "${tracker.displayName} login failed: ${description?.takeIf { it.isNotBlank() } ?: error}",
+                KagiriLocale.tr("%s login failed: %s").format(tracker.displayName, description?.takeIf { it.isNotBlank() } ?: error),
             )
         }
         val fragment = fragmentParams(uri)
@@ -309,7 +310,7 @@ object TrackerOAuth {
                 state = uri.getQueryParameter("state") ?: "",
             )
         }
-        return TrackerCallback.Failure(tracker, "${tracker.displayName} callback carried no code or token.")
+        return TrackerCallback.Failure(tracker, KagiriLocale.tr("%s callback carried no code or token.").format(tracker.displayName))
     }
 
     private fun fragmentParams(uri: Uri): Map<String, String> {
@@ -363,7 +364,7 @@ class TrackerAuthClient(
         ) {
             store.clearPending(tracker)
             return Result.failure(
-                IOException("${tracker.displayName} login state mismatch. Try logging in again."),
+                IOException(KagiriLocale.tr("%s login state mismatch. Try logging in again.").format(tracker.displayName)),
             )
         }
         val clientId = store.userClientId(tracker)
@@ -372,13 +373,13 @@ class TrackerAuthClient(
         if (clientId.isBlank()) {
             store.clearPending(tracker)
             return Result.failure(
-                IOException("${tracker.displayName} login session expired. Try logging in again."),
+                IOException(KagiriLocale.tr("%s login session expired. Try logging in again.").format(tracker.displayName)),
             )
         }
         if (tracker.authMetadata.needsClientSecret && clientSecret.isBlank()) {
             store.clearPending(tracker)
             return Result.failure(
-                IOException("Add your own ${tracker.displayName} client secret first."),
+                IOException(KagiriLocale.tr("Add your own %s client secret first.").format(tracker.displayName)),
             )
         }
         val result: Result<TrackerSession> = when (tracker) {
@@ -397,7 +398,7 @@ class TrackerAuthClient(
                 postFormForSession(url, form, tracker)
             }
             else -> Result.failure(
-                IOException("${tracker.displayName} code exchange is not available."),
+                IOException(KagiriLocale.tr("%s code exchange is not available.").format(tracker.displayName)),
             )
         }
         store.clearPending(tracker)
@@ -420,11 +421,11 @@ class TrackerAuthClient(
             httpClient.newCall(request).execute().use { response ->
                 val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException("Hikka token request failed: HTTP ${response.code}")
+                    throw IOException(KagiriLocale.tr("Hikka token request failed: HTTP %s").format(response.code))
                 }
                 val root = JSONObject(text)
                 val secret = root.optString("secret")
-                if (secret.isBlank()) throw IOException("Hikka token response had no secret.")
+                if (secret.isBlank()) throw IOException(KagiriLocale.tr("Hikka token response had no secret."))
                 val expiration = root.optLong("expiration", 0L)
                 TrackerSession(
                     tracker = TrackerId.HIKKA,
@@ -483,12 +484,12 @@ class TrackerAuthClient(
 
     fun refreshBlocking(tracker: TrackerId): Result<TrackerSession> {
         val session = store.session(tracker)
-            ?: return Result.failure(IOException("Not connected to ${tracker.displayName}."))
+            ?: return Result.failure(IOException(KagiriLocale.tr("Not connected to %s.").format(tracker.displayName)))
         if (tracker == TrackerId.HIKKA) {
             val identity = fetchIdentityBlocking(session)
             if (identity.first.isBlank() && identity.second.isBlank()) {
                 return Result.failure(
-                    IOException("Hikka session expired. Log in again."),
+                    IOException(KagiriLocale.tr("Hikka session expired. Log in again.")),
                 )
             }
             val extended = session.copy(
@@ -501,7 +502,7 @@ class TrackerAuthClient(
         }
         if (!tracker.authMetadata.supportsRefresh || session.refreshToken.isBlank()) {
             return Result.failure(
-                IOException("${tracker.displayName} token refresh is not available. Log in again."),
+                IOException(KagiriLocale.tr("%s token refresh is not available. Log in again.").format(tracker.displayName)),
             )
         }
         if (tracker.authMetadata.needsClientSecret &&
@@ -509,7 +510,7 @@ class TrackerAuthClient(
         ) {
             return Result.failure(
                 IOException(
-                    "Add your own ${tracker.displayName} client secret to refresh, or log in again.",
+                    KagiriLocale.tr("Add your own %s client secret to refresh, or log in again.").format(tracker.displayName),
                 ),
             )
         }
@@ -524,7 +525,7 @@ class TrackerAuthClient(
         )
         if (url.isBlank()) {
             return Result.failure(
-                IOException("${tracker.displayName} token refresh is not available. Log in again."),
+                IOException(KagiriLocale.tr("%s token refresh is not available. Log in again.").format(tracker.displayName)),
             )
         }
         return postFormForSession(url, form, tracker).map { refreshed ->
@@ -547,14 +548,14 @@ class TrackerAuthClient(
         TrackerId.MANGAUPDATES -> loginMangaUpdatesBlocking(username, password)
         TrackerId.KITSU -> loginKitsuBlocking(username, password)
         else -> Result.failure(
-            IllegalArgumentException("${tracker.displayName} does not use password login."),
+            IllegalArgumentException(KagiriLocale.tr("%s does not use password login.").format(tracker.displayName)),
         )
     }
 
     fun loginKitsuBlocking(username: String, password: String): Result<TrackerSession> {
         if (username.isBlank() || password.isBlank()) {
             return Result.failure(
-                IllegalArgumentException("Enter your Kitsu username or email and password."),
+                IllegalArgumentException(KagiriLocale.tr("Enter your Kitsu username or email and password.")),
             )
         }
         val form = FormBody.Builder()
@@ -579,7 +580,7 @@ class TrackerAuthClient(
     fun loginWithTokenBlocking(tracker: TrackerId, token: String): Result<TrackerSession> {
         if (token.isBlank()) {
             return Result.failure(
-                IllegalArgumentException("Paste your ${tracker.displayName} access token."),
+                IllegalArgumentException(KagiriLocale.tr("Paste your %s access token.").format(tracker.displayName)),
             )
         }
         val session = TrackerSession(tracker = tracker, accessToken = token.trim())
@@ -587,7 +588,7 @@ class TrackerAuthClient(
         if (named.username.isBlank() && named.remoteUserId.isBlank()) {
             return Result.failure(
                 IOException(
-                    "${tracker.displayName} token was not accepted. Check the token and try again.",
+                    KagiriLocale.tr("%s token was not accepted. Check the token and try again.").format(tracker.displayName),
                 ),
             )
         }
@@ -597,7 +598,7 @@ class TrackerAuthClient(
 
     fun loginMangaUpdatesBlocking(username: String, password: String): Result<TrackerSession> {
         if (username.isBlank() || password.isBlank()) {
-            return Result.failure(IllegalArgumentException("Enter your MangaUpdates username and password."))
+            return Result.failure(IllegalArgumentException(KagiriLocale.tr("Enter your MangaUpdates username and password.")))
         }
         val payload = JSONObject()
             .put("username", username.trim())
@@ -610,12 +611,12 @@ class TrackerAuthClient(
             httpClient.newCall(request).execute().use { response ->
                 val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException("MangaUpdates login failed: HTTP ${response.code}")
+                    throw IOException(KagiriLocale.tr("MangaUpdates login failed: HTTP %s").format(response.code))
                 }
                 val root = JSONObject(text)
                 val token = root.optJSONObject("context")?.optString("session_token").orEmpty()
                     .ifBlank { root.optString("session_token") }
-                if (token.isBlank()) throw IOException("MangaUpdates login returned no session token.")
+                if (token.isBlank()) throw IOException(KagiriLocale.tr("MangaUpdates login returned no session token."))
                 val session = TrackerSession(
                     tracker = TrackerId.MANGAUPDATES,
                     accessToken = token,
@@ -734,14 +735,16 @@ class TrackerAuthClient(
                             .ifBlank { root.optString("message") }
                     }.getOrDefault("")
                     throw IOException(
-                        "${tracker.displayName} token request failed: HTTP ${response.code}" +
-                            if (detail.isNotBlank()) " ($detail)" else "",
+                        KagiriLocale.tr("%s token request failed: HTTP %s").format(
+                            tracker.displayName,
+                            response.code,
+                        ) + if (detail.isNotBlank()) " ($detail)" else "",
                     )
                 }
                 val root = JSONObject(text)
                 val accessToken = root.optString("access_token")
                 if (accessToken.isBlank()) {
-                    throw IOException("${tracker.displayName} token response had no access token.")
+                    throw IOException(KagiriLocale.tr("%s token response had no access token.").format(tracker.displayName))
                 }
                 val expiresIn = root.optLong("expires_in", 0L)
                 TrackerSession(
@@ -761,7 +764,7 @@ class TrackerAuthClient(
 enum class TrackerListStatus(
     val malValue: String,
     val anilistValue: String,
-    val label: String,
+    private val labelEn: String,
     val mangaUpdatesListId: Int,
 ) {
     READING("reading", "CURRENT", "Reading", 0),
@@ -770,6 +773,9 @@ enum class TrackerListStatus(
     DROPPED("dropped", "DROPPED", "Dropped", 3),
     PLAN_TO_READ("plan_to_read", "PLANNING", "Plan to read", 1),
     ;
+
+    val label: String
+        get() = KagiriLocale.tr(labelEn)
 
     companion object {
         fun fromName(name: String?): TrackerListStatus? =
@@ -813,7 +819,7 @@ class TrackerSyncClient(
 
     fun searchBlocking(tracker: TrackerId, query: String): Result<List<TrackerSearchResult>> {
         if (query.isBlank()) {
-            return Result.failure(IllegalArgumentException("Enter a title to search."))
+            return Result.failure(IllegalArgumentException(KagiriLocale.tr("Enter a title to search.")))
         }
         return withSession(tracker) { session ->
             when (tracker) {
@@ -849,8 +855,10 @@ class TrackerSyncClient(
                 TrackerId.SHIKIMORI -> removeShikimori(remoteId, session)
                 TrackerId.BANGUMI -> Result.failure(
                     IOException(
-                        "Bangumi's API has no collection delete endpoint, so Kagiri cannot " +
-                            "remove it remotely. Remove it on bgm.tv instead.",
+                        KagiriLocale.tr(
+                            "Bangumi's API has no collection delete endpoint, so Kagiri cannot " +
+                                "remove it remotely. Remove it on bgm.tv instead.",
+                        ),
                     ),
                 )
                 TrackerId.HIKKA -> removeHikka(text, session)
@@ -864,12 +872,12 @@ class TrackerSyncClient(
         block: (TrackerSession) -> Result<T>,
     ): Result<T> {
         val session = store.session(tracker)
-            ?: return Result.failure(IOException("Not connected to ${tracker.displayName}."))
+            ?: return Result.failure(IOException(KagiriLocale.tr("Not connected to %s.").format(tracker.displayName)))
         if (session.isExpired) {
             val refreshed = TrackerAuthClient(store, httpClient).refreshBlocking(tracker)
             if (refreshed.isFailure) {
                 return Result.failure(
-                    IOException("${tracker.displayName} session expired. Log in again."),
+                    IOException(KagiriLocale.tr("%s session expired. Log in again.").format(tracker.displayName)),
                 )
             }
             return block(refreshed.getOrThrow())
@@ -903,7 +911,7 @@ class TrackerSyncClient(
                 .build()
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw IOException("MyAnimeList sync failed: HTTP ${response.code}")
+                    throw IOException(KagiriLocale.tr("MyAnimeList sync failed: HTTP %s").format(response.code))
                 }
             }
         }
@@ -929,12 +937,14 @@ class TrackerSyncClient(
             httpClient.newCall(request).execute().use { response ->
                 val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException("AniList sync failed: HTTP ${response.code}")
+                    throw IOException(KagiriLocale.tr("AniList sync failed: HTTP %s").format(response.code))
                 }
                 val errors = JSONObject(text).optJSONArray("errors")
                 if (errors != null && errors.length() > 0) {
                     throw IOException(
-                        "AniList sync failed: " + errors.optJSONObject(0)?.optString("message").orEmpty(),
+                        KagiriLocale.tr("AniList sync failed: %s").format(
+                        errors.optJSONObject(0)?.optString("message").orEmpty(),
+                    ),
                     )
                 }
             }
@@ -971,8 +981,10 @@ class TrackerSyncClient(
                     )
                     if (!added) {
                         throw IOException(
-                            "MangaUpdates sync failed. The series could not be " +
-                                "added to or updated on your list.",
+                            KagiriLocale.tr(
+                                "MangaUpdates sync failed. The series could not be " +
+                                    "added to or updated on your list.",
+                            ),
                         )
                     }
                 }
@@ -989,7 +1001,7 @@ class TrackerSyncClient(
                 httpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         throw IOException(
-                            "MangaUpdates rating failed: HTTP ${response.code}",
+                            KagiriLocale.tr("MangaUpdates rating failed: HTTP %s").format(response.code),
                         )
                     }
                 }
@@ -1021,7 +1033,7 @@ class TrackerSyncClient(
         httpClient.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IOException("MyAnimeList search failed: HTTP ${response.code}")
+                throw IOException(KagiriLocale.tr("MyAnimeList search failed: HTTP %s").format(response.code))
             }
             val data = JSONObject(text).optJSONArray("data") ?: JSONArray()
             (0 until data.length()).mapNotNull { index ->
@@ -1036,7 +1048,7 @@ class TrackerSyncClient(
                     node.optString("status").takeIf { it.isNotBlank() }
                         ?.replace('_', ' '),
                     node.optInt("num_chapters", 0).takeIf { it > 0 }
-                        ?.let { "$it chapters" },
+                        ?.let { KagiriLocale.tr("%s chapters").format(it) },
                     node.optDouble("mean", 0.0).takeIf { it > 0.0 }
                         ?.let { "★ ${"%.2f".format(it)}" },
                 )
@@ -1073,14 +1085,15 @@ class TrackerSyncClient(
         httpClient.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IOException("AniList search failed: HTTP ${response.code}")
+                throw IOException(KagiriLocale.tr("AniList search failed: HTTP %s").format(response.code))
             }
             val root = JSONObject(text)
             val errors = root.optJSONArray("errors")
             if (errors != null && errors.length() > 0) {
                 throw IOException(
-                    "AniList search failed: " +
+                    KagiriLocale.tr("AniList search failed: %s").format(
                         errors.optJSONObject(0)?.optString("message").orEmpty(),
+                    ),
                 )
             }
             val media = root.optJSONObject("data")?.optJSONObject("Page")
@@ -1100,7 +1113,7 @@ class TrackerSyncClient(
                     item.optString("status").takeIf { it.isNotBlank() }
                         ?.lowercase()?.replace('_', ' '),
                     item.optInt("chapters", 0).takeIf { it > 0 }
-                        ?.let { "$it chapters" },
+                        ?.let { KagiriLocale.tr("%s chapters").format(it) },
                     item.optInt("averageScore", 0).takeIf { it > 0 }
                         ?.let { "★ ${it / 10.0}" },
                 )
@@ -1131,7 +1144,7 @@ class TrackerSyncClient(
         httpClient.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IOException("MangaUpdates search failed: HTTP ${response.code}")
+                throw IOException(KagiriLocale.tr("MangaUpdates search failed: HTTP %s").format(response.code))
             }
             val results = JSONObject(text).optJSONArray("results") ?: JSONArray()
             (0 until results.length()).mapNotNull { index ->
@@ -1168,7 +1181,7 @@ class TrackerSyncClient(
                 .build()
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful && response.code != 404) {
-                    throw IOException("MyAnimeList removal failed: HTTP ${response.code}")
+                    throw IOException(KagiriLocale.tr("MyAnimeList removal failed: HTTP %s").format(response.code))
                 }
             }
         }
@@ -1188,14 +1201,15 @@ class TrackerSyncClient(
                 return httpClient.newCall(request).execute().use { response ->
                     val text = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
-                        throw IOException("AniList removal failed: HTTP ${response.code}")
+                        throw IOException(KagiriLocale.tr("AniList removal failed: HTTP %s").format(response.code))
                     }
                     val root = JSONObject(text)
                     val errors = root.optJSONArray("errors")
                     if (errors != null && errors.length() > 0) {
                         throw IOException(
-                            "AniList removal failed: " +
-                                errors.optJSONObject(0)?.optString("message").orEmpty(),
+                            KagiriLocale.tr("AniList removal failed: %s").format(
+                        errors.optJSONObject(0)?.optString("message").orEmpty(),
+                    ),
                         )
                     }
                     root
@@ -1225,7 +1239,7 @@ class TrackerSyncClient(
                     session,
                 )
             ) {
-                throw IOException("MangaUpdates removal failed.")
+                throw IOException(KagiriLocale.tr("MangaUpdates removal failed."))
             }
         }
 
@@ -1269,8 +1283,10 @@ class TrackerSyncClient(
                         }
                 }.getOrDefault("")
                 throw IOException(
-                    "$action failed: HTTP ${response.code}" +
-                        if (detail.isNotBlank()) " ($detail)" else "",
+                    KagiriLocale.tr("%s failed: HTTP %s").format(
+                        KagiriLocale.tr(action),
+                        response.code,
+                    ) + if (detail.isNotBlank()) " ($detail)" else "",
                 )
             }
             text
@@ -1334,7 +1350,7 @@ class TrackerSyncClient(
     private fun kitsuEntryId(mangaId: String, session: TrackerSession): String? {
         val userId = ensureRemoteUserId(session).remoteUserId
         if (userId.isBlank()) {
-            throw IOException("Kitsu user id is unknown. Log in to Kitsu again.")
+            throw IOException(KagiriLocale.tr("Kitsu user id is unknown. Log in to Kitsu again."))
         }
         val url = "https://kitsu.io/api/edge/library-entries" +
             "?filter[userId]=${URLEncoder.encode(userId, "UTF-8")}" +
@@ -1350,7 +1366,7 @@ class TrackerSyncClient(
             val entryId = kitsuEntryId(update.effectiveRemoteIdText, withUser)
             if (entryId == null) {
                 if (withUser.remoteUserId.isBlank()) {
-                    throw IOException("Kitsu user id is unknown. Log in to Kitsu again.")
+                    throw IOException(KagiriLocale.tr("Kitsu user id is unknown. Log in to Kitsu again."))
                 }
                 executeText(
                     authorized(withUser, "https://kitsu.io/api/edge/library-entries")
@@ -1400,7 +1416,7 @@ class TrackerSyncClient(
     private fun shikimoriRateId(remoteId: Long, session: TrackerSession): Long? {
         val userId = ensureRemoteUserId(session).remoteUserId
         if (userId.isBlank()) {
-            throw IOException("Shikimori user id is unknown. Log in to Shikimori again.")
+            throw IOException(KagiriLocale.tr("Shikimori user id is unknown. Log in to Shikimori again."))
         }
         val url = "https://shiki-mori.com/api/v2/user_rates" +
             "?user_id=${URLEncoder.encode(userId, "UTF-8")}" +
@@ -1493,7 +1509,7 @@ class TrackerSyncClient(
                         "Bangumi sync",
                     )
                 } else if (code !in 200..299) {
-                    throw IOException("Bangumi sync failed: HTTP $code")
+                    throw IOException(KagiriLocale.tr("Bangumi sync failed: HTTP %s").format(code))
                 }
             }
         }
@@ -1543,7 +1559,7 @@ class TrackerSyncClient(
         session: TrackerSession,
     ): Result<List<TrackerSearchResult>> = runCatching {
         if (query.length < 2) {
-            throw IllegalArgumentException("Hikka search needs at least 2 characters.")
+            throw IllegalArgumentException(KagiriLocale.tr("Hikka search needs at least 2 characters."))
         }
         TrackerParsers.parseHikkaSearch(
             executeText(
@@ -1567,7 +1583,7 @@ class TrackerSyncClient(
                     .build(),
             )
             if (code !in 200..299 && code != 404) {
-                throw IOException("Hikka removal failed: HTTP $code")
+                throw IOException(KagiriLocale.tr("Hikka removal failed: HTTP %s").format(code))
             }
         }
 
@@ -1590,7 +1606,7 @@ class TrackerSyncClient(
         session: TrackerSession,
     ): Result<List<TrackerSearchResult>> = runCatching {
         if (query.length < 2) {
-            throw IllegalArgumentException("Comick search needs at least 2 characters.")
+            throw IllegalArgumentException(KagiriLocale.tr("Comick search needs at least 2 characters."))
         }
         TrackerParsers.parseComickSearch(
             executeText(
@@ -1636,10 +1652,14 @@ class OAuthCallbackActivity : Activity() {
             val result = TrackerAuthClient(store).handleCallbackBlocking(data)
             val message = result.fold(
                 onSuccess = { session ->
-                    val who = session.username.takeIf { it.isNotBlank() }?.let { " as $it" } ?: ""
-                    "Connected to ${session.tracker.displayName}$who."
+                    val who = session.username.takeIf { it.isNotBlank() }
+                        ?.let { KagiriLocale.tr(" as %s").format(it) } ?: ""
+                    KagiriLocale.tr("Connected to %s%s.").format(
+                        session.tracker.displayName,
+                        who,
+                    )
                 },
-                onFailure = { error -> error.message ?: "Tracker login failed." },
+                onFailure = { error -> error.message ?: KagiriLocale.tr("Tracker login failed.") },
             )
             store.lastAuthMessage = message
             runOnUiThread {

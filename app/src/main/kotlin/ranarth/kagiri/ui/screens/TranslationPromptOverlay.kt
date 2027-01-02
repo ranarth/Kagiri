@@ -1,7 +1,6 @@
 package ranarth.kagiri.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,12 +26,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,10 +68,15 @@ import ranarth.kagiri.core.renamePromptPreset
 import ranarth.kagiri.core.selectedPresetIdForDraft
 import ranarth.kagiri.core.updatePromptPreset
 import ranarth.kagiri.ui.components.KagiriBlurSource
+import ranarth.kagiri.ui.components.KagiriSwitch
+import ranarth.kagiri.ui.components.KagiriGlassBottomSheetOverlay
 import ranarth.kagiri.ui.components.KagiriGlassSurface
+import ranarth.kagiri.ui.components.KagiriSecondaryButton
 import ranarth.kagiri.ui.components.KagiriIcons
 import ranarth.kagiri.ui.components.KagiriInWindowOverlay
 import ranarth.kagiri.ui.theme.LocalKagiriColors
+import ranarth.kagiri.ui.theme.KagiriDisplayFontFamily
+import ranarth.kagiri.ui.tr
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -171,14 +173,14 @@ internal fun TranslationPromptOverlay(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "Translation Prompt",
+                                tr("Translation Prompt"),
                                 color = colors.onSurface,
                                 fontSize = 19.sp,
                                 lineHeight = 23.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                "The instruction sent with every batch of paragraphs.",
+                                tr("The instruction sent with every batch of paragraphs."),
                                 color = colors.onSurfaceVariant,
                                 fontSize = 12.5.sp,
                                 lineHeight = 17.sp,
@@ -202,7 +204,7 @@ internal fun TranslationPromptOverlay(
                                 .padding(horizontal = 14.dp, vertical = 6.dp),
                         ) {
                             Text(
-                                "Reset",
+                                tr("Reset"),
                                 color = colors.cyan,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -212,7 +214,7 @@ internal fun TranslationPromptOverlay(
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            "Translation prompt",
+                            tr("Translation prompt"),
                             color = colors.onSurface,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -251,7 +253,7 @@ internal fun TranslationPromptOverlay(
                                     .fillMaxWidth()
                                     .heightIn(min = 60.dp, max = 180.dp)
                                     .semantics {
-                                        contentDescription = "Translation prompt"
+                                        contentDescription = tr("Translation prompt")
                                     },
                             )
                         }
@@ -263,7 +265,7 @@ internal fun TranslationPromptOverlay(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            "Placeholders",
+                            tr("Placeholders"),
                             color = colors.onSurfaceVariant,
                             fontSize = 12.5.sp,
                             modifier = Modifier.padding(top = 4.dp),
@@ -322,7 +324,7 @@ internal fun TranslationPromptOverlay(
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
-                                "Saved presets",
+                                tr("Saved presets"),
                                 color = colors.onSurface,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
@@ -353,9 +355,9 @@ internal fun TranslationPromptOverlay(
                                     KagiriIcons.ChevronRight
                                 },
                                 contentDescription = if (presetsExpanded) {
-                                    "Collapse saved presets"
+                                    tr("Collapse saved presets")
                                 } else {
-                                    "Expand saved presets"
+                                    tr("Expand saved presets")
                                 },
                                 tint = colors.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp),
@@ -373,11 +375,11 @@ internal fun TranslationPromptOverlay(
                                 PromptNameField(
                                     value = newPresetName,
                                     onValueChange = { newPresetName = it },
-                                    placeholder = "Preset name",
+                                    placeholder = tr("Preset name"),
                                     modifier = Modifier.weight(1f),
                                 )
                                 PromptPillButton(
-                                    text = "Save preset",
+                                    text = tr("Save preset"),
                                     onClick = {
                                         val updated = createPromptPreset(
                                             presets = presets,
@@ -393,15 +395,14 @@ internal fun TranslationPromptOverlay(
                                 )
                             }
                             Text(
-                                "Saves the current draft as a preset. " +
-                                    "Tap a preset to load it; Apply makes it active.",
+                                tr("Saves the current draft as a preset. Tap a preset to load it; Apply makes it active."),
                                 color = colors.onSurfaceVariant,
                                 fontSize = 11.5.sp,
                                 lineHeight = 16.sp,
                             )
                             if (presets.isEmpty()) {
                                 Text(
-                                    "No saved presets yet",
+                                    tr("No saved presets yet"),
                                     color = colors.onSurfaceVariant,
                                     fontSize = 12.5.sp,
                                     modifier = Modifier.padding(vertical = 4.dp),
@@ -461,7 +462,7 @@ internal fun TranslationPromptOverlay(
                                     PromptNameField(
                                         value = editingName,
                                         onValueChange = { editingName = it },
-                                        placeholder = "Preset name",
+                                        placeholder = tr("Preset name"),
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                     FlowRow(
@@ -469,7 +470,7 @@ internal fun TranslationPromptOverlay(
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         PromptPillButton(
-                                            text = "Rename",
+                                            text = tr("Rename"),
                                             enabled = editingName.isNotBlank(),
                                             onClick = {
                                                 persistPresets(
@@ -483,7 +484,7 @@ internal fun TranslationPromptOverlay(
                                             },
                                         )
                                         PromptPillButton(
-                                            text = "Save draft to preset",
+                                            text = tr("Save draft to preset"),
                                             enabled = editingName.isNotBlank(),
                                             onClick = {
                                                 persistPresets(
@@ -500,7 +501,7 @@ internal fun TranslationPromptOverlay(
                                             },
                                         )
                                         PromptPillButton(
-                                            text = "Cancel",
+                                            text = tr("Cancel"),
                                             onClick = { editingPreset = null },
                                         )
                                     }
@@ -518,14 +519,14 @@ internal fun TranslationPromptOverlay(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "English language names in prompt",
+                                tr("English language names in prompt"),
                                 color = colors.onSurface,
                                 fontSize = 14.sp,
                                 lineHeight = 19.sp,
                                 fontWeight = FontWeight.Medium,
                             )
                             Text(
-                                "Use \"Chinese\" or \"Japanese\" instead of localized names",
+                                tr("Use \"Chinese\" or \"Japanese\" instead of localized names"),
                                 color = colors.onSurfaceVariant,
                                 fontSize = 12.sp,
                                 lineHeight = 16.sp,
@@ -559,7 +560,7 @@ internal fun TranslationPromptOverlay(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                "Close",
+                                tr("Close"),
                                 color = colors.onSurface,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -571,13 +572,7 @@ internal fun TranslationPromptOverlay(
                                 .height(40.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(
-                                    Brush.horizontalGradient(
-                                        if (colors.isDark) {
-                                            listOf(colors.secondaryContainer, colors.primary)
-                                        } else {
-                                            listOf(colors.primary, colors.indigo)
-                                        },
-                                    ),
+                                    colors.primaryActionBrush(),
                                 )
                                 .border(
                                     1.dp,
@@ -601,7 +596,7 @@ internal fun TranslationPromptOverlay(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                "Apply",
+                                tr("Apply"),
                                 color = Color(0xFFF5F7FF),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -615,13 +610,26 @@ internal fun TranslationPromptOverlay(
 
     val deleting = deletingPreset
     if (deleting != null) {
-        AlertDialog(
-            onDismissRequest = { deletingPreset = null },
-            title = { Text("Delete preset?") },
-            text = { Text("\"${deleting.name}\" will be removed from saved presets.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
+        KagiriGlassBottomSheetOverlay(
+            onDismiss = { deletingPreset = null },
+            bottomPadding = 16.dp,
+            cornerRadius = 26.dp,
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(tr("Delete preset?"), color = colors.onSurface, fontFamily = KagiriDisplayFontFamily, fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold)
+                    Text(tr("\"%s\" will be removed from saved presets.").format(deleting.name), color = colors.onSurfaceVariant, fontSize = 12.5.sp, lineHeight = 17.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    KagiriSecondaryButton(tr("Cancel"), { deletingPreset = null }, Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier.weight(1f).height(40.dp).clip(CircleShape)
+                            .background(colors.danger.copy(alpha = 0.18f))
+                            .border(0.75.dp, colors.danger.copy(alpha = 0.55f), CircleShape)
+                            .clickable {
                         persistPresets(deletePromptPreset(presets, deleting.id))
                         if (draftSelectedPresetId == deleting.id) {
                             draftSelectedPresetId = null
@@ -632,13 +640,14 @@ internal fun TranslationPromptOverlay(
                         }
                         if (editingPreset?.id == deleting.id) editingPreset = null
                         deletingPreset = null
-                    },
-                ) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletingPreset = null }) { Text("Cancel") }
-            },
-        )
+                                                },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(tr("Delete"), color = colors.danger, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -696,7 +705,7 @@ private fun PromptPresetRow(
         if (selected) {
             Icon(
                 KagiriIcons.Check,
-                contentDescription = "Selected preset",
+                contentDescription = tr("Selected preset"),
                 tint = colors.cyan,
                 modifier = Modifier.size(18.dp),
             )
@@ -711,7 +720,7 @@ private fun PromptPresetRow(
             ) {
                 Icon(
                     KagiriIcons.MoreVertical,
-                    contentDescription = "Preset actions for ${preset.name}",
+                    contentDescription = tr("Preset actions for %s").format(preset.name),
                     tint = colors.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
@@ -721,28 +730,28 @@ private fun PromptPresetRow(
                 onDismissRequest = { menuExpanded = false },
             ) {
                 DropdownMenuItem(
-                    text = { Text("Load") },
+                    text = { Text(tr("Load")) },
                     onClick = {
                         menuExpanded = false
                         onLoad()
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Rename / edit") },
+                    text = { Text(tr("Rename / edit")) },
                     onClick = {
                         menuExpanded = false
                         onEdit()
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Duplicate") },
+                    text = { Text(tr("Duplicate")) },
                     onClick = {
                         menuExpanded = false
                         onDuplicate()
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Delete") },
+                    text = { Text(tr("Delete")) },
                     onClick = {
                         menuExpanded = false
                         onDelete()
@@ -828,40 +837,9 @@ private fun PromptPillButton(
 
 @Composable
 private fun PromptSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    val colors = LocalKagiriColors.current
-    val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 22.dp else 2.dp,
-        label = "promptSwitchThumb",
+    KagiriSwitch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        contentDescription = tr("English language names in prompt"),
     )
-    Box(
-        modifier = Modifier
-            .size(width = 48.dp, height = 28.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                if (checked) {
-                    Brush.horizontalGradient(listOf(colors.cyan, colors.indigo))
-                } else {
-                    Brush.horizontalGradient(
-                        listOf(
-                            colors.onSurface.copy(alpha = 0.2f),
-                            colors.onSurface.copy(alpha = 0.2f),
-                        ),
-                    )
-                },
-            )
-            .semantics {
-                role = Role.Switch
-                contentDescription = "English language names in prompt"
-                stateDescription = if (checked) "On" else "Off"
-            }
-            .clickable { onCheckedChange(!checked) },
-    ) {
-        Box(
-            modifier = Modifier
-                .offset(x = thumbOffset, y = 2.dp)
-                .size(24.dp)
-                .clip(CircleShape)
-                .background(Color(0xFFF5F7FF)),
-        )
-    }
 }

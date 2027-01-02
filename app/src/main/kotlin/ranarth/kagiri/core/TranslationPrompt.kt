@@ -12,6 +12,16 @@ const val DEFAULT_TRANSLATION_PROMPT =
         "$TARGET_LANGUAGE_PLACEHOLDER. Reply with the translation only, " +
         "preserving placeholders, line breaks, and formatting."
 
+const val DEFAULT_PROMPT_PRESET_ID = "default"
+const val DEFAULT_PROMPT_PRESET_NAME = "Default"
+const val DEFAULT_PROMPT_PRESET_PROMPT =
+    "Translate the following $SOURCE_LANGUAGE_PLACEHOLDER story text into " +
+        "$TARGET_LANGUAGE_PLACEHOLDER. Use natural, fluent " +
+        "$TARGET_LANGUAGE_PLACEHOLDER, not literal or stiff, and match each " +
+        "character's way of speaking. Keep the author's voice, honorifics, " +
+        "and all names of characters, places, skills, items and story terms " +
+        "unchanged."
+
 data class TranslationPromptPreset(
     val id: String,
     val name: String,
@@ -113,6 +123,24 @@ fun insertPromptPlaceholder(
     val end = maxOf(selectionStart, selectionEnd).coerceIn(0, text.length)
     val updated = text.substring(0, start) + placeholder + text.substring(end)
     return updated to start + placeholder.length
+}
+
+fun seedDefaultPromptPreset(
+    presets: List<TranslationPromptPreset>,
+): List<TranslationPromptPreset> {
+    val alreadyThere = presets.any {
+        it.id == DEFAULT_PROMPT_PRESET_ID ||
+            it.name.trim().equals(DEFAULT_PROMPT_PRESET_NAME, ignoreCase = true)
+    }
+    if (alreadyThere) return presets
+    return listOf(
+        TranslationPromptPreset(
+            id = DEFAULT_PROMPT_PRESET_ID,
+            name = DEFAULT_PROMPT_PRESET_NAME,
+            prompt = DEFAULT_PROMPT_PRESET_PROMPT,
+            englishNames = true,
+        ),
+    ) + presets
 }
 
 fun uniquePresetName(baseName: String, existingNames: Collection<String>): String {

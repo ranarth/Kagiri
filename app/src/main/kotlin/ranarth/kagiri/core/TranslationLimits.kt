@@ -18,6 +18,7 @@ data class TranslationLimits(
     val retryAttempts: Int = DEFAULT_RETRY_ATTEMPTS,
     val charsPerRequest: Int = 0,
     val parallelRequests: Int = DEFAULT_PARALLEL_REQUESTS,
+    val maxOutputTokens: Int = DEFAULT_MAX_OUTPUT_TOKENS,
 ) {
     fun normalized(): TranslationLimits = copy(
         timeoutSeconds = snapTimeoutSeconds(timeoutSeconds),
@@ -27,6 +28,7 @@ data class TranslationLimits(
             MIN_PARALLEL_REQUESTS,
             MAX_PARALLEL_REQUESTS,
         ),
+        maxOutputTokens = snapMaxOutputTokens(maxOutputTokens),
     )
 
     companion object {
@@ -40,12 +42,19 @@ data class TranslationLimits(
         const val MIN_PARALLEL_REQUESTS = 1
         const val MAX_PARALLEL_REQUESTS = 32
         const val DEFAULT_PARALLEL_REQUESTS = 2
+        const val MIN_MAX_OUTPUT_TOKENS = 256
+        const val MAX_MAX_OUTPUT_TOKENS = 32_768
+        const val DEFAULT_MAX_OUTPUT_TOKENS = 4_096
 
         fun snapTimeoutSeconds(value: Int): Int =
             ((value + 5) / 10 * 10).coerceIn(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS)
 
         fun snapCharsPerRequest(value: Int): Int =
             (value / 1_000 * 1_000).coerceIn(0, MAX_CHARS_PER_REQUEST)
+
+        fun snapMaxOutputTokens(value: Int): Int =
+            ((value + 128) / 256 * 256)
+                .coerceIn(MIN_MAX_OUTPUT_TOKENS, MAX_MAX_OUTPUT_TOKENS)
     }
 }
 
@@ -64,7 +73,10 @@ enum class TranslationLimitTemplate(
     companion object {
         /** The preset the current limits exactly match, or null for Custom. */
         fun matching(limits: TranslationLimits): TranslationLimitTemplate? =
-            entries.firstOrNull { it.limits == limits.normalized() }
+            entries.firstOrNull {
+                it.limits == limits.normalized()
+                    .copy(maxOutputTokens = it.limits.maxOutputTokens)
+            }
     }
 }
 
@@ -79,6 +91,7 @@ class TranslationLimitsStore(private val settingsStore: KagiriSettingsStore) {
         retryAttempts = settingsStore.translationRetryAttempts,
         charsPerRequest = settingsStore.translationCharsPerRequest,
         parallelRequests = settingsStore.translationParallelRequests,
+        maxOutputTokens = settingsStore.translationMaxOutputTokens,
     ).normalized()
 
     fun save(limits: TranslationLimits): TranslationLimits {
@@ -87,6 +100,7 @@ class TranslationLimitsStore(private val settingsStore: KagiriSettingsStore) {
         settingsStore.translationRetryAttempts = normalized.retryAttempts
         settingsStore.translationCharsPerRequest = normalized.charsPerRequest
         settingsStore.translationParallelRequests = normalized.parallelRequests
+        settingsStore.translationMaxOutputTokens = normalized.maxOutputTokens
         settingsStore.limitTemplate =
             TranslationLimitTemplate.matching(normalized)?.label ?: "Custom"
         return normalized

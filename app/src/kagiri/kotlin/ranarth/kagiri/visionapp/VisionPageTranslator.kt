@@ -12,6 +12,8 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import ranarth.kagiri.KagiriApplication
 import ranarth.kagiri.core.KagiriSettingsStore
+import ranarth.kagiri.core.glossaryTermsFingerprint
+import ranarth.kagiri.core.selectEffectiveGlossaryTerms
 import ranarth.kagiri.core.MangaOcrLanguageCodes
 import ranarth.kagiri.core.MangaVisionSource
 import ranarth.kagiri.core.mangaVisionSourceLanguage
@@ -86,18 +88,13 @@ object VisionPageTranslator {
                         .filter { it.bookId == null }
                 }
             }.getOrDefault(emptyList())
-            val glossaryFingerprint = glossaryTerms
-                .sortedWith(
-                    compareByDescending<ranarth.kagiri.data.db.GlossaryEntryEntity> {
-                        it.bookId != null
-                    }.thenBy { it.sourceTerm },
-                )
-                .joinToString("\u0000") { term ->
-                    listOf(term.sourceTerm, term.targetTerm, term.caseSensitive.toString())
-                        .joinToString("\u0001")
-                }
-                .hashCode()
-                .toString()
+            val glossaryFingerprint = glossaryTermsFingerprint(
+                selectEffectiveGlossaryTerms(
+                    glossaryTerms,
+                    sourceLanguage,
+                    targetLanguage,
+                ),
+            ).hashCode().toString()
             val cache = RenderedPageCache(File(appContext.cacheDir, KagiriVision.RENDERED_CACHE_DIR_NAME))
             val cacheKey = listOf(
                 pageUrl,
@@ -187,18 +184,6 @@ object VisionPageTranslator {
                     ?.filter { it.bookId == null }
             }
         }.getOrNull().orEmpty()
-        val glossaryFingerprint = glossaryTerms
-            .sortedWith(
-                compareByDescending<ranarth.kagiri.data.db.GlossaryEntryEntity> {
-                    it.bookId != null
-                }.thenBy { it.sourceTerm },
-            )
-            .joinToString("\u0000") { term ->
-                listOf(term.sourceTerm, term.targetTerm, term.caseSensitive.toString())
-                    .joinToString("\u0001")
-            }
-            .hashCode()
-            .toString()
         val override = settingsStore.novelTranslationOverride(bookId)
         val configuredSource = override.sourceLang.ifBlank {
             settingsStore.translationSourceLang
@@ -219,6 +204,13 @@ object VisionPageTranslator {
         var deleted = 0
         pageUrls.distinct().forEach { pageUrl ->
             sourceLanguages.forEach { sourceLanguage ->
+                val glossaryFingerprint = glossaryTermsFingerprint(
+                    selectEffectiveGlossaryTerms(
+                        glossaryTerms,
+                        sourceLanguage,
+                        targetLanguage,
+                    ),
+                ).hashCode().toString()
                 val cacheKey = listOf(
                     pageUrl,
                     sourceLanguage,

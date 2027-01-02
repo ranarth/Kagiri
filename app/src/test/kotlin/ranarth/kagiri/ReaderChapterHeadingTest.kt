@@ -6,6 +6,7 @@ import ranarth.kagiri.ui.SampleChapterUi
 import ranarth.kagiri.ui.screens.readerChapterHeading
 import ranarth.kagiri.ui.screens.novelParagraphsWithoutDuplicateHeading
 import ranarth.kagiri.ui.screens.readerChapterSelectionItems
+import ranarth.kagiri.ui.screens.resumeChapterIndex
 
 class ReaderChapterHeadingTest {
     @Test
@@ -57,6 +58,14 @@ class ReaderChapterHeadingTest {
     fun plainTitlesUnchanged() {
         assertEquals("Chapter 3", readerChapterHeading("Ch. 3"))
         assertEquals("Prologue", readerChapterHeading("Prologue"))
+    }
+
+    @Test
+    fun resumeUsesSavedPartialPosition() {
+        assertEquals(0, resumeChapterIndex(0, 10, 10))
+        assertEquals(3, resumeChapterIndex(4, 10, 10))
+        assertEquals(6, resumeChapterIndex(4, 10, 20))
+        assertEquals(9, resumeChapterIndex(10, 10, 10))
     }
 
     @Test

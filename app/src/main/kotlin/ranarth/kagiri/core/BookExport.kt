@@ -7,6 +7,7 @@ import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import ranarth.kagiri.ui.KagiriLocale
 
 enum class BookExportFormat(val extension: String, val mimeType: String) {
     CBZ("cbz", "application/x-cbz"),
@@ -19,7 +20,7 @@ data class ExportImage(
     val bytes: ByteArray? = null,
 ) {
     fun readBytes(): ByteArray = bytes ?: file?.takeIf { it.isFile }?.readBytes()
-        ?: throw IOException("Export image is missing: $name")
+        ?: throw IOException(KagiriLocale.tr("Export image is missing: %s").format(name))
 }
 
 data class ExportChapter(
@@ -71,9 +72,9 @@ object BookExporter {
             throw IOException(
                 when (format) {
                     BookExportFormat.CBZ ->
-                        "No downloaded or local manga chapters are available to export as CBZ."
+                        KagiriLocale.tr("No downloaded or local manga chapters are available to export as CBZ.")
                     BookExportFormat.EPUB ->
-                        "No downloaded or local chapters are available to export as EPUB."
+                        KagiriLocale.tr("No downloaded or local chapters are available to export as EPUB.")
                 },
             )
         }

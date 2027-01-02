@@ -12,6 +12,7 @@ import androidx.work.WorkerParameters
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.LocalTime
+import ranarth.kagiri.ui.KagiriLocale
 
 class ReadingGoalReminderWorker(
     appContext: Context,
@@ -24,14 +25,14 @@ class ReadingGoalReminderWorker(
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
-                "Reading goal",
+                KagiriLocale.tr("Reading goal"),
                 NotificationManager.IMPORTANCE_DEFAULT,
             ),
         )
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Kagiri reading goal")
-            .setContentText("A few pages tonight keeps your ${settings.readingGoalMinutes} minute goal on track.")
+            .setContentTitle(KagiriLocale.tr("Kagiri reading goal"))
+            .setContentText(KagiriLocale.tr("A few pages tonight keeps your %s minute goal on track.").format(settings.readingGoalMinutes))
             .setAutoCancel(true)
             .build()
         runCatching { manager.notify(NOTIFICATION_ID, notification) }

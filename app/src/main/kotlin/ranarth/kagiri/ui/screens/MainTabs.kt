@@ -1,9 +1,17 @@
 package ranarth.kagiri.ui.screens
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -63,6 +71,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -89,15 +99,24 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import ranarth.kagiri.core.LibraryCardStyle
+import ranarth.kagiri.core.SourceFilterPreset
+import ranarth.kagiri.core.activeFilterCount
+import ranarth.kagiri.core.normalizeFilterSelection
+import ranarth.kagiri.core.UpdatesCheckReport
 import ranarth.kagiri.data.ReadingStats
 import ranarth.kagiri.data.SourceCatalogEntry
 import coil3.compose.AsyncImage
 import ranarth.kagiri.sourceapi.PagedResult
 import ranarth.kagiri.sourceapi.SourceBook
+import ranarth.kagiri.sourceapi.SourceCatalogFilters
+import ranarth.kagiri.sourceapi.SourceFilterSelection
 import ranarth.kagiri.ui.LocalKagiriStrings
+import ranarth.kagiri.ui.tr
 import ranarth.kagiri.ui.SampleBookUi
 import ranarth.kagiri.ui.SampleChapterUi
 import ranarth.kagiri.ui.components.KagiriBlurSource
+import ranarth.kagiri.ui.components.KagiriSwitch
 import ranarth.kagiri.ui.components.KagiriGlassBottomSheetOverlay
 import ranarth.kagiri.ui.components.KagiriGlassDialogOverlay
 import ranarth.kagiri.ui.components.KagiriGlassSurface
@@ -105,6 +124,11 @@ import ranarth.kagiri.ui.components.KagiriInWindowOverlay
 import ranarth.kagiri.ui.components.KagiriIcons
 import ranarth.kagiri.ui.components.KagiriLogo
 import ranarth.kagiri.ui.components.KagiriPrimaryButton
+import ranarth.kagiri.ui.components.KagiriSecondaryButton
+import ranarth.kagiri.core.normalizeAddByLinkUrl
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.input.KeyboardType
+import ranarth.kagiri.ui.components.SourceIcon
 import ranarth.kagiri.ui.theme.KagiriDimens
 import ranarth.kagiri.ui.theme.KagiriBodyFontFamily
 import ranarth.kagiri.ui.theme.KagiriDisplayFontFamily
@@ -122,10 +146,25 @@ fun DashboardScreen(
     onOpenBook: (String) -> Unit,
     onContinueBook: (SampleBookUi) -> Unit,
     hasInstalledSource: Boolean = false,
+    cardStyle: LibraryCardStyle = LibraryCardStyle.MAT,
+    onRefreshUpdates: (suspend () -> Result<UpdatesCheckReport>)? = null,
 ) {
     val colors = LocalKagiriColors.current
     val strings = LocalKagiriStrings.current
     var showGoalSheet by remember { mutableStateOf(false) }
+    var refreshingUpdates by remember { mutableStateOf(false) }
+    val refreshScope = rememberCoroutineScope()
+    val refreshContext = LocalContext.current
+    val refreshTransition = rememberInfiniteTransition(label = "updatesRefresh")
+    val refreshRotation by refreshTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "updatesRefreshRotation",
+    )
     val history = remember(books) {
         books.filter { it.lastReadAt > 0L }.sortedByDescending { it.lastReadAt }
     }
@@ -229,14 +268,14 @@ fun DashboardScreen(
                                         .fillMaxWidth(percent.coerceIn(0, 100) / 100f)
                                         .height(4.dp)
                                         .clip(CircleShape)
-                                        .background(Brush.horizontalGradient(listOf(colors.indigo, colors.cyan))),
+                                        .background(colors.solidInLight(Brush.horizontalGradient(listOf(colors.indigo, colors.cyan)))),
                                 )
                             }
                         }
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(Brush.horizontalGradient(listOf(colors.secondaryContainer, colors.primary)))
+                                .background(colors.primaryActionBrush())
                                 .border(0.75.dp, colors.activeBorder, CircleShape)
                                 .clickable { onContinueBook(continueBook) }
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -271,26 +310,19 @@ fun DashboardScreen(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(history.take(10), key = { "history-${it.id}" }) { book ->
                         val readCount = book.chapters.count { it.isRead }
-                        Column(
-                            modifier = Modifier
-                                .width(108.dp)
-                                .clickable { onOpenBook(book.id) },
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            BookCoverStub(
-                                title = book.title,
-                                isLightNovel = book.isLightNovel,
-                                coverUrl = book.coverUrl,
-                                rating = book.rating,
-                                modifier = Modifier.fillMaxWidth().height(162.dp),
-                            )
-                            Text(book.title, color = colors.onSurface, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            SourceChapterMetaRow(
-                                source = book.source,
-                                readCount = readCount,
-                                chapterCount = book.chapters.size,
-                            )
-                        }
+                        BookGridCard(
+                            title = book.title,
+                            source = book.source,
+                            sourceIconUrl = book.sourceIconUrl,
+                            readCount = readCount,
+                            chapterCount = book.chapters.size,
+                            isLightNovel = book.isLightNovel,
+                            coverUrl = book.coverUrl,
+                            rating = book.rating,
+                            style = cardStyle,
+                            modifier = Modifier.width(108.dp),
+                            onClick = { onOpenBook(book.id) },
+                        )
                     }
                 }
             }
@@ -303,7 +335,64 @@ fun DashboardScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(strings.updates, color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Icon(KagiriIcons.Refresh, contentDescription = strings.updates, tint = colors.cyan, modifier = Modifier.size(18.dp))
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = !refreshingUpdates && onRefreshUpdates != null) {
+                            val refresh = onRefreshUpdates ?: return@clickable
+                            refreshingUpdates = true
+                            refreshScope.launch {
+                                try {
+                                    refresh()
+                                        .onSuccess { report ->
+                                            val message = when {
+                                                report.newChapters > 0 -> null
+                                                report.booksChecked == 0 && report.booksFailed > 0 ->
+                                                    strings.updatesCheckFailed.format(
+                                                        tr("%s book(s)").format(report.booksFailed),
+                                                    )
+                                                report.booksChecked == 0 ->
+                                                    strings.noLibrarySourcesToCheck
+                                                report.booksFailed > 0 ->
+                                                    strings.noUpdatesSomeFailed.format(report.booksFailed)
+                                                else -> strings.noUpdatesFromSources
+                                            }
+                                            if (message != null) {
+                                                Toast.makeText(
+                                                    refreshContext,
+                                                    message,
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        }
+                                        .onFailure { error ->
+                                            Toast.makeText(
+                                                refreshContext,
+                                                strings.updatesCheckFailed.format(
+                                                    error.message ?: error.javaClass.simpleName,
+                                                ),
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                } finally {
+                                    refreshingUpdates = false
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        KagiriIcons.Refresh,
+                        contentDescription = strings.checkForUpdates,
+                        tint = colors.cyan.copy(alpha = if (refreshingUpdates) 0.65f else 1f),
+                        modifier = Modifier
+                            .size(18.dp)
+                            .graphicsLayer {
+                                rotationZ = if (refreshingUpdates) refreshRotation else 0f
+                            },
+                    )
+                }
             }
             Spacer(Modifier.height(8.dp))
             if (updateGroups.isEmpty()) {
@@ -420,7 +509,7 @@ private fun ReadingActivityCard(stats: ReadingStats, onClick: () -> Unit) {
     val diff = stats.todayMinutes - stats.yesterdayMinutes
     val week = (stats.weekMinutes + List(7) { 0 }).take(7)
     val maxMinutes = (week.maxOrNull() ?: 0).coerceAtLeast(stats.goalMinutes).coerceAtLeast(1)
-    val dayLabels = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    val dayLabels = listOf(tr("Mon"), tr("Tue"), tr("Wed"), tr("Thu"), tr("Fri"), tr("Sat"), tr("Sun"))
     val ringFraction = if (stats.goalMinutes > 0) {
         (stats.todayMinutes.toFloat() / stats.goalMinutes).coerceIn(0f, 1f)
     } else {
@@ -451,7 +540,7 @@ private fun ReadingActivityCard(stats: ReadingStats, onClick: () -> Unit) {
                     )
                     if (ringFraction > 0f) {
                         drawArc(
-                            brush = Brush.sweepGradient(listOf(colors.indigo, colors.cyan, colors.indigo)),
+                            brush = colors.solidInLight(Brush.sweepGradient(listOf(colors.indigo, colors.cyan, colors.indigo))),
                             startAngle = -90f,
                             sweepAngle = 360f * ringFraction,
                             useCenter = false,
@@ -513,13 +602,16 @@ private fun ReadingActivityCard(stats: ReadingStats, onClick: () -> Unit) {
                                     .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 2.dp, bottomEnd = 2.dp))
                                     .background(
                                         if (minutes > 0) {
-                                            Brush.verticalGradient(listOf(colors.cyan, colors.indigo))
+                                            colors.solidInLight(Brush.verticalGradient(listOf(colors.cyan, colors.indigo)))
                                         } else {
-                                            Brush.verticalGradient(
-                                                listOf(
-                                                    colors.primary.copy(alpha = 0.45f),
-                                                    colors.primary.copy(alpha = 0.25f),
+                                            colors.solidInLight(
+                                                Brush.verticalGradient(
+                                                    listOf(
+                                                        colors.primary.copy(alpha = 0.45f),
+                                                        colors.primary.copy(alpha = 0.25f),
+                                                    ),
                                                 ),
+                                                colors.selectedNavBackground,
                                             )
                                         },
                                     ),
@@ -644,9 +736,7 @@ private fun ReadingGoalSheet(
                                 .clip(CircleShape)
                                 .background(
                                     if (selected) {
-                                        Brush.horizontalGradient(
-                                            listOf(colors.secondaryContainer, colors.primary),
-                                        )
+                                        colors.primaryActionBrush()
                                     } else {
                                         Brush.horizontalGradient(
                                             listOf(
@@ -738,7 +828,7 @@ private fun ReadingGoalSheet(
                         .weight(1f)
                         .height(40.dp)
                         .clip(CircleShape)
-                        .background(Brush.horizontalGradient(listOf(colors.secondaryContainer, colors.primary)))
+                        .background(colors.primaryActionBrush())
                         .border(0.75.dp, colors.activeBorder, CircleShape)
                         .clickable { onSave(if (enabled) goal else 0, enabled && reminder) },
                     contentAlignment = Alignment.Center,
@@ -783,7 +873,7 @@ private fun GoalToggle(
             .clip(CircleShape)
             .background(
                 if (checked) {
-                    Brush.horizontalGradient(listOf(colors.secondaryContainer, colors.primary))
+                    colors.primaryActionBrush()
                 } else {
                     Brush.horizontalGradient(
                         listOf(
@@ -807,18 +897,16 @@ private fun GoalToggle(
 }
 
 private fun continueChapterOf(book: SampleBookUi): SampleChapterUi? =
-    book.chapters.firstOrNull { it.dbId != 0L && it.dbId == book.lastChapterId }
-        ?: book.chapters.firstOrNull { !it.isRead }
-        ?: book.chapters.lastOrNull()
+    continueChapterFor(book)
 
 private fun relativeTimeLabel(millis: Long, justNow: String): String {
     if (millis <= 0L) return ""
     val minutes = (System.currentTimeMillis() - millis) / 60_000L
     return when {
         minutes < 1L -> justNow
-        minutes < 60L -> "${minutes}m ago"
-        minutes < 60L * 24L -> "${minutes / 60L}h ago"
-        minutes < 60L * 24L * 7L -> "${minutes / (60L * 24L)}d ago"
+        minutes < 60L -> tr("%sm ago").format(minutes)
+        minutes < 60L * 24L -> tr("%sh ago").format(minutes / 60L)
+        minutes < 60L * 24L * 7L -> tr("%sd ago").format(minutes / (60L * 24L))
         else -> SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(millis))
     }
 }
@@ -915,8 +1003,10 @@ fun ImportLocalBooksOverlay(
                                 .size(48.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(
-                                    Brush.linearGradient(
-                                        listOf(colors.secondaryContainer, colors.primary),
+                                    colors.solidInLight(
+                                        Brush.linearGradient(
+                                            listOf(colors.secondaryContainer, colors.primary),
+                                        ),
                                     ),
                                 )
                                 .border(
@@ -959,7 +1049,7 @@ fun ImportLocalBooksOverlay(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(percent = 50))
-                                        .background(colors.glassSurface.copy(alpha = 0.55f))
+                                        .background(colors.glassSurface.copy(alpha = 0.30f))
                                         .border(
                                             0.75.dp,
                                             colors.glassBorder,
@@ -1013,9 +1103,7 @@ fun ImportLocalBooksOverlay(
                             .height(40.dp)
                             .clip(RoundedCornerShape(percent = 50))
                             .background(
-                                Brush.horizontalGradient(
-                                    listOf(colors.secondaryContainer, colors.primary),
-                                ),
+                                colors.primaryActionBrush(),
                             )
                             .clickable(onClick = onChooseFiles),
                         contentAlignment = Alignment.Center,
@@ -1043,6 +1131,8 @@ fun LibraryScreen(
     viewMode: String = "grid",
     onViewModeChange: (String) -> Unit = {},
     sortMode: String = "recent",
+    onSortModeChange: (String) -> Unit = {},
+    cardStyle: LibraryCardStyle = LibraryCardStyle.MAT,
     onOpenBook: (String) -> Unit,
     onImportBooks: (List<Uri>) -> Unit,
     onRemoveBooks: (List<Long>) -> Unit = {},
@@ -1122,7 +1212,7 @@ fun LibraryScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(percent = 50))
-                .background(colors.glassSurface.copy(alpha = 0.65f))
+                .background(colors.glassSurface.copy(alpha = 0.34f))
                 .border(
                     0.75.dp,
                     colors.glassBorder,
@@ -1245,7 +1335,7 @@ fun LibraryScreen(
                 )
                 Text("•", color = colors.onSurfaceVariant, fontSize = 12.sp, lineHeight = 14.sp)
                 Text(
-                    if (currentViewMode == "list") "List" else "Grid",
+                    if (currentViewMode == "list") tr("List") else tr("Grid"),
                     color = colors.onSurfaceVariant,
                     fontSize = 12.sp,
                     lineHeight = 14.sp,
@@ -1261,9 +1351,9 @@ fun LibraryScreen(
                         }
                         .semantics {
                             contentDescription = if (currentViewMode == "list") {
-                                "List view. Switch to grid view"
+                                tr("List view. Switch to grid view")
                             } else {
-                                "Grid view. Switch to list view"
+                                tr("Grid view. Switch to list view")
                             }
                         }
                         .padding(horizontal = 2.dp, vertical = 4.dp),
@@ -1295,7 +1385,7 @@ fun LibraryScreen(
                 modifier = Modifier
                     .size(28.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(colors.glassSurface.copy(alpha = 0.65f))
+                    .background(colors.glassSurface.copy(alpha = 0.34f))
                     .border(0.75.dp, colors.glassBorder, RoundedCornerShape(6.dp))
                     .clickable { showImportOverlay = true },
                 contentAlignment = Alignment.Center,
@@ -1411,12 +1501,15 @@ fun LibraryScreen(
                                             modifier = Modifier.size(14.dp),
                                         )
                                     }
-                                    Box(
+                                    Row(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
                                             .background(colors.onSurface.copy(alpha = 0.08f))
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
+                                        SourceIcon(name = book.source, iconUrl = book.sourceIconUrl, size = 16.dp, cornerRadius = 5.dp)
                                         Text(
                                             book.source,
                                             color = colors.onSurfaceVariant,
@@ -1430,6 +1523,19 @@ fun LibraryScreen(
                                     ChapterCountBadge(
                                         readCount = readCount,
                                         chapterCount = book.chapters.size,
+                                    )
+                                }
+                                if (book.status.isNotBlank() || book.chapters.isNotEmpty()) {
+                                    Text(
+                                        listOfNotNull(
+                                            book.status.takeIf { it.isNotBlank() },
+                                            if (book.chapters.isNotEmpty()) "${book.progressPercent}%" else null,
+                                        ).joinToString(" \u00b7 "),
+                                        color = colors.onSurfaceVariant,
+                                        fontSize = 11.sp,
+                                        lineHeight = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -1447,59 +1553,39 @@ fun LibraryScreen(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(columns.coerceIn(2, 4)),
+                columns = GridCells.Fixed(columns.coerceIn(2, 6)),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 contentPadding = PaddingValues(bottom = 112.dp),
             ) {
                 items(filtered, key = { it.id }) { book ->
                     val readCount = book.chapters.count { it.isRead }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .combinedClickable(
-                                onClick = {
-                                    if (selectedIds.isNotEmpty()) {
-                                        selectedIds = if (book.id in selectedIds) {
-                                            selectedIds - book.id
-                                        } else {
-                                            selectedIds + book.id
-                                        }
-                                    } else {
-                                        onOpenBook(book.id)
-                                    }
-                                },
-                                onLongClick = { selectedIds = selectedIds + book.id },
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        BookCoverStub(
-                            title = book.title,
-                            isLightNovel = book.isLightNovel,
-                            coverUrl = book.coverUrl,
-                            rating = book.rating,
-                            showTypeBadge = false,
-                            selectionMode = selectedIds.isNotEmpty(),
-                            selected = book.id in selectedIds,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(2f / 3f),
-                        )
-                        Text(
-                            book.title,
-                            color = colors.onSurface,
-                            fontSize = 12.sp,
-                            lineHeight = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        SourceChapterMetaRow(
-                            source = book.source,
-                            readCount = readCount,
-                            chapterCount = book.chapters.size,
-                        )
-                    }
+                    BookGridCard(
+                        title = book.title,
+                        source = book.source,
+                            sourceIconUrl = book.sourceIconUrl,
+                        readCount = readCount,
+                        chapterCount = book.chapters.size,
+                        isLightNovel = book.isLightNovel,
+                        coverUrl = book.coverUrl,
+                        rating = book.rating,
+                        style = cardStyle,
+                        modifier = Modifier.fillMaxWidth(),
+                        selectionMode = selectedIds.isNotEmpty(),
+                        selected = book.id in selectedIds,
+                        onClick = {
+                            if (selectedIds.isNotEmpty()) {
+                                selectedIds = if (book.id in selectedIds) {
+                                    selectedIds - book.id
+                                } else {
+                                    selectedIds + book.id
+                                }
+                            } else {
+                                onOpenBook(book.id)
+                            }
+                        },
+                        onLongClick = { selectedIds = selectedIds + book.id },
+                    )
                 }
             }
         }
@@ -1565,7 +1651,7 @@ fun LibraryScreen(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                                 Text(
-                                    "Select all",
+                                    tr("Select all"),
                                     color = colors.cyan,
                                     fontSize = 13.sp,
                                     lineHeight = 16.sp,
@@ -1593,7 +1679,7 @@ fun LibraryScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 LibrarySelectionAction(
-                                    label = "Move to shelf",
+                                    label = tr("Move to shelf"),
                                     icon = KagiriIcons.FolderInput,
                                     modifier = Modifier.weight(1f),
                                 ) {
@@ -1660,7 +1746,7 @@ fun LibraryScreen(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Move to shelf",
+                        tr("Move to shelf"),
                         color = colors.onSurface,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
@@ -1685,7 +1771,7 @@ fun LibraryScreen(
                         value = shelfName,
                         onValueChange = { shelfName = it },
                         singleLine = true,
-                        placeholder = { Text("Shelf name") },
+                        placeholder = { Text(tr("Shelf name")) },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(
@@ -1718,9 +1804,7 @@ fun LibraryScreen(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(percent = 50))
                                 .background(
-                                    Brush.horizontalGradient(
-                                        listOf(colors.secondaryContainer, colors.primary),
-                                    ),
+                                    colors.primaryActionBrush(enabled = shelfName.isNotBlank()),
                                 )
                                 .clickable(enabled = shelfName.isNotBlank()) {
                                     onMoveBooksToShelf(selectedDbIds, shelfName.trim())
@@ -1781,6 +1865,7 @@ fun LibraryScreen(
                                 else -> {
                                     sortOverride = null
                                     sortFlipped = false
+                                    onSortModeChange("recent")
                                 }
                             }
                         },
@@ -1859,6 +1944,7 @@ fun LibraryScreen(
                                     } else {
                                         sortOverride = value
                                         sortFlipped = false
+                                        onSortModeChange(value)
                                     }
                                 }
                             }
@@ -1987,6 +2073,27 @@ private fun LibrarySelectionAction(
 
 private fun sourceLanguageLabel(language: String): String = language.trim().uppercase()
 
+internal fun finderLanguageCode(language: String): String =
+    when (val code = language.trim().uppercase().substringBefore('-').substringBefore('_')) {
+        "JA" -> "JP"
+        "KR" -> "KO"
+        "CN" -> "ZH"
+        else -> code
+    }
+
+internal fun finderInstalledLanguageCodes(languages: Iterable<String>): List<String> {
+    val preferredOrder = listOf("ID", "EN", "JP", "AR", "KO", "ES", "FR", "ZH", "RU")
+    return languages
+        .map(::finderLanguageCode)
+        .filter { it.isNotBlank() }
+        .distinct()
+        .sortedWith(
+            compareBy<String> { code ->
+                preferredOrder.indexOf(code).takeIf { it >= 0 } ?: preferredOrder.size
+            }.thenBy { it },
+        )
+}
+
 private fun sourceContentTypeLabel(contentType: String): String {
     val normalized = contentType.trim().lowercase()
     return when {
@@ -2019,6 +2126,9 @@ fun FinderScreen(
     onBrowseSource: (SourceCatalogEntry) -> Unit = {},
     onGlobalSearch: (suspend (SourceCatalogEntry, String) -> Result<PagedResult<SourceBook>>)? = null,
     onOpenSourceBook: ((SourceCatalogEntry, SourceBook) -> Unit)? = null,
+    onAddByLink: (suspend (String) -> Result<Unit>)? = null,
+    columns: Int = 3,
+    cardStyle: LibraryCardStyle = LibraryCardStyle.MAT,
 ) {
     val colors = LocalKagiriColors.current
     val strings = LocalKagiriStrings.current
@@ -2029,26 +2139,32 @@ fun FinderScreen(
         mutableStateOf<List<Pair<SourceCatalogEntry, List<SourceBook>>>>(emptyList())
     }
     var globalErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var lang by remember { mutableStateOf("All") }
+    var lang by remember { mutableStateOf<String?>(null) }
     var type by remember { mutableStateOf("All") }
     var query by remember { mutableStateOf("") }
     var showMoreLangs by remember { mutableStateOf(false) }
     var selectedSourceId by remember { mutableStateOf<String?>(null) }
+    var showAddByLink by remember { mutableStateOf(false) }
 
     val pinned = installedCatalog.filter { it.id in pinnedSourceIds }
     val languages = remember(installedCatalog) {
-        installedCatalog.map { sourceLanguageLabel(it.language) }.distinct().sorted()
+        finderInstalledLanguageCodes(installedCatalog.map { it.language })
     }
-    val primaryLangs = listOf("All", "ID", "EN", "JP")
-    val extraLangs = languages.filter { it !in primaryLangs }
+    LaunchedEffect(languages) {
+        if (lang !in languages) lang = null
+        if (languages.size <= 3) showMoreLangs = false
+    }
+    val effectiveLang = lang?.takeIf { it in languages }
+    val visibleLangs = if (showMoreLangs) languages else languages.take(3)
+    val hiddenLangs = languages.drop(3)
     val sources = installedCatalog.filter { entry ->
-        (lang == "All" || sourceLanguageLabel(entry.language) == lang) &&
+        (effectiveLang == null || finderLanguageCode(entry.language) == effectiveLang) &&
             (type == "All" || sourceContentTypeLabel(entry.contentType) == type) &&
             (selectedSourceId == null || entry.id == selectedSourceId) &&
             (query.isBlank() || entry.name.contains(query, ignoreCase = true))
     }
     val globalTargets = installedCatalog.filter { entry ->
-        (lang == "All" || sourceLanguageLabel(entry.language) == lang) &&
+        (effectiveLang == null || finderLanguageCode(entry.language) == effectiveLang) &&
             (type == "All" || sourceContentTypeLabel(entry.contentType) == type)
     }
 
@@ -2109,7 +2225,7 @@ fun FinderScreen(
                         .fillMaxWidth()
                         .height(36.dp)
                         .clip(CircleShape)
-                        .background(colors.glassSurface.copy(alpha = 0.65f))
+                        .background(colors.glassSurface.copy(alpha = 0.34f))
                         .border(1.dp, colors.glassBorder, CircleShape)
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2153,12 +2269,12 @@ fun FinderScreen(
                         modifier = Modifier
                             .size(24.dp)
                             .clip(CircleShape)
-                            .clickable(onClick = onOpenExtensions),
+                            .clickable { showAddByLink = true },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             KagiriIcons.Link,
-                            contentDescription = strings.manageExtensions,
+                            contentDescription = tr("Add by link"),
                             tint = colors.onSurfaceVariant,
                             modifier = Modifier.size(14.dp),
                         )
@@ -2169,7 +2285,7 @@ fun FinderScreen(
                         .fillMaxWidth()
                         .height(36.dp)
                         .clip(CircleShape)
-                        .background(colors.glassSurface.copy(alpha = 0.65f))
+                        .background(colors.glassSurface.copy(alpha = 0.34f))
                         .border(1.dp, colors.glassBorder, CircleShape)
                         .padding(4.dp),
                 ) {
@@ -2277,7 +2393,7 @@ fun FinderScreen(
                         )
                     }
                 }
-                items(found.chunked(3), key = { row ->
+                items(found.chunked(columns.coerceIn(2, 6)), key = { row ->
                     "global-${entry.id}-" + row.joinToString { it.url }
                 }) { row ->
                     Row(
@@ -2285,46 +2401,25 @@ fun FinderScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         row.forEach { book ->
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable {
-                                        val open = onOpenSourceBook
-                                        if (open == null) {
-                                            onBrowseSource(entry)
-                                        } else {
-                                            open(entry, book)
-                                        }
-                                    },
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                BookCoverStub(
-                                    title = book.title,
-                                    isLightNovel = book.mediaType.name == "LIGHT_NOVEL" ||
-                                        entry.contentType.contains("novel", ignoreCase = true),
-                                    coverUrl = book.coverUrl,
-                                    modifier = Modifier.fillMaxWidth().height(150.dp),
-                                )
-                                Text(
-                                    book.title,
-                                    color = colors.onSurface,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (!book.author.isNullOrBlank()) {
-                                    Text(
-                                        book.author.orEmpty(),
-                                        color = colors.onSurfaceVariant,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
+                            BookGridCard(
+                                title = book.title,
+                                source = entry.name,
+                                sourceIconUrl = entry.icon.ifBlank { null },
+                                readCount = 0,
+                                chapterCount = 0,
+                                isLightNovel = book.mediaType.name == "LIGHT_NOVEL" ||
+                                    entry.contentType.contains("novel", ignoreCase = true),
+                                coverUrl = book.coverUrl,
+                                rating = book.rating,
+                                style = cardStyle,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    val open = onOpenSourceBook
+                                    if (open == null) onBrowseSource(entry) else open(entry, book)
+                                },
+                            )
                         }
-                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        repeat(columns.coerceIn(2, 6) - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
@@ -2358,21 +2453,17 @@ fun FinderScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                val (sourceIcon, sourceTint) = finderSourceIcon(src, colors)
-                                Box(
-                                    modifier = Modifier
-                                        .size(56.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(colors.glassSurface.copy(alpha = 0.65f))
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (selectedSourceId == src.id) colors.cyan.copy(alpha = 0.4f) else colors.glassBorder,
-                                            shape = RoundedCornerShape(16.dp),
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(sourceIcon, contentDescription = null, tint = sourceTint, modifier = Modifier.size(24.dp))
-                                }
+                                SourceIcon(
+                                    name = src.name,
+                                    iconUrl = src.icon.ifBlank { null },
+                                    size = 56.dp,
+                                    cornerRadius = 16.dp,
+                                    modifier = Modifier.border(
+                                        width = 1.dp,
+                                        color = if (selectedSourceId == src.id) colors.cyan.copy(alpha = 0.4f) else Color.Transparent,
+                                        shape = RoundedCornerShape(16.dp),
+                                    ),
+                                )
                                 Text(
                                     src.name,
                                     color = colors.onSurface,
@@ -2413,7 +2504,7 @@ fun FinderScreen(
                                     .fillMaxSize()
                                     .background(
                                         Brush.verticalGradient(
-                                            listOf(Color.Transparent, Color(0xCC0A0E1B)),
+                                            listOf(Color.Transparent, Color(0xCC000000)),
                                         ),
                                     ),
                             )
@@ -2435,7 +2526,7 @@ fun FinderScreen(
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(Color(0xFF0A0E1B).copy(alpha = 0.8f))
+                                        .background(Color(0xFF000000).copy(alpha = 0.8f))
                                         .border(1.dp, colors.glassBorder, CircleShape)
                                         .padding(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
@@ -2458,7 +2549,7 @@ fun FinderScreen(
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(colors.glassSurface.copy(alpha = 0.65f))
+                        .background(colors.glassSurface.copy(alpha = 0.34f))
                         .border(1.dp, colors.glassBorder, CircleShape)
                         .clickable(onClick = onOpenExtensions)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -2469,25 +2560,28 @@ fun FinderScreen(
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(primaryLangs) { code ->
-                    FilterPill(label = code, selected = lang == code, filledWhenSelected = true, height = 24.dp, onClick = { lang = code })
-                }
-                if (true) {
-                    item {
+            if (languages.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(visibleLangs, key = { it }) { code ->
                         FilterPill(
-                            label = if (showMoreLangs) strings.less else "${strings.more} \u25be",
-                            selected = lang in extraLangs,
+                            label = code,
+                            selected = effectiveLang == code,
                             filledWhenSelected = true,
                             height = 24.dp,
-                            onClick = { showMoreLangs = !showMoreLangs },
+                            onClick = { lang = if (effectiveLang == code) null else code },
                         )
                     }
-                }
-                if (showMoreLangs) {
-                    items(extraLangs) { code ->
-                        FilterPill(label = code, selected = lang == code, filledWhenSelected = true, height = 24.dp, onClick = { lang = code })
+                    if (hiddenLangs.isNotEmpty()) {
+                        item(key = "more-languages") {
+                            FilterPill(
+                                label = if (showMoreLangs) strings.less else "${strings.more} \u25be",
+                                selected = !showMoreLangs && effectiveLang in hiddenLangs,
+                                filledWhenSelected = true,
+                                height = 24.dp,
+                                onClick = { showMoreLangs = !showMoreLangs },
+                            )
+                        }
                     }
                 }
             }
@@ -2529,7 +2623,6 @@ fun FinderScreen(
             ) {
                 row.forEach { src ->
                     val saved = savedCounts[src.id] ?: 0
-                    val (sourceIcon, sourceTint) = finderSourceIcon(src, colors)
                     KagiriGlassSurface(
                         modifier = Modifier
                             .weight(1f)
@@ -2550,15 +2643,7 @@ fun FinderScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.Top,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(sourceTint.copy(alpha = 0.15f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(sourceIcon, contentDescription = null, tint = sourceTint, modifier = Modifier.size(16.dp))
-                                }
+                                SourceIcon(name = src.name, iconUrl = src.icon.ifBlank { null }, size = 36.dp)
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
@@ -2587,7 +2672,7 @@ fun FinderScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    "${sourceContentTypeLabel(src.contentType)} \u00b7 $saved ${strings.saved}",
+                                    "${tr(sourceContentTypeLabel(src.contentType))} \u00b7 $saved ${strings.saved}",
                                     color = colors.onSurfaceVariant,
                                     fontSize = 12.sp,
                                     lineHeight = 14.sp,
@@ -2606,28 +2691,164 @@ fun FinderScreen(
         }
         }
     }
+
+    if (showAddByLink) {
+        AddByLinkSheet(
+            onDismiss = { showAddByLink = false },
+            onAdd = onAddByLink,
+        )
+    }
 }
 
-private fun finderSourceIcon(
-    entry: SourceCatalogEntry,
-    colors: ranarth.kagiri.ui.theme.KagiriColors,
-): Pair<androidx.compose.ui.graphics.vector.ImageVector, Color> {
-    val key = "${entry.id} ${entry.name} ${entry.icon}".lowercase()
-    return when {
-        "local" in key || "vault" in key -> KagiriIcons.Folder to colors.cyan
-        "shinigami" in key || "ghost" in key -> KagiriIcons.Ghost to Color(0xFFFFB780)
-        "asura" in key || "sword" in key -> KagiriIcons.Swords to colors.indigo
-        "kiryuu" in key || "flame" in key -> KagiriIcons.Flame to colors.cyan
-        "chikari" in key || "sparkle" in key -> KagiriIcons.Sparkles to colors.onSurface
-        "opds" in key || "rss" in key -> KagiriIcons.Rss to colors.cyan
-        "syosetsu" in key || "feather" in key -> KagiriIcons.Feather to colors.onSurface
-        else -> when (entry.id.hashCode().mod(6)) {
-            0 -> KagiriIcons.Flame to colors.cyan
-            1 -> KagiriIcons.Swords to colors.indigo
-            2 -> KagiriIcons.Ghost to Color(0xFFFFB780)
-            3 -> KagiriIcons.Feather to colors.onSurface
-            4 -> KagiriIcons.Sparkles to colors.cyan
-            else -> KagiriIcons.BookOpen to colors.indigo
+@Composable
+private fun AddByLinkSheet(
+    onDismiss: () -> Unit,
+    onAdd: (suspend (String) -> Result<Unit>)?,
+) {
+    val colors = LocalKagiriColors.current
+    val strings = LocalKagiriStrings.current
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    var url by remember { mutableStateOf("") }
+    var adding by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val valid = normalizeAddByLinkUrl(url) != null
+
+    KagiriGlassBottomSheetOverlay(
+        onDismiss = { if (!adding) onDismiss() },
+        bottomPadding = 16.dp,
+        cornerRadius = 26.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                tr("Add by link"),
+                color = colors.onSurface,
+                fontFamily = KagiriDisplayFontFamily,
+                fontSize = 20.sp,
+                lineHeight = 26.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                tr("Paste a book address. It is matched to an installed source by its host."),
+                color = colors.onSurfaceVariant,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.onSurface.copy(alpha = if (colors.isDark) 0.08f else 0.05f))
+                    .border(
+                        1.dp,
+                        if (error != null) colors.danger.copy(alpha = 0.6f)
+                        else colors.glassBorder,
+                        RoundedCornerShape(16.dp),
+                    )
+                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    if (url.isEmpty()) {
+                        Text(
+                            "https://...",
+                            color = colors.onSurfaceVariant,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                        )
+                    }
+                    BasicTextField(
+                        value = url,
+                        onValueChange = {
+                            url = it
+                            error = null
+                        },
+                        singleLine = true,
+                        enabled = !adding,
+                        textStyle = androidx.compose.ui.text.TextStyle(
+                            color = colors.onSurface,
+                            fontFamily = KagiriBodyFontFamily,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                        ),
+                        cursorBrush = SolidColor(colors.cyan),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Done,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.onSurface.copy(alpha = 0.08f))
+                        .clickable(enabled = !adding) {
+                            clipboard.getText()?.text?.trim()?.let { pasted ->
+                                if (pasted.isNotEmpty()) {
+                                    url = pasted
+                                    error = null
+                                }
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        tr("Paste"),
+                        color = colors.cyan,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            if (error != null) {
+                Text(error.orEmpty(), color = colors.danger, fontSize = 12.5.sp, lineHeight = 17.sp)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                KagiriSecondaryButton(
+                    text = strings.close,
+                    onClick = { if (!adding) onDismiss() },
+                    modifier = Modifier.weight(1f),
+                )
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    KagiriPrimaryButton(
+                        text = if (adding) tr("Adding...") else strings.addToLibrary,
+                        enabled = valid && !adding && onAdd != null,
+                        onClick = {
+                            val add = onAdd ?: return@KagiriPrimaryButton
+                            adding = true
+                            error = null
+                            scope.launch {
+                                add(url)
+                                    .onSuccess { onDismiss() }
+                                    .onFailure {
+                                        error = it.message
+                                            ?: tr("Could not add that link.")
+                                    }
+                                adding = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (adding) {
+                        CircularProgressIndicator(
+                            color = colors.onPrimaryAction,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -2645,6 +2866,8 @@ fun SettingsScreen(
     storageSubtitle: String,
     backupSubtitle: String,
     aboutSubtitle: String,
+    appUpdateAvailable: Boolean = false,
+    onAppUpdateClick: () -> Unit = {},
     onOpenAppearance: () -> Unit,
     onOpenLibrarySettings: () -> Unit,
     onOpenUpdates: () -> Unit,
@@ -2719,9 +2942,16 @@ fun SettingsScreen(
                     SettingsDivider()
                     SettingsNavRow(strings.dataAndStorage, storageSubtitle, KagiriIcons.Database, onOpenDataStorage)
                     SettingsDivider()
-                    SettingsNavRow("Backup", backupSubtitle, KagiriIcons.Download, onOpenBackup)
+                    SettingsNavRow(tr("Backup"), backupSubtitle, KagiriIcons.Download, onOpenBackup)
                     SettingsDivider()
-                    SettingsNavRow(strings.about, aboutSubtitle, KagiriIcons.Info, onOpenAbout)
+                    SettingsNavRow(
+                        strings.about,
+                        aboutSubtitle,
+                        KagiriIcons.Info,
+                        onOpenAbout,
+                        badge = if (appUpdateAvailable) strings.updateAction else null,
+                        onBadgeClick = onAppUpdateClick,
+                    )
                 }
             }
         }
@@ -2743,6 +2973,8 @@ private fun SettingsNavRow(
     subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit,
+    badge: String? = null,
+    onBadgeClick: () -> Unit = {},
 ) {
     val colors = LocalKagiriColors.current
     Row(
@@ -2765,6 +2997,25 @@ private fun SettingsNavRow(
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Text(subtitle, color = colors.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (badge != null) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(colors.primaryActionBrush())
+                    .border(0.75.dp, colors.activeBorder, CircleShape)
+                    .clickable(onClick = onBadgeClick)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    badge,
+                    color = colors.onPrimaryAction,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
         }
         Icon(KagiriIcons.ChevronRight, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
     }
@@ -2791,6 +3042,8 @@ fun FilterPill(
     filledWhenSelected: Boolean = false,
     height: androidx.compose.ui.unit.Dp? = null,
     fontSize: androidx.compose.ui.unit.TextUnit = 12.sp,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 12.dp,
+    marquee: Boolean = false,
     testTag: String? = null,
     onClick: () -> Unit,
 ) {
@@ -2807,9 +3060,7 @@ fun FilterPill(
             .clip(shape)
             .background(
                 when {
-                    selected && filledWhenSelected -> Brush.horizontalGradient(
-                        listOf(colors.primary, colors.indigo),
-                    )
+                    selected && filledWhenSelected -> colors.primaryActionBrush(listOf(colors.primary, colors.indigo))
                     selected -> Brush.horizontalGradient(
                         listOf(
                             colors.primary.copy(alpha = 0.25f),
@@ -2818,8 +3069,8 @@ fun FilterPill(
                     )
                     else -> Brush.horizontalGradient(
                         listOf(
-                            colors.glassSurface.copy(alpha = 0.65f),
-                            colors.glassSurface.copy(alpha = 0.65f),
+                            colors.glassSurface.copy(alpha = 0.34f),
+                            colors.glassSurface.copy(alpha = 0.34f),
                         ),
                     )
                 },
@@ -2832,9 +3083,9 @@ fun FilterPill(
             .clickable(onClick = onClick)
             .then(
                 if (height != null) {
-                    Modifier.height(height).padding(horizontal = 12.dp)
+                    Modifier.height(height).padding(horizontal = horizontalPadding)
                 } else {
-                    Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    Modifier.padding(horizontal = horizontalPadding, vertical = 6.dp)
                 },
             ),
         contentAlignment = Alignment.Center,
@@ -2859,6 +3110,19 @@ fun FilterPill(
                 letterSpacing = 0.1.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
+                overflow = if (marquee) TextOverflow.Clip else TextOverflow.Ellipsis,
+                modifier = if (marquee) {
+                    Modifier
+                        .weight(1f, fill = false)
+                        .basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            initialDelayMillis = 700,
+                            repeatDelayMillis = 900,
+                            velocity = 28.dp,
+                        )
+                } else {
+                    Modifier
+                },
             )
             if (trailingIcon != null) {
                 Icon(
@@ -2881,14 +3145,113 @@ private val ChapterBadgeSlantShape = GenericShape { size, _ ->
     close()
 }
 
+
 @Composable
-private fun SourceChapterMetaRow(source: String, readCount: Int, chapterCount: Int) {
+fun BookGridCard(
+    title: String,
+    source: String,
+    sourceIconUrl: String? = null,
+    readCount: Int,
+    chapterCount: Int,
+    isLightNovel: Boolean,
+    coverUrl: String?,
+    rating: Float?,
+    style: LibraryCardStyle,
+    modifier: Modifier = Modifier,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onClick: () -> Unit = {},
+    onLongClick: () -> Unit = {},
+) {
+    val colors = LocalKagiriColors.current
+    Column(
+        modifier = modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (style == LibraryCardStyle.STATUS_ABOVE || style == LibraryCardStyle.ON_COVER_ABOVE) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                SourceIcon(name = source, iconUrl = sourceIconUrl, size = 16.dp, cornerRadius = 5.dp)
+                Text(source, color = colors.onSurfaceVariant, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                ChapterCountBadge(readCount = readCount, chapterCount = chapterCount)
+            }
+        }
+        if (style == LibraryCardStyle.PROGRESS_ABOVE && chapterCount > 0) {
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(colors.onSurface.copy(alpha = 0.14f)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val progressFraction = (readCount.coerceIn(0, chapterCount).toFloat() / chapterCount).coerceIn(0.08f, 0.92f)
+                Box(
+                    modifier = Modifier.weight(progressFraction).background(colors.primaryAction).padding(vertical = 2.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(readCount.toString(), color = Color(0xFFF5F7FF), fontFamily = KagiriMonoFontFamily, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Box(modifier = Modifier.weight(1f - progressFraction).padding(vertical = 2.dp), contentAlignment = Alignment.Center) {
+                    Text(chapterCount.toString(), color = colors.onSurface.copy(alpha = 0.85f), fontFamily = KagiriMonoFontFamily, fontSize = 10.sp, lineHeight = 10.sp)
+                }
+            }
+        }
+        Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
+            BookCoverStub(
+                title = title,
+                isLightNovel = isLightNovel,
+                coverUrl = coverUrl,
+                rating = rating,
+                showTypeBadge = false,
+                selectionMode = selectionMode,
+                selected = selected,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier.align(Alignment.TopStart).padding(5.dp).size(20.dp)
+                    .clip(RoundedCornerShape(6.dp)).background(Color(0xBF000000)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(KagiriIcons.BookOpen, contentDescription = null, tint = Color(0xFFF5F7FF), modifier = Modifier.size(12.dp))
+            }
+            if (style == LibraryCardStyle.ON_COVER || style == LibraryCardStyle.ON_COVER_ABOVE) {
+                Box(
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp))
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))))
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                ) {
+                    Text(title, color = Color(0xFFF5F7FF), fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (style == LibraryCardStyle.PROGRESS_ABOVE) {
+                Text(
+                    source,
+                    color = Color(0xFFF5F7FF),
+                    fontSize = 10.sp,
+                    lineHeight = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp)).background(Color(0x66000000))
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                )
+            }
+        }
+        if (style != LibraryCardStyle.ON_COVER && style != LibraryCardStyle.ON_COVER_ABOVE) {
+            Text(title, color = colors.onSurface, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (style == LibraryCardStyle.MAT || style == LibraryCardStyle.ON_COVER) {
+            SourceChapterMetaRow(source = source, sourceIconUrl = sourceIconUrl, readCount = readCount, chapterCount = chapterCount)
+        }
+    }
+}
+
+@Composable
+private fun SourceChapterMetaRow(source: String, sourceIconUrl: String?, readCount: Int, chapterCount: Int) {
     val colors = LocalKagiriColors.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        SourceIcon(name = source, iconUrl = sourceIconUrl, size = 16.dp, cornerRadius = 5.dp)
         Text(
             source,
             color = colors.onSurfaceVariant,
@@ -2903,14 +3266,14 @@ private fun SourceChapterMetaRow(source: String, readCount: Int, chapterCount: I
 }
 
 @Composable
-private fun ChapterCountBadge(readCount: Int, chapterCount: Int) {
+fun ChapterCountBadge(readCount: Int, chapterCount: Int) {
     if (chapterCount <= 0) return
     val colors = LocalKagiriColors.current
     Row(modifier = Modifier.background(colors.onSurface.copy(alpha = 0.14f))) {
         Box(
             modifier = Modifier
                 .clip(ChapterBadgeSlantShape)
-                .background(colors.primary)
+                .background(colors.primaryAction)
                 .padding(start = 6.dp, end = 10.dp, top = 2.dp, bottom = 2.dp),
         ) {
             Text(
@@ -3032,7 +3395,7 @@ fun BookCoverStub(
                     .align(Alignment.TopEnd)
                     .padding(4.dp)
                     .clip(RoundedCornerShape(percent = 50))
-                    .background(Color(0xBF0A0E1B))
+                    .background(Color(0xBF000000))
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
                 Row(
@@ -3069,7 +3432,7 @@ fun ManageExtensionsScreen(
     installedSourceVersions: Map<String, String> = emptyMap(),
     extensionRepositories: List<String> = emptyList(),
     onAddRepository: (String) -> Result<String> = {
-        Result.failure(IllegalStateException("Repositories are not available"))
+        Result.failure(IllegalStateException(tr("Repositories are not available")))
     },
     onRemoveRepository: (String) -> Unit = {},
     onSideloadSource: (suspend (Uri) -> Result<SourceCatalogEntry>)? = null,
@@ -3106,7 +3469,7 @@ fun ManageExtensionsScreen(
                 .onSuccess { catalog = it }
                 .onFailure { error ->
                     catalog = null
-                    loadError = error.message ?: "Could not load the extension repository."
+                    loadError = error.message ?: tr("Could not load the extension repository.")
                 }
         }
     }
@@ -3129,14 +3492,14 @@ fun ManageExtensionsScreen(
                             entry.version != installedVersion
                     }
                     actionMessage = if (updates == 0) {
-                        "All installed extensions are up to date."
+                        tr("All installed extensions are up to date.")
                     } else {
-                        "$updates extension update(s) available."
+                        tr("%s extension update(s) available.").format(updates)
                     }
                 }
                 .onFailure { error ->
                     actionError = error.message
-                        ?: "Could not check for extension updates."
+                        ?: tr("Could not check for extension updates.")
                 }
             checkingUpdates = false
         }
@@ -3151,16 +3514,16 @@ fun ManageExtensionsScreen(
             onInstallSource(entry)
                 .onSuccess {
                     if (update) {
-                        actionMessage = "Updated ${entry.name} to ${entry.version}."
+                        actionMessage = tr("Updated %s to %s.").format(entry.name, entry.version)
                         loadCatalog()
                     }
                 }
                 .onFailure { error ->
                     actionError = error.message
                         ?: if (update) {
-                            "Could not update ${entry.name}."
+                            tr("Could not update %s.").format(entry.name)
                         } else {
-                            "Could not install ${entry.name}."
+                            tr("Could not install %s.").format(entry.name)
                         }
                 }
             busyIds = busyIds - entry.id
@@ -3175,7 +3538,7 @@ fun ManageExtensionsScreen(
         scope.launch {
             onRemoveSource(entry.id)
                 .onFailure { error ->
-                    actionError = error.message ?: "Could not remove ${entry.name}."
+                    actionError = error.message ?: tr("Could not remove %s.").format(entry.name)
                 }
             busyIds = busyIds - entry.id
         }
@@ -3191,11 +3554,11 @@ fun ManageExtensionsScreen(
             scope.launch {
                 sideload(uri)
                     .onSuccess { entry ->
-                        actionMessage = "Installed ${entry.name} from file."
+                        actionMessage = tr("Installed %s from file.").format(entry.name)
                         loadCatalog()
                     }
                     .onFailure { error ->
-                        actionError = error.message ?: "Could not install the .lua file."
+                        actionError = error.message ?: tr("Could not install the .lua file.")
                     }
             }
         }
@@ -3297,7 +3660,7 @@ fun ManageExtensionsScreen(
                         .weight(1f)
                         .height(40.dp)
                         .clip(RoundedCornerShape(percent = 50))
-                        .background(colors.glassSurface.copy(alpha = 0.65f))
+                        .background(colors.glassSurface.copy(alpha = 0.34f))
                         .border(
                             0.75.dp,
                             colors.onSurface.copy(alpha = 0.10f),
@@ -3350,7 +3713,7 @@ fun ManageExtensionsScreen(
                 )
                 ExtensionHeaderButton(
                     icon = KagiriIcons.Refresh,
-                    description = "Check updates",
+                    description = tr("Check updates"),
                     active = checkingUpdates,
                     onClick = { checkUpdates() },
                 )
@@ -3377,7 +3740,7 @@ fun ManageExtensionsScreen(
                         onClick = { showRepositories = !showRepositories },
                     )
                     ExtensionActionPill(
-                        label = "Add extension",
+                        label = tr("Add extension"),
                         icon = KagiriIcons.Plus,
                         selected = false,
                         modifier = Modifier.weight(1f),
@@ -3385,7 +3748,7 @@ fun ManageExtensionsScreen(
                             if (onSideloadSource != null) {
                                 sideloadLauncher.launch(arrayOf("*/*"))
                             } else {
-                                actionError = "Sideloading .lua files is not available."
+                                actionError = tr("Sideloading .lua files is not available.")
                             }
                         },
                     )
@@ -3403,7 +3766,7 @@ fun ManageExtensionsScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    "Extension repositories",
+                                    tr("Extension repositories"),
                                     color = colors.onSurface,
                                     fontFamily = KagiriDisplayFontFamily,
                                     fontSize = 14.sp,
@@ -3411,7 +3774,7 @@ fun ManageExtensionsScreen(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    "Add a repository index.yaml URL, or a base URL containing one.",
+                                    tr("Add a repository index.yaml URL, or a base URL containing one."),
                                     color = colors.onSurfaceVariant,
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp,
@@ -3422,7 +3785,7 @@ fun ManageExtensionsScreen(
                                     .fillMaxWidth()
                                     .height(40.dp)
                                     .clip(RoundedCornerShape(percent = 50))
-                                    .background(colors.glassSurface.copy(alpha = 0.65f))
+                                    .background(colors.glassSurface.copy(alpha = 0.34f))
                                     .border(
                                         0.75.dp,
                                         colors.onSurface.copy(alpha = 0.10f),
@@ -3459,7 +3822,7 @@ fun ManageExtensionsScreen(
                                 }
                             }
                             ExtensionFilterChip(
-                                label = "Add repository",
+                                label = tr("Add repository"),
                                 selected = true,
                                 onClick = {
                                     actionError = null
@@ -3470,12 +3833,12 @@ fun ManageExtensionsScreen(
                                                 repositories = repositories + added
                                             }
                                             repositoryUrl = ""
-                                            actionMessage = "Repository added."
+                                            actionMessage = tr("Repository added.")
                                             loadCatalog()
                                         }
                                         .onFailure { error ->
                                             actionError = error.message
-                                                ?: "Could not add the repository."
+                                                ?: tr("Could not add the repository.")
                                         }
                                 },
                             )
@@ -3606,7 +3969,7 @@ fun ManageExtensionsScreen(
                                             listOf("All", "Enabled", "Disabled", "Has updates"),
                                         ) { label ->
                                             ExtensionFilterChip(
-                                                label = label,
+                                                label = tr(label),
                                                 selected = installedFilter == label,
                                                 onClick = { installedFilter = label },
                                             )
@@ -3659,7 +4022,7 @@ fun ManageExtensionsScreen(
                                                             Icon(
                                                                 KagiriIcons.MoreVertical,
                                                                 contentDescription =
-                                                                    "More options for ${entry.name}",
+                                                                    tr("More options for %s").format(entry.name),
                                                                 tint = colors.onSurfaceVariant,
                                                                 modifier = Modifier.size(16.dp),
                                                             )
@@ -3756,13 +4119,13 @@ fun ManageExtensionsScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     if (updateAvailable(entry)) {
-                        ExtensionMenuAction("Update to ${entry.version}") {
+                        ExtensionMenuAction(tr("Update to %s").format(entry.version)) {
                             menuEntry = null
                             install(entry, true)
                         }
                     }
                     ExtensionMenuAction(
-                        if (entry.id in disabledSourceIds) "Enable" else "Disable",
+                        if (entry.id in disabledSourceIds) tr("Enable") else tr("Disable"),
                     ) {
                         onSetSourceEnabled(entry.id, entry.id in disabledSourceIds)
                         menuEntry = null
@@ -3803,7 +4166,7 @@ fun ManageExtensionsScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     ExtensionFilterChip(
-                        label = "Reset",
+                        label = tr("Reset"),
                         selected = false,
                         compact = true,
                         onClick = {
@@ -3813,7 +4176,7 @@ fun ManageExtensionsScreen(
                     )
                 }
                 Text(
-                    "Type and language for the list. The query stays in the search field above.",
+                    tr("Type and language for the list. The query stays in the search field above."),
                     color = colors.onSurfaceVariant,
                     fontSize = 12.5.sp,
                     lineHeight = 17.sp,
@@ -3831,7 +4194,7 @@ fun ManageExtensionsScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("Novels", "Manga", "Video").forEach { label ->
                             ExtensionFilterChip(
-                                label = label,
+                                label = tr(label),
                                 selected = draftType == label,
                                 onClick = {
                                     draftType = if (draftType == label) "All" else label
@@ -3860,7 +4223,7 @@ fun ManageExtensionsScreen(
                     ) {
                         languages.forEach { code ->
                             ExtensionFilterChip(
-                                label = code,
+                                label = tr(code),
                                 selected = draftLang == code,
                                 compact = true,
                                 onClick = { draftLang = code },
@@ -3900,9 +4263,7 @@ fun ManageExtensionsScreen(
                             .height(44.dp)
                             .clip(RoundedCornerShape(percent = 50))
                             .background(
-                                Brush.horizontalGradient(
-                                    listOf(colors.secondaryContainer, colors.primary),
-                                ),
+                                colors.primaryActionBrush(),
                             )
                             .clickable {
                                 lang = draftLang
@@ -3912,7 +4273,7 @@ fun ManageExtensionsScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            "Apply",
+                            tr("Apply"),
                             color = Color(0xFFF5F7FF),
                             fontSize = 13.sp,
                             lineHeight = 16.sp,
@@ -3948,7 +4309,7 @@ private fun ExtensionHeaderButton(
             .clip(RoundedCornerShape(8.dp))
             .background(
                 if (active) colors.cyan.copy(alpha = 0.15f)
-                else colors.glassSurface.copy(alpha = 0.65f),
+                else colors.glassSurface.copy(alpha = 0.34f),
             )
             .border(
                 0.75.dp,
@@ -3983,7 +4344,7 @@ private fun ExtensionActionPill(
             .clip(RoundedCornerShape(percent = 50))
             .background(
                 if (selected) colors.cyan.copy(alpha = 0.15f)
-                else colors.glassSurface.copy(alpha = 0.65f),
+                else colors.glassSurface.copy(alpha = 0.34f),
             )
             .border(
                 0.75.dp,
@@ -4023,9 +4384,7 @@ private fun ExtensionFilterChip(
             .clip(RoundedCornerShape(percent = 50))
             .background(
                 if (selected) {
-                    Brush.horizontalGradient(
-                        listOf(colors.secondaryContainer, colors.primary),
-                    )
+                    colors.primaryActionBrush()
                 } else {
                     Brush.horizontalGradient(
                         listOf(
@@ -4071,26 +4430,7 @@ private fun ExtensionRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(colors.secondaryContainer, colors.primary),
-                    ),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                entry.name.take(1).uppercase(),
-                color = Color(0xFFF5F7FF),
-                fontFamily = KagiriDisplayFontFamily,
-                fontSize = 16.sp,
-                lineHeight = 16.sp,
-                fontWeight = FontWeight.Bold,
-            )
-        }
+        SourceIcon(name = entry.name, iconUrl = entry.icon.ifBlank { null }, size = 40.dp, cornerRadius = 6.dp)
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 entry.name,
@@ -4106,7 +4446,7 @@ private fun ExtensionRow(
                 listOf(
                     sourceLanguageLabel(entry.language),
                     sourceVersionLabel(entry.version),
-                    extensionTypeLabel(entry.contentType),
+                    tr(extensionTypeLabel(entry.contentType)),
                 ).filter { it.isNotBlank() }.joinToString(" · "),
                 color = colors.onSurfaceVariant,
                 fontSize = 12.sp,
@@ -4133,35 +4473,7 @@ private fun ExtensionDivider() {
 
 @Composable
 private fun ExtensionSwitch(enabled: Boolean, onClick: () -> Unit) {
-    val colors = LocalKagiriColors.current
-    Box(
-        modifier = Modifier
-            .width(48.dp)
-            .height(28.dp)
-            .clip(RoundedCornerShape(percent = 50))
-            .background(
-                if (enabled) {
-                    Brush.horizontalGradient(listOf(colors.cyan, colors.indigo))
-                } else {
-                    Brush.horizontalGradient(
-                        listOf(
-                            colors.onSurface.copy(alpha = 0.15f),
-                            colors.onSurface.copy(alpha = 0.15f),
-                        ),
-                    )
-                },
-            )
-            .clickable(onClick = onClick)
-            .padding(2.dp),
-        contentAlignment = if (enabled) Alignment.CenterEnd else Alignment.CenterStart,
-    ) {
-        Box(
-            Modifier
-                .size(24.dp)
-                .clip(CircleShape)
-                .background(colors.onSurface),
-        )
-    }
+    KagiriSwitch(checked = enabled, onCheckedChange = { onClick() })
 }
 
 @Composable
@@ -4218,13 +4530,23 @@ private fun ExtensionMenuAction(
 @Composable
 fun SourceBrowseScreen(
     entry: SourceCatalogEntry,
-    onBrowse: suspend (Int) -> Result<PagedResult<SourceBook>>,
-    onSearch: suspend (String, Int) -> Result<PagedResult<SourceBook>>,
+    onBrowse: suspend (Int, SourceFilterSelection) -> Result<PagedResult<SourceBook>>,
+    onSearch: suspend (String, Int, SourceFilterSelection) -> Result<PagedResult<SourceBook>>,
     onOpenSourceBook: (SourceBook) -> Unit,
     onBack: () -> Unit,
+    columns: Int = 3,
+    cardStyle: LibraryCardStyle = LibraryCardStyle.MAT,
+    onLoadFilters: suspend () -> Result<SourceCatalogFilters> = {
+        Result.success(SourceCatalogFilters())
+    },
+    initialSelection: SourceFilterSelection = emptyMap(),
+    onSelectionChange: (SourceFilterSelection) -> Unit = {},
+    presets: List<SourceFilterPreset> = emptyList(),
+    onPresetsChange: (List<SourceFilterPreset>) -> Unit = {},
 ) {
     val colors = LocalKagiriColors.current
     val strings = LocalKagiriStrings.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var books by remember { mutableStateOf<List<SourceBook>>(emptyList()) }
@@ -4232,15 +4554,23 @@ fun SourceBrowseScreen(
     var hasNext by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var catalogFilters by remember { mutableStateOf(SourceCatalogFilters()) }
+    var selection by remember { mutableStateOf(initialSelection) }
+    var showFilters by remember { mutableStateOf(false) }
+    var presetList by remember { mutableStateOf(presets) }
 
-    fun load(targetPage: Int, searchQuery: String) {
+    fun load(
+        targetPage: Int,
+        searchQuery: String,
+        activeSelection: SourceFilterSelection = selection,
+    ) {
         loading = true
         error = null
         scope.launch {
             val result = if (searchQuery.isBlank()) {
-                onBrowse(targetPage)
+                onBrowse(targetPage, activeSelection)
             } else {
-                onSearch(searchQuery, targetPage)
+                onSearch(searchQuery, targetPage, activeSelection)
             }
             result.onSuccess { paged ->
                 books = if (targetPage == 1) {
@@ -4257,7 +4587,41 @@ fun SourceBrowseScreen(
         }
     }
 
-    LaunchedEffect(entry.id) { load(1, "") }
+    LaunchedEffect(entry.id) {
+        val loaded = onLoadFilters().getOrNull() ?: SourceCatalogFilters()
+        catalogFilters = loaded
+        val normalized = normalizeFilterSelection(loaded.groups, selection)
+        if (normalized != selection) {
+            selection = normalized
+            onSelectionChange(normalized)
+        }
+        load(1, "", normalized)
+    }
+
+    if (showFilters) {
+        SourceFilterSheet(
+            groups = catalogFilters.groups,
+            initialQuery = query,
+            initialSelection = selection,
+            presets = presetList,
+            onSavePreset = { preset ->
+                presetList = (presetList.filterNot { it.name == preset.name } + preset)
+                onPresetsChange(presetList)
+            },
+            onDeletePreset = { preset ->
+                presetList = presetList.filterNot { it.name == preset.name }
+                onPresetsChange(presetList)
+            },
+            onDismiss = { showFilters = false },
+            onApply = { appliedQuery, appliedSelection ->
+                query = appliedQuery
+                selection = appliedSelection
+                onSelectionChange(appliedSelection)
+                showFilters = false
+                load(1, appliedQuery, appliedSelection)
+            },
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -4280,8 +4644,6 @@ fun SourceBrowseScreen(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
-                        .background(colors.glassSurface)
-                        .border(0.75.dp, colors.glassBorder, CircleShape)
                         .clickable(onClick = onBack),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -4289,9 +4651,10 @@ fun SourceBrowseScreen(
                         KagiriIcons.ArrowBack,
                         contentDescription = strings.back,
                         tint = colors.onSurface,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
+                SourceIcon(name = entry.name, iconUrl = entry.icon.ifBlank { null }, size = 40.dp)
                 Column {
                     Text(
                         entry.name,
@@ -4302,7 +4665,7 @@ fun SourceBrowseScreen(
                     Text(
                         listOf(
                             sourceLanguageLabel(entry.language),
-                            sourceContentTypeLabel(entry.contentType),
+                            tr(sourceContentTypeLabel(entry.contentType)),
                             sourceVersionLabel(entry.version),
                         ).filter { it.isNotBlank() }.joinToString(" \u00b7 "),
                         color = colors.onSurfaceVariant,
@@ -4311,46 +4674,124 @@ fun SourceBrowseScreen(
                 }
             }
             Spacer(Modifier.height(14.dp))
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = {
-                    Text(
-                        "${strings.search} ${entry.name}...",
-                        color = colors.onSurfaceVariant,
-                    )
-                },
-                leadingIcon = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(56.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(colors.glassSurface)
+                    .border(0.75.dp, colors.glassBorder, RoundedCornerShape(999.dp))
+                    .padding(start = 4.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = {
+                        Text(
+                            "${strings.search} ${entry.name}...",
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            KagiriIcons.Search,
+                            contentDescription = null,
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(999.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedTextColor = colors.onSurface,
+                        unfocusedTextColor = colors.onSurface,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                    ),
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable { load(1, query.trim()) },
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
                         KagiriIcons.Search,
-                        contentDescription = null,
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
+                        contentDescription = strings.search,
+                        tint = colors.cyan,
+                        modifier = Modifier.size(20.dp),
                     )
-                },
-                trailingIcon = {
-                    Text(
-                        strings.search,
-                        color = colors.cyan,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clickable { load(1, query.trim()) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                }
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(24.dp)
+                        .background(colors.glassBorder),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (activeFilterCount(catalogFilters.groups, selection) > 0) {
+                                colors.primaryAction
+                            } else {
+                                Color.Transparent
+                            },
+                        )
+                        .clickable { showFilters = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        KagiriIcons.Funnel,
+                        contentDescription = tr("Search and filters"),
+                        tint = if (activeFilterCount(catalogFilters.groups, selection) > 0) {
+                            colors.onPrimaryAction
+                        } else {
+                            colors.onSurface
+                        },
+                        modifier = Modifier.size(20.dp),
                     )
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.cyan.copy(alpha = 0.6f),
-                    unfocusedBorderColor = colors.glassBorder,
-                    focusedTextColor = colors.onSurface,
-                    unfocusedTextColor = colors.onSurface,
-                    focusedContainerColor = colors.glassSurface,
-                    unfocusedContainerColor = colors.glassSurface,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
+                }
+            }
+            if (catalogFilters.siteUrl.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(colors.glassSurface)
+                        .border(0.75.dp, colors.glassBorder, CircleShape)
+                        .clickable {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        android.net.Uri.parse(catalogFilters.siteUrl),
+                                    ),
+                                )
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        KagiriIcons.Globe,
+                        contentDescription = tr("Open source website"),
+                        tint = colors.onSurface,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            }
             if (error != null) {
                 Spacer(Modifier.height(10.dp))
                 Text(
@@ -4389,35 +4830,27 @@ fun SourceBrowseScreen(
             }
         }
 
-        items(books.chunked(3), key = { row -> row.joinToString { it.url } }) { row ->
+        items(books.chunked(columns.coerceIn(2, 6)), key = { row -> row.joinToString { it.url } }) { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 row.forEach { book ->
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onOpenSourceBook(book) },
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        BookCoverStub(
-                            title = book.title,
-                            isLightNovel = entry.contentType.contains("novel", ignoreCase = true),
-                            coverUrl = book.coverUrl,
-                            modifier = Modifier.fillMaxWidth().height(150.dp),
-                        )
-                        Text(
-                            book.title,
-                            color = colors.onSurface,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    BookGridCard(
+                        title = book.title,
+                        source = entry.name,
+                                sourceIconUrl = entry.icon.ifBlank { null },
+                        readCount = 0,
+                        chapterCount = 0,
+                        isLightNovel = entry.contentType.contains("novel", ignoreCase = true),
+                        coverUrl = book.coverUrl,
+                        rating = book.rating,
+                        style = cardStyle,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onOpenSourceBook(book) },
+                    )
                 }
-                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                repeat(columns.coerceIn(2, 6) - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
 

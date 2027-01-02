@@ -41,11 +41,17 @@ private fun appendNovelBlocks(node: Node, blocks: MutableList<NovelBlock>) {
         blocks += NovelBlock.Image(url, node.attr("alt").trim())
         return
     }
+    backgroundImageUrl(node)?.let { url ->
+        val duplicate = node.select("img, image, object, picture")
+            .any { imageUrlFromElement(it) == url }
+        if (!duplicate) blocks += NovelBlock.Image(url, node.attr("alt").trim())
+    }
     if (tag == "br") return
     val hasBlockOrImageChild = node.children().any { child ->
         child.tagName().lowercase() in novelBlockTags ||
             imageUrlFromElement(child) != null ||
-            child.select("img, image, object, picture").isNotEmpty()
+            child.select("img, image, object, picture, input").isNotEmpty() ||
+            backgroundImageUrl(child) != null
     }
     if (tag in novelBlockTags && !hasBlockOrImageChild) {
         val text = node.text().replace(Regex("\\s+"), " ").trim()
@@ -88,6 +94,9 @@ internal fun imageUrlFromElement(element: Element): String? {
                 .orEmpty()
         }
         "source" -> element.attr("src").ifBlank { srcsetUrl(element.attr("srcset")) }
+        "input" -> element.attr("src").takeIf {
+            element.attr("type").equals("image", ignoreCase = true)
+        }.orEmpty()
         else -> null
     }?.trim()?.takeIf { it.isNotBlank() }
 }
@@ -116,4 +125,12 @@ internal fun isNovelImagePath(path: String): Boolean {
         clean.endsWith(".png") || clean.endsWith(".webp") ||
         clean.endsWith(".gif") || clean.endsWith(".svg") ||
         clean.endsWith(".avif") || clean.endsWith(".bmp")
+}
+
+internal fun backgroundImageUrl(element: Element): String? {
+    val style = element.attr("style")
+    if (!style.contains("background", ignoreCase = true)) return null
+    val url = Regex("""url\(\s*['"]?([^'")]+)['"]?\s*\)""")
+        .find(style)?.groupValues?.get(1)?.trim() ?: return null
+    return url.takeIf { isNovelImagePath(it) || it.startsWith("data:image/") }
 }

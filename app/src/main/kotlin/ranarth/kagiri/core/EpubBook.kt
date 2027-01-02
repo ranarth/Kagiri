@@ -13,6 +13,9 @@ data class EpubChapter(
     val entryPath: String,
     val fragment: String? = null,
     val sizeBytes: Long? = null,
+    val entryPaths: List<String> = listOf(entryPath),
+    val endFragment: String? = null,
+    val number: Double? = null,
 )
 
 data class EpubBook(
@@ -122,8 +125,7 @@ object EpubParser {
                         }
                         "itemref" -> {
                             val idref = parser.getAttributeValue(null, "idref").orEmpty()
-                            val linear = parser.getAttributeValue(null, "linear")
-                            if (idref.isNotBlank() && linear != "no") spineIds += idref
+                            if (idref.isNotBlank()) spineIds += idref
                         }
                         "reference" -> {
                             val type = parser.getAttributeValue(null, "type").orEmpty()
@@ -165,24 +167,74 @@ object EpubParser {
                 }
             }
 
-            val spineSet = spinePaths.toSet()
-            val tocInSpine = tocChapters
-                .filter { it.entryPath in spineSet }
-                .distinctBy { it.entryPath to it.fragment }
-            val chapters = if (tocInSpine.size >= 2) {
-                tocInSpine
+            // Spine documents keep their book order, including
+            // linear="no" documents: the nav/contents page and
+            // illustration pages are real content readers show in
+            // sequence, not metadata to drop.
+            val navPath = navItem?.let { normalizePath(opfDir, it.href) }
+                ?.takeIf { it in nameSet }
+            val firstTocIsFrontMatter = tocChapters
+                .firstOrNull { it.entryPath in spinePaths.toSet() }
+                ?.let { epubChapterNumber(it.title) == null } == true
+            val contentSpine = if (
+                navPath != null && navPath !in spinePaths &&
+                spinePaths.isNotEmpty() && firstTocIsFrontMatter
+            ) {
+                // Contents page outside the spine still belongs after
+                // the cover in the opening front-matter chapter.
+                spinePaths.toMutableList().apply { add(1, navPath) }
             } else {
-                spinePaths.mapIndexed { index, path ->
+                spinePaths
+            }
+            val spineIndex = contentSpine.withIndex()
+                .associate { (index, path) -> path to index }
+            val tocInSpine = tocChapters
+                .filter { it.entryPath in spineIndex }
+                .distinctBy { it.entryPath to it.fragment }
+                .sortedBy { spineIndex[it.entryPath] }
+            val chapters = if (tocInSpine.size >= 2) {
+                // A TOC entry owns every spine document until the next TOC
+                // entry. Documents between entries (title pages,
+                // illustration pages, split scenes) belong to the chapter
+                // instead of being dropped; documents before the first
+                // entry (cover/front matter) join the first chapter.
+                tocInSpine.mapIndexed { index, chapter ->
+                    val start = spineIndex.getValue(chapter.entryPath)
+                    val next = tocInSpine.getOrNull(index + 1)
+                    val nextStart = next?.let { spineIndex.getValue(it.entryPath) }
+                    val from = if (index == 0) 0 else start
+                    val until = when {
+                        nextStart == null -> contentSpine.size
+                        nextStart > start -> nextStart
+                        else -> start + 1
+                    }
+                    val paths = contentSpine.subList(from, until)
+                    chapter.copy(
+                        entryPaths = paths,
+                        endFragment = next?.fragment
+                            ?.takeIf { nextStart == start },
+                        number = epubChapterNumber(chapter.title),
+                    )
+                }
+            } else {
+                contentSpine.mapIndexed { index, path ->
+                    val title = chapterTitleFromDocument(zip, path)
+                        ?: "Chapter ${index + 1}"
                     EpubChapter(
-                        title = chapterTitleFromDocument(zip, path)
-                            ?: "Chapter ${index + 1}",
+                        title = title,
                         entryPath = path,
+                        entryPaths = listOf(path),
+                        number = epubChapterNumber(title),
                     )
                 }
             }
 
             val sizedChapters = chapters.map { chapter ->
-                chapter.copy(sizeBytes = entrySizes[chapter.entryPath])
+                val sizes = chapter.entryPaths.distinct()
+                    .mapNotNull { entrySizes[it] }
+                chapter.copy(
+                    sizeBytes = sizes.takeIf { it.isNotEmpty() }?.sum(),
+                )
             }
 
             val coverEntry = findCoverEntry(
@@ -241,52 +293,26 @@ object EpubParser {
         imageDir: File? = null,
     ): String? =
         runCatching {
+            val chapter = parse(file)?.chapters?.firstOrNull {
+                it.entryPath == entryPath && it.fragment == fragment
+            }
+            val entryPaths = chapter?.entryPaths?.takeIf { it.isNotEmpty() }
+                ?: listOf(entryPath)
             ZipFile(file).use { zip ->
-                val bytes = readEntry(zip, entryPath, maxBytes = 8_000_000)
-                    ?: return null
-                val document = Jsoup.parse(bytes.toString(Charsets.UTF_8))
-                document.select("script, style, nav").remove()
-                val root = fragment?.takeIf { it.isNotBlank() }
-                    ?.let { document.getElementById(it) }
-                    ?.takeIf { element ->
-                        element.text().trim().length > 200 ||
-                            element.select("img, image, object, picture").isNotEmpty() ||
-                            element.tagName() in setOf("section", "article", "div")
-                    }
-                    ?: document.body()
-                val baseDir = entryPath.substringBeforeLast('/', "")
-                root.select("img, image, object, picture, source").forEach { element ->
-                    val raw = imageUrlFromElement(element) ?: return@forEach
-                    val resolved = resolveEpubImage(
+                val blocks = mutableListOf<NovelBlock>()
+                entryPaths.forEachIndexed { index, path ->
+                    val startFragment = fragment
+                        ?.takeIf { path == entryPath }
+                    val endFragment = chapter?.endFragment
+                        ?.takeIf { index == entryPaths.lastIndex }
+                    blocks += documentBlocks(
                         zip = zip,
-                        baseDir = baseDir,
-                        rawUrl = raw,
+                        entryPath = path,
+                        startFragment = startFragment,
+                        endFragment = endFragment,
                         imageDir = imageDir,
-                    ) ?: return@forEach
-                    when (element.tagName().lowercase()) {
-                        "img", "source" -> {
-                            element.attr("src", resolved)
-                            element.removeAttr("srcset")
-                        }
-                        "image" -> {
-                            element.attr("href", resolved)
-                            element.attr("xlink:href", resolved)
-                        }
-                        "object" -> element.attr("data", resolved)
-                        "picture" -> {
-                            val img = element.selectFirst("img")
-                            if (img != null) {
-                                img.attr("src", resolved)
-                                img.removeAttr("srcset")
-                            } else {
-                                element.html(
-                                    "<img src=\"${escapeHtmlAttribute(resolved)}\" alt=\"\">",
-                                )
-                            }
-                        }
-                    }
+                    )
                 }
-                val blocks = htmlToNovelBlocks(root.outerHtml())
                 blocks.joinToString("\n") { block ->
                     when (block) {
                         is NovelBlock.Text -> "<p>${escapeHtml(block.text)}</p>"
@@ -297,6 +323,189 @@ object EpubParser {
                 }.takeIf { it.isNotBlank() }
             }
         }.getOrNull()
+
+    private fun documentBlocks(
+        zip: ZipFile,
+        entryPath: String,
+        startFragment: String?,
+        endFragment: String?,
+        imageDir: File?,
+    ): List<NovelBlock> {
+        val bytes = readEntry(zip, entryPath, maxBytes = 8_000_000)
+            ?: return emptyList()
+        val document = Jsoup.parse(bytes.toString(Charsets.UTF_8))
+        val baseDir = entryPath.substringBeforeLast('/', "")
+        applyCssBackgroundImages(zip, document, baseDir)
+        document.select("script, style").remove()
+        // Unwrap nav instead of dropping it: an EPUB contents page is
+        // a nav element whose list must stay readable in the chapter.
+        document.select("nav").forEach { it.unwrap() }
+        var root: org.jsoup.nodes.Element = document.body()
+        startFragment?.takeIf { it.isNotBlank() }
+            ?.let { document.getElementById(it) }
+            ?.let { element -> root = sliceFrom(element) }
+        endFragment?.takeIf { it.isNotBlank() }
+            ?.let { root.getElementById(it) }
+            ?.let { element -> root = sliceUntil(root, element) }
+        root.select("img, image, object, picture, source, input").forEach { element ->
+            val raw = imageUrlFromElement(element) ?: return@forEach
+            val resolved = resolveEpubImage(
+                zip = zip,
+                baseDir = baseDir,
+                rawUrl = raw,
+                imageDir = imageDir,
+            ) ?: return@forEach
+            when (element.tagName().lowercase()) {
+                "img", "source", "input" -> {
+                    element.attr("src", resolved)
+                    element.removeAttr("srcset")
+                }
+                "image" -> {
+                    element.attr("href", resolved)
+                    element.attr("xlink:href", resolved)
+                }
+                "object" -> element.attr("data", resolved)
+                "picture" -> {
+                    val img = element.selectFirst("img")
+                    if (img != null) {
+                        img.attr("src", resolved)
+                        img.removeAttr("srcset")
+                    } else {
+                        element.html(
+                            "<img src=\"${escapeHtmlAttribute(resolved)}\" alt=\"\">",
+                        )
+                    }
+                }
+            }
+        }
+        return htmlToNovelBlocks(root.outerHtml())
+    }
+
+    private fun sliceFrom(
+        element: org.jsoup.nodes.Element,
+    ): org.jsoup.nodes.Element {
+        // The fragment element, then everything after it in document
+        // order: following siblings at each ancestor level up to body.
+        val wrapper = org.jsoup.nodes.Element("div")
+        var current: org.jsoup.nodes.Node = element
+        var first = true
+        while (true) {
+            val parent = current.parent()
+            if (parent == null || parent is org.jsoup.nodes.Document) break
+            val siblings = parent.childNodes()
+            val index = siblings.indexOf(current)
+            if (index < 0) break
+            val from = if (first) index else index + 1
+            siblings.drop(from).forEach { sibling ->
+                wrapper.appendChild(sibling.clone())
+            }
+            first = false
+            if (parent.tagName().lowercase() == "body") break
+            current = parent
+        }
+        return if (wrapper.childNodeSize() == 0) element else wrapper
+    }
+
+    private fun sliceUntil(
+        root: org.jsoup.nodes.Element,
+        element: org.jsoup.nodes.Element,
+    ): org.jsoup.nodes.Element {
+        var current: org.jsoup.nodes.Node? = element
+        while (current != null && current != root) {
+            val parent = current.parent() ?: break
+            val siblings = parent.childNodes()
+            val index = siblings.indexOf(current)
+            if (index >= 0) {
+                siblings.drop(index).forEach { it.remove() }
+            }
+            current = parent
+        }
+        return root
+    }
+
+    private fun applyCssBackgroundImages(
+        zip: ZipFile,
+        document: org.jsoup.nodes.Document,
+        baseDir: String,
+    ) {
+        val cssTexts = mutableListOf<Pair<String, String>>()
+        document.select("style").forEach { style ->
+            cssTexts += baseDir to style.data()
+        }
+        document.select("link[href]").forEach { link ->
+            if (!link.attr("rel").contains("stylesheet", ignoreCase = true)) {
+                return@forEach
+            }
+            val cssPath = normalizePath(
+                baseDir,
+                link.attr("href").substringBefore('#').substringBefore('?'),
+            )
+            readEntry(zip, cssPath)?.let { bytes ->
+                cssTexts += cssPath.substringBeforeLast('/', "") to
+                    bytes.toString(Charsets.UTF_8)
+            }
+        }
+        val urlPattern = Regex(
+            """url\(\s*['"]?([^'")]+)['"]?\s*\)""",
+        )
+        cssTexts.forEach { (cssDir, css) ->
+            Regex("""([^{}]+)\{([^{}]*)}""").findAll(css).forEach { rule ->
+                val declarations = rule.groupValues[2]
+                if (!declarations.contains("background", ignoreCase = true)) {
+                    return@forEach
+                }
+                val raw = urlPattern.find(declarations)
+                    ?.groupValues?.get(1)?.trim() ?: return@forEach
+                if (!isImagePath(raw.substringBefore('?').substringBefore('#'))) {
+                    return@forEach
+                }
+                val resolved = if (cssDir == baseDir) {
+                    raw
+                } else {
+                    // Rebase onto the document directory for the
+                    // resolver that runs afterwards.
+                    val absolute = normalizePath(
+                        cssDir,
+                        raw.substringBefore('#').substringBefore('?'),
+                    )
+                    "/" + absolute
+                }
+                rule.groupValues[1].split(',').forEach { selector ->
+                    val clean = selector.trim()
+                    if (!clean.matches(
+                            Regex("""^[a-zA-Z][\w-]*(\.[\w-]+)?$|^\.[\w-]+$|^#[\w-]+$"""),
+                        )
+                    ) {
+                        return@forEach
+                    }
+                    runCatching { document.select(clean) }
+                        .getOrDefault(emptyList())
+                        .forEach { element ->
+                            if (element.select("img, image, object, picture")
+                                    .isEmpty()
+                            ) {
+                                element.prependElement("img")
+                                    .attr("src", resolved)
+                                    .attr("alt", "")
+                            }
+                        }
+                }
+            }
+        }
+        document.select("[style]").forEach { element ->
+            val style = element.attr("style")
+            if (!style.contains("background", ignoreCase = true)) {
+                return@forEach
+            }
+            val raw = urlPattern.find(style)?.groupValues?.get(1)?.trim()
+                ?: return@forEach
+            if (isImagePath(raw.substringBefore('?').substringBefore('#')) &&
+                element.select("img, image, object, picture").isEmpty()
+            ) {
+                element.prependElement("img").attr("src", raw).attr("alt", "")
+            }
+        }
+    }
 
     private fun resolveEpubImage(
         zip: ZipFile,
@@ -311,7 +520,11 @@ object EpubParser {
         ) {
             return raw
         }
-        val path = normalizePath(baseDir, raw.substringBefore('#').substringBefore('?'))
+        val path = if (raw.startsWith("/")) {
+            normalizePath("", raw.substringBefore('#').substringBefore('?'))
+        } else {
+            normalizePath(baseDir, raw.substringBefore('#').substringBefore('?'))
+        }
         if (!isImagePath(path)) return null
         val entry = zip.getEntry(path) ?: zip.entries().toList().firstOrNull {
             it.name.equals(path, ignoreCase = true)
@@ -319,10 +532,10 @@ object EpubParser {
         if (imageDir == null) return entry.name
         imageDir.mkdirs()
         val extension = entry.name.substringAfterLast('.', "jpg").lowercase()
-        val destination = File(
-            imageDir,
-            "${entry.name.hashCode().toUInt().toString(16)}.$extension",
-        )
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(entry.name.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val destination = File(imageDir, "$digest.$extension")
         if (!destination.isFile || destination.length() == 0L) {
             zip.getInputStream(entry).use { input ->
                 destination.outputStream().use { output -> input.copyTo(output) }
@@ -488,6 +701,15 @@ object EpubParser {
             }
         }
         return parts.joinToString("/")
+    }
+
+    private fun epubChapterNumber(title: String): Double? {
+        val named = Regex(
+            """(?i)\b(?:chapter|chap\.?|ch\.?|bab)\s*(\d+(?:\.\d+)?)""",
+        ).find(title)?.groupValues?.get(1)?.toDoubleOrNull()
+        if (named != null) return named
+        return Regex("""^\s*(\d+(?:\.\d+)?)\b""")
+            .find(title)?.groupValues?.get(1)?.toDoubleOrNull()
     }
 
     private fun escapeHtml(text: String): String = text

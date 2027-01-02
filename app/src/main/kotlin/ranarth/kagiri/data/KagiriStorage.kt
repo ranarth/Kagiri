@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import ranarth.kagiri.data.db.KagiriDatabase
+import ranarth.kagiri.ui.KagiriLocale
 import java.io.File
 
 enum class StorageBucket {
@@ -159,7 +160,7 @@ class KagiriStorageManager(
         val before = snapshot().bytesFor(bucket)
         when (bucket) {
             StorageBucket.DATABASE, StorageBucket.OFFLINE_TEXTS ->
-                throw IllegalStateException("Clearing this bucket is not supported")
+                throw IllegalStateException(KagiriLocale.tr("Clearing this bucket is not supported"))
             StorageBucket.IMAGE_CACHE -> {
                 runCatching {
                     coil3.SingletonImageLoader.get(appContext).apply {

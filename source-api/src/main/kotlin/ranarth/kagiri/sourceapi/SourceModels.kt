@@ -73,3 +73,29 @@ data class SourcePluginDescriptor(
     val sha256: String? = null,
     val mediaTypes: Set<MediaType> = setOf(MediaType.MANGA),
 )
+
+enum class SourceFilterKind {
+    SINGLE,
+    MULTI,
+}
+
+data class SourceFilterOption(
+    val value: String,
+    val label: String,
+)
+
+data class SourceFilterGroup(
+    val id: String,
+    val title: String,
+    val kind: SourceFilterKind = SourceFilterKind.MULTI,
+    val options: List<SourceFilterOption> = emptyList(),
+    val defaultValue: String? = null,
+    val searchable: Boolean = false,
+)
+
+data class SourceCatalogFilters(
+    val siteUrl: String = "",
+    val groups: List<SourceFilterGroup> = emptyList(),
+)
+
+typealias SourceFilterSelection = Map<String, List<String>>

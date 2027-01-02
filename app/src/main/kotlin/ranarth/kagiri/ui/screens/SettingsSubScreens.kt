@@ -4,7 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
-import androidx.compose.animation.core.animateDpAsState
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,7 +34,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -42,8 +41,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -79,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import ranarth.kagiri.BuildConfig
 import ranarth.kagiri.auth.TrackerAuthClient
 import ranarth.kagiri.auth.TrackerAuthStore
@@ -87,18 +86,23 @@ import ranarth.kagiri.auth.TrackerOAuth
 import ranarth.kagiri.auth.TrackerSyncModes
 import ranarth.kagiri.auth.authMetadata
 import ranarth.kagiri.core.KagiriSettingsStore
+import ranarth.kagiri.core.REQUEST_TIMEOUT_OPTIONS_SECONDS
 import ranarth.kagiri.core.TranslationLimitTemplate
 import ranarth.kagiri.core.TranslationLimits
 import ranarth.kagiri.core.TranslationLimitsStore
 import ranarth.kagiri.core.TranslationProviderIds
 import ranarth.kagiri.core.TranslationProviderOptions
 import ranarth.kagiri.core.normalizeTranslationFallbackProvider
+import ranarth.kagiri.core.normalizeMangaOcrLanguage
 import ranarth.kagiri.core.normalizeTranslationProvider
 import ranarth.kagiri.core.translationPromptRowLabel
 import ranarth.kagiri.models.ModelInstallState
 import ranarth.kagiri.models.ModelManager
 import ranarth.kagiri.models.ModelManifest
+import ranarth.kagiri.models.ModelPackage
+import ranarth.kagiri.models.ModelPackageKind
 import ranarth.kagiri.models.ModelPackageStatus
+import ranarth.kagiri.models.hasVerifiedInstalledPackage
 import ranarth.kagiri.network.DohProvider
 import ranarth.kagiri.network.KagiriHttpClient
 import ranarth.kagiri.network.DohValidationResult
@@ -106,6 +110,8 @@ import ranarth.kagiri.network.DohValidator
 import ranarth.kagiri.ui.DownloadItemUi
 import ranarth.kagiri.ui.GlossaryItemUi
 import ranarth.kagiri.ui.components.KagiriBlurSource
+import ranarth.kagiri.ui.components.KagiriSwitch
+import ranarth.kagiri.ui.components.KagiriGlassBottomSheetOverlay
 import ranarth.kagiri.ui.components.KagiriGlassDialogOverlay
 import ranarth.kagiri.ui.components.KagiriGlassSurface
 import ranarth.kagiri.ui.components.KagiriIcons
@@ -114,7 +120,9 @@ import ranarth.kagiri.ui.components.KagiriPrimaryButton
 import ranarth.kagiri.ui.components.KagiriSecondaryButton
 import ranarth.kagiri.ui.theme.KagiriColors
 import ranarth.kagiri.ui.theme.KagiriDimens
+import ranarth.kagiri.ui.theme.KagiriDisplayFontFamily
 import ranarth.kagiri.ui.theme.LocalKagiriColors
+import ranarth.kagiri.ui.tr
 
 @Composable
 private fun SubScreenHeader(title: String, onBack: () -> Unit) {
@@ -136,176 +144,383 @@ private fun SubScreenHeader(title: String, onBack: () -> Unit) {
                 .clickable(onClick = onBack),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(KagiriIcons.ArrowBack, contentDescription = "Back", tint = colors.onSurface, modifier = Modifier.size(20.dp))
+            Icon(KagiriIcons.ArrowBack, contentDescription = tr("Back"), tint = colors.onSurface, modifier = Modifier.size(20.dp))
         }
         Text(title, color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
     }
 }
 
 @Composable
+private fun NetworkHeader(onBack: () -> Unit) {
+    val colors = LocalKagiriColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(start = 10.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onBack),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                KagiriIcons.ArrowBack,
+                contentDescription = tr("Back"),
+                tint = colors.onSurface,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Column {
+            Text(
+                tr("Network"),
+                color = colors.onSurface,
+                fontSize = 24.sp,
+                lineHeight = 30.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                tr("Requests, delays and background work"),
+                color = colors.onSurfaceVariant,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun NetworkSection(
+    title: String,
+    subtitle: String,
+    content: @Composable () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ProviderSectionTitle(title = title, subtitle = subtitle)
+        content()
+    }
+}
+
+@Composable
+private fun NetworkSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                color = colors.onSurface,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                subtitle,
+                color = colors.onSurfaceVariant,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        TranslationSwitch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun NetworkPillInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    height: androidx.compose.ui.unit.Dp,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalKagiriColors.current
+    val shape = RoundedCornerShape(999.dp)
+    Box(
+        modifier = modifier
+            .height(height)
+            .clip(shape)
+            .background(colors.onSurface.copy(alpha = 0.06f))
+            .border(1.dp, colors.onSurface.copy(alpha = 0.10f), shape)
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (value.isEmpty()) {
+            Text(
+                placeholder,
+                color = colors.onSurfaceVariant.copy(alpha = 0.75f),
+                fontSize = fontSize,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(color = colors.onSurface, fontSize = fontSize),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun NetworkDropdownPill(
+    valueLabel: String,
+    options: List<String>,
+    selectedIndex: Int,
+    contentDescription: String,
+    onSelect: (Int) -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    val accent = if (colors.isDark) colors.cyan else colors.selectedNavContent
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        val shape = RoundedCornerShape(999.dp)
+        Row(
+            modifier = Modifier
+                .height(40.dp)
+                .clip(shape)
+                .background(colors.onSurface.copy(alpha = 0.07f))
+                .border(1.dp, accent.copy(alpha = 0.6f), shape)
+                .clickable { expanded = true }
+                .padding(start = 18.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                valueLabel,
+                color = colors.onSurface,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+            Icon(
+                KagiriIcons.ChevronDown,
+                contentDescription = contentDescription,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier
+                    .size(16.dp)
+                    .rotate(if (expanded) 180f else 0f),
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = colors.glassFallback,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.widthIn(min = 200.dp),
+        ) {
+            options.forEachIndexed { index, label ->
+                val itemSelected = index == selectedIndex
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            label,
+                            color = if (itemSelected) {
+                                colors.onPrimaryAction
+                            } else {
+                                colors.onSurface
+                            },
+                            fontSize = 14.sp,
+                        )
+                    },
+                    trailingIcon = if (itemSelected) {
+                        {
+                            Icon(
+                                KagiriIcons.Check,
+                                contentDescription = tr("Selected"),
+                                tint = colors.onPrimaryAction,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier
+                        .padding(horizontal = 8.dp)
+                        .heightIn(min = 52.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (itemSelected) {
+                                colors.primaryActionBrush(
+                                    listOf(colors.primary, colors.indigo),
+                                )
+                            } else {
+                                Brush.horizontalGradient(
+                                    listOf(Color.Transparent, Color.Transparent),
+                                )
+                            },
+                        ),
+                    onClick = {
+                        expanded = false
+                        onSelect(index)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun NetworkSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit) {
     val colors = LocalKagiriColors.current
+    val context = LocalContext.current
     var selectedProvider by remember { mutableStateOf(settingsStore.dohProvider) }
+    var providerMenuExpanded by remember { mutableStateOf(false) }
     var customUrl by remember { mutableStateOf(settingsStore.customDohUrl) }
     var userAgent by remember { mutableStateOf(settingsStore.scraperUserAgent) }
-    var timeoutSeconds by remember { mutableIntStateOf(settingsStore.requestTimeoutSeconds) }
+    var downloadDelayMs by remember {
+        mutableIntStateOf(settingsStore.downloadDelayMs.coerceIn(0, 5000))
+    }
+    var requestTimeoutSeconds by remember {
+        mutableIntStateOf(settingsStore.requestTimeoutSeconds)
+    }
     var autoRetry by remember { mutableStateOf(settingsStore.autoRetry) }
-    var downloadDelayMs by remember { mutableIntStateOf(settingsStore.downloadDelayMs) }
     var cloudflareBypass by remember { mutableStateOf(settingsStore.cloudflareBypass) }
     var coverBackfill by remember { mutableStateOf(settingsStore.coverBackfill) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
+    var batteryRefreshTick by remember { mutableIntStateOf(0) }
+    val accent = if (colors.isDark) colors.cyan else colors.selectedNavContent
+
+    DisposableEffect(context) {
+        val activity = context as? androidx.activity.ComponentActivity
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                batteryRefreshTick++
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        SubScreenHeader("Network", onBack)
+        NetworkHeader(onBack)
         LazyColumn(
-            contentPadding = PaddingValues(horizontal = KagiriDimens.PageMargin, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 40.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             item {
-                Text("Requests", color = colors.cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Text("How the app introduces itself to sites", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                Spacer(Modifier.height(6.dp))
-                KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Cloudflare bypass", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                Text("Solve Cloudflare challenges automatically", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                            }
-                            Switch(checked = cloudflareBypass, onCheckedChange = { cloudflareBypass = it; settingsStore.cloudflareBypass = it })
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Catalogue cover backfill", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                Text("Load missing covers with one extra request per book", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                            }
-                            Switch(checked = coverBackfill, onCheckedChange = { coverBackfill = it; settingsStore.coverBackfill = it })
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Scraper User-Agent", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text("Empty = the built-in browser identity.", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                            OutlinedTextField(
-                                value = userAgent,
-                                onValueChange = { userAgent = it; settingsStore.scraperUserAgent = it },
-                                placeholder = { Text("Default browser identity", color = colors.onSurfaceVariant) },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = colors.cyan,
-                                    unfocusedBorderColor = colors.glassBorder,
-                                    focusedTextColor = colors.onSurface,
-                                    unfocusedTextColor = colors.onSurface,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
+                NetworkSection(
+                    title = tr("Requests"),
+                    subtitle = tr("How the app introduces itself to sites"),
+                ) {
+                    TranslationCard(contentPadding = PaddingValues(0.dp)) {
+                        Column {
+                            NetworkSwitchRow(
+                                title = tr("Cloudflare bypass"),
+                                subtitle = tr("Solve Cloudflare challenges automatically"),
+                                checked = cloudflareBypass,
+                                onCheckedChange = {
+                                    cloudflareBypass = it
+                                    settingsStore.cloudflareBypass = it
+                                },
                             )
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Request timeout", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(15, 30, 60).forEach { seconds ->
-                                    FilterPill(
-                                        label = "${seconds}s",
-                                        selected = timeoutSeconds == seconds,
-                                        onClick = { timeoutSeconds = seconds; settingsStore.requestTimeoutSeconds = seconds },
-                                    )
-                                }
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Auto retry", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                Text("Retry failed requests automatically", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                            }
-                            Switch(
-                                checked = autoRetry,
-                                onCheckedChange = { autoRetry = it; settingsStore.autoRetry = it },
+                            ProviderDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                            NetworkSwitchRow(
+                                title = tr("Catalogue cover backfill"),
+                                subtitle = tr("Load a missing cover with one extra request per book. Sources that omit covers in listings get one detail call per card."),
+                                checked = coverBackfill,
+                                onCheckedChange = {
+                                    coverBackfill = it
+                                    settingsStore.coverBackfill = it
+                                },
                             )
-                        }
-                    }
-                }
-            }
-
-            item {
-                Text("DNS Over HTTPS", color = colors.cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(6.dp))
-                KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        DohProvider.entries.forEach { provider ->
-                            val selected = provider == selectedProvider
+                            ProviderDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Text(
+                                    "Scraper User-Agent",
+                                    color = colors.onSurface,
+                                    fontSize = 15.sp,
+                                    lineHeight = 20.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(bottom = 10.dp),
+                                )
+                                NetworkPillInput(
+                                    value = userAgent,
+                                    onValueChange = {
+                                        userAgent = it
+                                        settingsStore.scraperUserAgent = it
+                                    },
+                                    placeholder = tr("Leave empty for default"),
+                                    height = 44.dp,
+                                    fontSize = 13.5.sp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Text(
+                                    tr("Empty = the built-in browser identity."),
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                            }
+                            ProviderDivider(modifier = Modifier.padding(horizontal = 16.dp))
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        if (selected) colors.secondaryContainer.copy(alpha = 0.65f) else Color.Transparent,
-                                    )
-                                    .border(
-                                        0.75.dp,
-                                        if (selected) colors.activeBorder else colors.glassBorder,
-                                        RoundedCornerShape(14.dp),
-                                    )
-                                    .clickable {
-                                        selectedProvider = provider
-                                        if (provider != DohProvider.CUSTOM) settingsStore.dohProvider = provider
-                                        statusMessage = null
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 11.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                    .padding(16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Text(provider.displayName, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                if (selected) {
-                                    Icon(KagiriIcons.Check, contentDescription = "Selected", tint = colors.cyan, modifier = Modifier.size(18.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        tr("Request timeout"),
+                                        color = colors.onSurface,
+                                        fontSize = 15.sp,
+                                        lineHeight = 20.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        "${requestTimeoutSeconds}s",
+                                        color = accent,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
                                 }
+                                NetworkDropdownPill(
+                                    valueLabel = "${requestTimeoutSeconds}s",
+                                    options = REQUEST_TIMEOUT_OPTIONS_SECONDS.map { "${it}s" },
+                                    selectedIndex = REQUEST_TIMEOUT_OPTIONS_SECONDS
+                                        .indexOf(requestTimeoutSeconds)
+                                        .coerceAtLeast(0),
+                                    contentDescription = tr("Select request timeout"),
+                                    onSelect = { index ->
+                                        val seconds =
+                                            REQUEST_TIMEOUT_OPTIONS_SECONDS[index]
+                                        requestTimeoutSeconds = seconds
+                                        settingsStore.requestTimeoutSeconds = seconds
+                                    },
+                                )
                             }
-                        }
-
-                        if (selectedProvider == DohProvider.CUSTOM) {
-                            OutlinedTextField(
-                                value = customUrl,
-                                onValueChange = { customUrl = it; statusMessage = null },
-                                placeholder = { Text("https://dns.example.com/dns-query", color = colors.onSurfaceVariant) },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = colors.cyan,
-                                    unfocusedBorderColor = colors.glassBorder,
-                                    focusedTextColor = colors.onSurface,
-                                    unfocusedTextColor = colors.onSurface,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            KagiriPrimaryButton(
-                                text = "Apply",
-                                onClick = {
-                                    when (DohValidator.validateCustomUrl(customUrl)) {
-                                        is DohValidationResult.Valid -> {
-                                            settingsStore.customDohUrl = customUrl.trim()
-                                            settingsStore.dohProvider = DohProvider.CUSTOM
-                                            isError = false
-                                            statusMessage = DohValidator.MESSAGE_APPLIED
-                                        }
-                                        is DohValidationResult.Invalid -> {
-                                            isError = true
-                                            statusMessage = DohValidator.MESSAGE_INVALID
-                                        }
-                                    }
+                            ProviderDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                            NetworkSwitchRow(
+                                title = tr("Auto retry"),
+                                subtitle = tr("Retry failed requests automatically"),
+                                checked = autoRetry,
+                                onCheckedChange = {
+                                    autoRetry = it
+                                    settingsStore.autoRetry = it
                                 },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-
-                        if (statusMessage != null) {
-                            Text(
-                                text = statusMessage.orEmpty(),
-                                color = if (isError) colors.danger else colors.success,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }
@@ -313,19 +528,206 @@ fun NetworkSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
             }
 
             item {
-                Text("Delays", color = colors.cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Text("Be polite to sources to avoid blocks", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                Spacer(Modifier.height(6.dp))
-                KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Download delay", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text("Between downloading chapters, to avoid rate limiting", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(0, 500, 1000, 2000).forEach { ms ->
-                                FilterPill(
-                                    label = "$ms ms",
-                                    selected = downloadDelayMs == ms,
-                                    onClick = { downloadDelayMs = ms; settingsStore.downloadDelayMs = ms },
+                NetworkSection(
+                    title = "DNS Over HTTPS",
+                    subtitle = tr("Encrypts DNS queries to improve privacy and help bypass ISP or network blocks"),
+                ) {
+                    TranslationCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        tr("Use Secure DNS"),
+                                        color = colors.onSurface,
+                                        fontSize = 15.sp,
+                                        lineHeight = 20.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        if (selectedProvider == DohProvider.CUSTOM &&
+                                            settingsStore.dohProvider == DohProvider.CUSTOM &&
+                                            customUrl.isNotBlank()
+                                        ) {
+                                            tr("Custom (%s)").format(customUrl.trim())
+                                        } else {
+                                            tr(selectedProvider.displayName)
+                                        },
+                                        color = accent,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                                Box {
+                                    val shape = RoundedCornerShape(999.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .height(40.dp)
+                                            .clip(shape)
+                                            .background(colors.onSurface.copy(alpha = 0.07f))
+                                            .border(1.dp, accent.copy(alpha = 0.6f), shape)
+                                            .clickable { providerMenuExpanded = true }
+                                            .padding(start = 18.dp, end = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            tr(selectedProvider.displayName),
+                                            color = colors.onSurface,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
+                                        Icon(
+                                            KagiriIcons.ChevronDown,
+                                            contentDescription = tr("Select Secure DNS provider"),
+                                            tint = colors.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .rotate(if (providerMenuExpanded) 180f else 0f),
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = providerMenuExpanded,
+                                        onDismissRequest = { providerMenuExpanded = false },
+                                        containerColor = colors.glassFallback,
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.widthIn(min = 280.dp),
+                                    ) {
+                                        DohProvider.entries.forEach { provider ->
+                                            val itemSelected = provider == selectedProvider
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        tr(provider.displayName),
+                                                        color = if (itemSelected) {
+                                                            colors.onPrimaryAction
+                                                        } else {
+                                                            colors.onSurface
+                                                        },
+                                                        fontSize = 14.sp,
+                                                    )
+                                                },
+                                                trailingIcon = if (itemSelected) {
+                                                    {
+                                                        Icon(
+                                                            KagiriIcons.Check,
+                                                            contentDescription = tr("Selected"),
+                                                            tint = colors.onPrimaryAction,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                                modifier = Modifier
+                                                    .padding(horizontal = 8.dp)
+                                                    .heightIn(min = 52.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(
+                                                        if (itemSelected) {
+                                                            colors.primaryActionBrush(
+                                                                listOf(
+                                                                    colors.primary,
+                                                                    colors.indigo,
+                                                                ),
+                                                            )
+                                                        } else {
+                                                            Brush.horizontalGradient(
+                                                                listOf(
+                                                                    Color.Transparent,
+                                                                    Color.Transparent,
+                                                                ),
+                                                            )
+                                                        },
+                                                    ),
+                                                onClick = {
+                                                    providerMenuExpanded = false
+                                                    selectedProvider = provider
+                                                    statusMessage = null
+                                                    if (provider != DohProvider.CUSTOM) {
+                                                        settingsStore.dohProvider = provider
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (selectedProvider == DohProvider.CUSTOM) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    NetworkPillInput(
+                                        value = customUrl,
+                                        onValueChange = {
+                                            customUrl = it
+                                            statusMessage = null
+                                        },
+                                        placeholder = "https://dns.example.com/dns-query",
+                                        height = 40.dp,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    val applyShape = RoundedCornerShape(999.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .height(40.dp)
+                                            .clip(applyShape)
+                                            .background(
+                                                colors.primaryActionBrush(
+                                                    listOf(colors.primary, colors.indigo),
+                                                ),
+                                            )
+                                            .clickable {
+                                                when (DohValidator.validateCustomUrl(customUrl)) {
+                                                    is DohValidationResult.Valid -> {
+                                                        settingsStore.customDohUrl =
+                                                            customUrl.trim()
+                                                        settingsStore.dohProvider =
+                                                            DohProvider.CUSTOM
+                                                        isError = false
+                                                        statusMessage =
+                                                            DohValidator.MESSAGE_APPLIED
+                                                    }
+                                                    is DohValidationResult.Invalid -> {
+                                                        isError = true
+                                                        statusMessage =
+                                                            DohValidator.MESSAGE_INVALID
+                                                    }
+                                                }
+                                            }
+                                            .padding(horizontal = 16.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            tr("Apply"),
+                                            color = colors.onPrimaryAction,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (statusMessage != null) {
+                                Text(
+                                    text = tr(statusMessage.orEmpty()),
+                                    color = if (isError) colors.danger else colors.success,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
                             }
                         }
@@ -334,36 +736,165 @@ fun NetworkSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
             }
 
             item {
-                val context = LocalContext.current
-                val powerManager = remember(context) { context.getSystemService(PowerManager::class.java) }
-                val ignoringBattery = powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
-                Text("Background work", color = colors.cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(6.dp))
-                KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Disable battery optimization", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text(
-                                if (ignoringBattery) "Battery optimization is off for Kagiri" else "Optimization is on: tap to turn it off",
-                                color = colors.onSurfaceVariant,
-                                fontSize = 11.sp,
+                NetworkSection(
+                    title = tr("Delays"),
+                    subtitle = tr("Be polite to sources to avoid blocks"),
+                ) {
+                    TranslationCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        tr("Download delay"),
+                                        color = colors.onSurface,
+                                        fontSize = 15.sp,
+                                        lineHeight = 20.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        tr("Between downloading chapters, to avoid rate limiting"),
+                                        color = colors.onSurfaceVariant,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                                val valueShape = RoundedCornerShape(999.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(valueShape)
+                                        .background(colors.cyan.copy(alpha = 0.12f))
+                                        .border(
+                                            1.dp,
+                                            colors.cyan.copy(alpha = 0.25f),
+                                            valueShape,
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        "$downloadDelayMs ms",
+                                        color = accent,
+                                        fontSize = 12.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                            Slider(
+                                value = downloadDelayMs.toFloat(),
+                                onValueChange = { value ->
+                                    downloadDelayMs =
+                                        ((value / 250f).roundToInt() * 250).coerceIn(0, 5000)
+                                    settingsStore.downloadDelayMs = downloadDelayMs
+                                },
+                                valueRange = 0f..5000f,
+                                steps = 19,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = if (colors.isDark) {
+                                        Color(0xFFF5F7FF)
+                                    } else {
+                                        colors.primaryAction
+                                    },
+                                    activeTrackColor = if (colors.isDark) {
+                                        colors.indigo
+                                    } else {
+                                        colors.primaryAction
+                                    },
+                                    inactiveTrackColor = colors.onSurface.copy(alpha = 0.12f),
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        if (!ignoringBattery) {
-                            FilterPill(label = "Fix", selected = false, onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(
-                                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                            Uri.parse("package:" + context.packageName),
-                                        ),
+                    }
+                }
+            }
+
+            item {
+                val powerManager = remember(context) {
+                    context.getSystemService(PowerManager::class.java)
+                }
+                val ignoringBattery = remember(batteryRefreshTick) {
+                    powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
+                }
+                NetworkSection(
+                    title = tr("Background work"),
+                    subtitle = tr("Needed to download chapters with the screen off. Some phones (MIUI/HyperOS) block the network in the background."),
+                ) {
+                    TranslationCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    tr("Disable battery optimization"),
+                                    color = colors.onSurface,
+                                    fontSize = 15.sp,
+                                    lineHeight = 20.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    if (ignoringBattery) {
+                                        tr("Battery optimization is off for Kagiri")
+                                    } else {
+                                        tr("Optimization is on: tap to turn it off")
+                                    },
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            if (!ignoringBattery) {
+                                val fixShape = RoundedCornerShape(999.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .clip(fixShape)
+                                        .background(colors.cyan.copy(alpha = 0.12f))
+                                        .border(1.dp, colors.cyan.copy(alpha = 0.35f), fixShape)
+                                        .clickable {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(
+                                                        Settings
+                                                            .ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                                        Uri.parse("package:" + context.packageName),
+                                                    ),
+                                                )
+                                            }.onFailure {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(
+                                                            Settings
+                                                                .ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        tr("Fix"),
+                                        color = accent,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                     )
-                                }.onFailure {
-                                    runCatching {
-                                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                                    }
+                                    Icon(
+                                        KagiriIcons.ArrowRight,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(14.dp),
+                                    )
                                 }
-                            })
+                            }
                         }
                     }
                 }
@@ -443,18 +974,17 @@ fun TranslationSettingsScreen(
             settingsStore.translationProviderField(selectedProvider, "folder_id"),
         )
     }
-    var formality by remember(selectedProvider) {
+    var deepThinkingLevel by remember(selectedProvider) {
         mutableStateOf(
-            settingsStore.translationProviderField(selectedProvider, "formality"),
+            settingsStore.translationProviderField(selectedProvider, "deep_thinking")
+                .ifBlank { "off" },
         )
     }
-    var maxTokens by remember(selectedProvider) {
+    var tuningJson by remember(selectedProvider) {
         mutableStateOf(
-            settingsStore.translationProviderField(selectedProvider, "max_tokens"),
+            settingsStore.translationProviderField(selectedProvider, "tuning_json"),
         )
     }
-    var deepThinkingLevel by remember { mutableStateOf(settingsStore.deepThinkingLevel) }
-    var tuningJson by remember { mutableStateOf(settingsStore.translationTuningJson) }
     var mangaMode by remember { mutableStateOf(settingsStore.mangaTranslationMode) }
     var showDeleteVisionDialog by remember { mutableStateOf(false) }
     var showPromptOverlay by remember(initialSection) {
@@ -516,19 +1046,135 @@ fun TranslationSettingsScreen(
         if (cached != null) {
             modelManifest = cached
             refreshModelStatuses(cached)
+        } else if (initialSection == "manga" &&
+            ranarth.kagiri.BuildConfig.HAS_KAGIRI_VISION
+        ) {
+            modelBusyId = "manifest"
+            manager.fetchManifest()
+                .onSuccess { manifest ->
+                    modelManifest = manifest
+                    refreshModelStatuses(manifest)
+                }
+                .onFailure { error ->
+                    modelMessage = error.message
+                        ?: tr("Could not fetch the model manifest.")
+                }
+            modelBusyId = null
         }
     }
 
     val installedOcrCodes = modelStatuses
         .filter { it.state == ModelInstallState.INSTALLED }
-        .mapNotNull { it.pkg.languageCode?.uppercase() }
+        .flatMap { status ->
+            status.pkg.languageCode.orEmpty().split('+', ',', ' ')
+                .map { normalizeMangaOcrLanguage(it).uppercase() }
+        }
         .toSet()
     val ocrLanguages = listOf(
-        Triple("Japanese", "JP", "JP" in installedOcrCodes || "JA" in installedOcrCodes),
-        Triple("English", "EN", "EN" in installedOcrCodes),
-        Triple("Chinese", "ZH", "ZH" in installedOcrCodes),
-        Triple("Korean", "KO", "KO" in installedOcrCodes),
+        Triple(tr("Japanese"), "JP", "JA" in installedOcrCodes),
+        Triple(tr("English"), "EN", "EN" in installedOcrCodes),
+        Triple(tr("Chinese"), "ZH", "ZH" in installedOcrCodes),
+        Triple(tr("Korean"), "KO", "KO" in installedOcrCodes),
     )
+    var enabledOcrLanguages by remember { mutableStateOf(settingsStore.mangaOcrLanguages) }
+    var showOcrModelsPage by remember { mutableStateOf(false) }
+    var downloadAllLabel by remember { mutableStateOf<String?>(null) }
+
+    fun packageLanguages(pkg: ModelPackage): Set<String> =
+        pkg.languageCode.orEmpty().split('+', ',', ' ')
+            .map { normalizeMangaOcrLanguage(it) }
+            .filter { it.isNotBlank() }
+            .toSet()
+
+    fun neededVisionStatuses(): List<ModelPackageStatus> = modelStatuses.filter { status ->
+        status.pkg.kind == ModelPackageKind.CORE_ENGINE ||
+            enabledOcrLanguages.isEmpty() ||
+            packageLanguages(status.pkg).any { it in enabledOcrLanguages }
+    }
+
+    fun checkForModels() {
+        if (modelBusyId != null) return
+        modelBusyId = "manifest"
+        modelMessage = null
+        scope.launch {
+            val previous = modelManifest
+            val manager = modelManager
+            if (manager == null) {
+                modelMessage = tr("Model manager is still starting. Try again in a moment.")
+                modelBusyId = null
+                return@launch
+            }
+            manager.fetchManifest()
+                .onSuccess { manifest ->
+                    modelManifest = manifest
+                    refreshModelStatuses(manifest)
+                    modelMessage = if (manifest.packages.isEmpty()) {
+                        tr("The model manifest lists no packages yet.")
+                    } else {
+                        null
+                    }
+                }
+                .onFailure { error ->
+                    modelMessage = (error.message ?: tr("Could not fetch the model manifest.")) +
+                        if (previous != null) tr(" Showing the last downloaded manifest.") else ""
+                }
+            modelBusyId = null
+        }
+    }
+
+    fun downloadAllVision() {
+        if (modelBusyId != null) return
+        modelBusyId = "all"
+        modelMessage = null
+        scope.launch {
+            val manager = modelManager
+            if (manager == null) {
+                modelMessage = tr("Model manager is still starting. Try again in a moment.")
+                modelBusyId = null
+                return@launch
+            }
+            var manifest = modelManifest
+            if (manifest == null) {
+                downloadAllLabel = tr("Checking for models\u2026")
+                manifest = manager.fetchManifest().getOrElse { error ->
+                    modelMessage = error.message ?: tr("Could not fetch the model manifest.")
+                    downloadAllLabel = null
+                    modelBusyId = null
+                    return@launch
+                }
+                modelManifest = manifest
+                refreshModelStatuses(manifest)
+            }
+            val missing = neededVisionStatuses()
+                .filter { it.state != ModelInstallState.INSTALLED }
+            if (missing.isEmpty()) {
+                modelMessage = tr("Kagiri Vision is ready.")
+                downloadAllLabel = null
+                modelBusyId = null
+                return@launch
+            }
+            var failure: String? = null
+            for (status in missing) {
+                val pkg = status.pkg
+                downloadAllLabel = tr("Downloading %s\u2026").format(pkg.name)
+                modelProgress = 0L to pkg.sizeBytes
+                val result = manager.downloadAndVerify(pkg) { done, total ->
+                    modelProgress = done to total
+                }
+                if (result.isFailure) {
+                    failure = result.exceptionOrNull()?.message
+                        ?: tr("Download failed for %s.").format(pkg.name)
+                    break
+                }
+                refreshModelStatuses(manifest)
+            }
+            modelProgress = null
+            downloadAllLabel = null
+            refreshModelStatuses(manifest)
+            modelMessage = failure ?: tr("Kagiri Vision is ready.")
+            modelBusyId = null
+        }
+    }
 
     fun runProviderTest() {
         if (isTesting) return
@@ -538,7 +1184,7 @@ fun TranslationSettingsScreen(
         scope.launch {
             onTestTranslate("Hello, how are you?")
                 .onSuccess { testResult = it }
-                .onFailure { testError = it.message ?: "Translation failed." }
+                .onFailure { testError = it.message ?: tr("Translation failed.") }
             isTesting = false
         }
     }
@@ -559,14 +1205,14 @@ fun TranslationSettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "Turn on translation",
+                                    tr("Turn on translation"),
                                     color = colors.onSurface,
                                     fontSize = 15.sp,
                                     lineHeight = 20.sp,
                                     fontWeight = FontWeight.Medium,
                                 )
                                 Text(
-                                    "Translation is on everywhere with the pair below",
+                                    tr("Translation is on everywhere with the pair below"),
                                     color = colors.onSurfaceVariant,
                                     fontSize = 13.sp,
                                     lineHeight = 18.sp,
@@ -591,7 +1237,7 @@ fun TranslationSettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                "GLOBAL PAIR",
+                                tr("GLOBAL PAIR"),
                                 color = colors.onSurfaceVariant,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -609,7 +1255,7 @@ fun TranslationSettingsScreen(
                                 )
                                 Icon(
                                     KagiriIcons.ChevronRight,
-                                    contentDescription = "Change language pair",
+                                    contentDescription = tr("Change language pair"),
                                     tint = colors.cyan,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -622,7 +1268,7 @@ fun TranslationSettingsScreen(
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
                                 ProviderDropdown(
-                                    label = "Source language",
+                                    label = tr("Source language"),
                                     options = translationLanguageOptions(sourceLang, includeAuto = true),
                                     selectedKey = sourceLang.lowercase(),
                                     onSelect = { code ->
@@ -631,7 +1277,7 @@ fun TranslationSettingsScreen(
                                     },
                                 )
                                 ProviderDropdown(
-                                    label = "Target language",
+                                    label = tr("Target language"),
                                     options = translationLanguageOptions(targetLang, includeAuto = false),
                                     selectedKey = targetLang.lowercase(),
                                     onSelect = { code ->
@@ -656,13 +1302,13 @@ fun TranslationSettingsScreen(
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             ProviderSectionTitle(
-                                title = "Translation service",
-                                subtitle = "Who translates the text",
+                                title = tr("Translation service"),
+                                subtitle = tr("Who translates the text"),
                             )
                             TranslationCard {
                                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                     ProviderDropdown(
-                                        label = "Selected provider",
+                                        label = tr("Selected provider"),
                                         options = providers,
                                         selectedKey = selectedProvider,
                                         onSelect = { key ->
@@ -677,10 +1323,9 @@ fun TranslationSettingsScreen(
                                         },
                                     )
                                     ProviderDropdown(
-                                        label = "Fallback provider",
-                                        helper = "Optional. If the selected provider fails mid-chapter, " +
-                                            "the remaining chunks continue on this provider.",
-                                        options = listOf("off" to "Off") +
+                                        label = tr("Fallback provider"),
+                                        helper = tr("Optional. If the selected provider fails mid-chapter, the remaining chunks continue on this provider."),
+                                        options = listOf("off" to tr("Off")) +
                                             providers.filter { it.first != selectedProvider },
                                         selectedKey = fallbackProvider,
                                         onSelect = { key ->
@@ -697,8 +1342,7 @@ fun TranslationSettingsScreen(
                             TranslationProviderIds.OPENAI_COMPATIBLE ->
                                 endpoint.isNotBlank() && modelName.isNotBlank()
                             TranslationProviderIds.OPENAI ->
-                                endpoint.isNotBlank() && modelName.isNotBlank() &&
-                                    apiKeys.isNotBlank()
+                                modelName.isNotBlank() && apiKeys.isNotBlank()
                             TranslationProviderIds.GEMINI,
                             TranslationProviderIds.ANTHROPIC ->
                                 modelName.isNotBlank() && apiKeys.isNotBlank()
@@ -713,28 +1357,27 @@ fun TranslationSettingsScreen(
                                 it.id == selectedProvider
                             }.isLlm
                         ) {
-                            "Test model"
+                            tr("Test model")
                         } else {
-                            "Test provider"
+                            tr("Test provider")
                         }
                         val testHelper = when {
-                            isTesting -> "Testing\u2026"
+                            isTesting -> tr("Testing\u2026")
+                            selectedProvider ==
+                                TranslationProviderIds.OPENAI_COMPATIBLE && !testReady ->
+                                tr("Set the endpoint and model first")
                             selectedProvider in setOf(
                                 TranslationProviderIds.OPENAI,
-                                TranslationProviderIds.OPENAI_COMPATIBLE,
-                            ) && !testReady ->
-                                "Set the endpoint, model and API key first"
-                            selectedProvider in setOf(
                                 TranslationProviderIds.GEMINI,
                                 TranslationProviderIds.ANTHROPIC,
                             ) && !testReady ->
-                                "Set the model and API key first"
+                                tr("Set the model and API key first")
                             selectedProvider !in setOf(
                                 TranslationProviderIds.GOOGLE,
                                 TranslationProviderIds.YANDEX_FREE,
                             ) && !testReady ->
-                                "Set an API key first"
-                            else -> "Send a short test translation"
+                                tr("Set an API key first")
+                            else -> tr("Send a short test translation")
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             ProviderSectionTitle(
@@ -747,32 +1390,10 @@ fun TranslationSettingsScreen(
                                         TranslationProviderIds.OPENAI,
                                         TranslationProviderIds.GEMINI,
                                         TranslationProviderIds.ANTHROPIC -> {
-                                            if (selectedProvider == TranslationProviderIds.OPENAI) {
-                                                ProviderField(
-                                                    label = "API endpoint (base URL)",
-                                                    helper = "Official OpenAI API base URL.",
-                                                ) {
-                                                    ProviderTextField(
-                                                        value = endpoint,
-                                                        onValueChange = {
-                                                            endpoint = it
-                                                            settingsStore.setTranslationProviderField(
-                                                                selectedProvider,
-                                                                "endpoint",
-                                                                it,
-                                                            )
-                                                        },
-                                                        placeholder = "https://api.openai.com/v1",
-                                                        keyboardType = KeyboardType.Uri,
-                                                    )
-                                                }
-                                                ProviderDivider()
-                                            }
                                             ApiKeysField(
                                                 value = apiKeys,
                                                 placeholder = "API key",
-                                                helper = "Your own key. Several keys are rotated " +
-                                                    "round-robin when rate limits are hit.",
+                                                helper = tr("Your own key. Several keys are rotated round-robin when rate limits are hit."),
                                                 onValueChange = {
                                                     apiKeys = it
                                                     settingsStore.setTranslationApiKeysFor(
@@ -783,9 +1404,8 @@ fun TranslationSettingsScreen(
                                             )
                                             ProviderDivider()
                                             ProviderField(
-                                                label = "Model name",
-                                                helper = "Required. Use a model ID available " +
-                                                    "to your API key.",
+                                                label = tr("Model name"),
+                                                helper = tr("Required. Use a model ID available to your API key."),
                                             ) {
                                                 ProviderTextField(
                                                     value = modelName,
@@ -814,42 +1434,33 @@ fun TranslationSettingsScreen(
                                                     )
                                                 },
                                             )
-                                            if (selectedProvider ==
-                                                TranslationProviderIds.ANTHROPIC
-                                            ) {
-                                                ProviderDivider()
-                                                ProviderField(
-                                                    label = "Max output tokens",
-                                                    helper = "Required by the Anthropic " +
-                                                        "Messages API.",
-                                                ) {
-                                                    ProviderTextField(
-                                                        value = maxTokens,
-                                                        onValueChange = {
-                                                            maxTokens = it
-                                                            settingsStore
-                                                                .setTranslationProviderField(
-                                                                    selectedProvider,
-                                                                    "max_tokens",
-                                                                    it,
-                                                                )
-                                                        },
-                                                        placeholder = "4096",
-                                                        keyboardType = KeyboardType.Number,
+                                            ProviderDivider()
+                                            DeepThinkingField(
+                                                level = deepThinkingLevel,
+                                                onSelect = { value ->
+                                                    deepThinkingLevel = value
+                                                    settingsStore.setTranslationProviderField(
+                                                        selectedProvider,
+                                                        "deep_thinking",
+                                                        value,
                                                     )
-                                                }
-                                            }
+                                                    settingsStore.deepThinking = value != "off"
+                                                },
+                                            )
                                             ProviderDivider()
                                             ProviderField(
                                                 label = "Translation Tuning",
-                                                helper = "Extra JSON merged into the request. " +
-                                                    "Empty = off.",
+                                                helper = tr("Extra JSON merged into the request. Empty = off."),
                                             ) {
                                                 ProviderTextField(
                                                     value = tuningJson,
                                                     onValueChange = {
                                                         tuningJson = it
-                                                        settingsStore.translationTuningJson = it
+                                                        settingsStore.setTranslationProviderField(
+                                                            selectedProvider,
+                                                            "tuning_json",
+                                                            it,
+                                                        )
                                                         settingsStore.translationTuning =
                                                             it.isNotBlank()
                                                     },
@@ -864,34 +1475,11 @@ fun TranslationSettingsScreen(
                                             ApiKeysField(
                                                 value = apiKeys,
                                                 placeholder = "DeepL API key",
-                                                helper = "Your own DeepL key. Free keys ending " +
-                                                    "in :fx use the Free endpoint automatically.",
+                                                helper = tr("Your own DeepL key. Free keys ending in :fx use the Free endpoint automatically."),
                                                 onValueChange = {
                                                     apiKeys = it
                                                     settingsStore.setTranslationApiKeysFor(
                                                         selectedProvider,
-                                                        it,
-                                                    )
-                                                },
-                                            )
-                                            ProviderDivider()
-                                            ProviderDropdown(
-                                                label = "Formality",
-                                                helper = "Applied only when the target " +
-                                                    "language supports it.",
-                                                options = listOf(
-                                                    "" to "Default",
-                                                    "more" to "More formal",
-                                                    "less" to "Less formal",
-                                                    "prefer_more" to "Prefer formal",
-                                                    "prefer_less" to "Prefer informal",
-                                                ),
-                                                selectedKey = formality,
-                                                onSelect = {
-                                                    formality = it
-                                                    settingsStore.setTranslationProviderField(
-                                                        selectedProvider,
-                                                        "formality",
                                                         it,
                                                     )
                                                 },
@@ -901,8 +1489,7 @@ fun TranslationSettingsScreen(
                                             ApiKeysField(
                                                 value = apiKeys,
                                                 placeholder = "Yandex Cloud API key",
-                                                helper = "Your own service-account API key " +
-                                                    "with Translate permission.",
+                                                helper = tr("Your own service-account API key with Translate permission."),
                                                 onValueChange = {
                                                     apiKeys = it
                                                     settingsStore.setTranslationApiKeysFor(
@@ -914,8 +1501,7 @@ fun TranslationSettingsScreen(
                                             ProviderDivider()
                                             ProviderField(
                                                 label = "Folder ID",
-                                                helper = "Optional for a service-account " +
-                                                    "API key; required for some IAM tokens.",
+                                                helper = tr("Optional for a service-account API key; required for some IAM tokens."),
                                             ) {
                                                 ProviderTextField(
                                                     value = folderId,
@@ -933,9 +1519,7 @@ fun TranslationSettingsScreen(
                                         }
                                         TranslationProviderIds.YANDEX_FREE -> {
                                             Text(
-                                                "Experimental unofficial Yandex translation. " +
-                                                    "No API key is needed, but Yandex may " +
-                                                    "block or stop this service at any time.",
+                                                tr("Experimental unofficial Yandex translation. No API key is needed, but Yandex may block or stop this service at any time."),
                                                 color = colors.onSurfaceVariant,
                                                 fontSize = 12.sp,
                                                 lineHeight = 19.5.sp,
@@ -943,10 +1527,8 @@ fun TranslationSettingsScreen(
                                         }
                                         "openai_compatible" -> {
                                             ProviderField(
-                                                label = "API endpoint (base URL)",
-                                                helper = "Any http(s) base URL. /v1 is optional (the common OpenAI " +
-                                                    "form), e.g. http://192.168.1.10:11434/v1; router paths " +
-                                                    "like /openai/v1 also work.",
+                                                label = tr("API endpoint (base URL)"),
+                                                helper = tr("Any http(s) base URL. /v1 is optional (the common OpenAI form), e.g. http://192.168.1.10:11434/v1; router paths like /openai/v1 also work."),
                                             ) {
                                                 ProviderTextField(
                                                     value = endpoint,
@@ -966,7 +1548,7 @@ fun TranslationSettingsScreen(
                                             ApiKeysField(
                                                 value = apiKeys,
                                                 placeholder = "sk-...",
-                                                helper = "Several keys are rotated round-robin when rate limits are hit.",
+                                                helper = tr("Several keys are rotated round-robin when rate limits are hit."),
                                                 onValueChange = {
                                                     apiKeys = it
                                                     settingsStore.setTranslationApiKeysFor(selectedProvider, it)
@@ -974,8 +1556,8 @@ fun TranslationSettingsScreen(
                                             )
                                             ProviderDivider()
                                             ProviderField(
-                                                label = "Model name",
-                                                helper = "Required. For example: deepseek-chat.",
+                                                label = tr("Model name"),
+                                                helper = tr("Required. For example: deepseek-chat."),
                                             ) {
                                                 ProviderTextField(
                                                     value = modelName,
@@ -1006,9 +1588,8 @@ fun TranslationSettingsScreen(
                                             )
                                             ProviderDivider()
                                             ProviderField(
-                                                label = "Response path",
-                                                helper = "Where the translated text lives in the JSON response, " +
-                                                    "e.g. choices[0].message.content. Blank = automatic.",
+                                                label = tr("Response path"),
+                                                helper = tr("Where the translated text lives in the JSON response, e.g. choices[0].message.content. Blank = automatic."),
                                             ) {
                                                 ProviderTextField(
                                                     value = responsePath,
@@ -1024,98 +1605,32 @@ fun TranslationSettingsScreen(
                                                 )
                                             }
                                             ProviderDivider()
-                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    Text(
-                                                        "Deep Thinking",
-                                                        color = colors.onSurface,
-                                                        fontSize = 14.5.sp,
-                                                        fontWeight = FontWeight.Medium,
+                                            DeepThinkingField(
+                                                level = deepThinkingLevel,
+                                                onSelect = { value ->
+                                                    deepThinkingLevel = value
+                                                    settingsStore.setTranslationProviderField(
+                                                        selectedProvider,
+                                                        "deep_thinking",
+                                                        value,
                                                     )
-                                                    Text(
-                                                        "Let the model think longer before translating. Slower and " +
-                                                            "uses more tokens; only reasoning models support it.",
-                                                        color = colors.onSurfaceVariant,
-                                                        fontSize = 12.sp,
-                                                        lineHeight = 19.5.sp,
-                                                    )
-                                                }
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    listOf(
-                                                        "off" to "Off",
-                                                        "low" to "Low",
-                                                        "medium" to "Medium",
-                                                        "high" to "High",
-                                                    ).forEach { (value, label) ->
-                                                        val selected =
-                                                            deepThinkingLevel.lowercase() == value
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .weight(1f)
-                                                                .height(36.dp)
-                                                                .clip(RoundedCornerShape(999.dp))
-                                                                .background(
-                                                                    if (selected) {
-                                                                        providerGradient(colors)
-                                                                    } else {
-                                                                        Brush.horizontalGradient(
-                                                                            listOf(
-                                                                                colors.backgroundDeep.copy(alpha = 0.6f),
-                                                                                colors.backgroundDeep.copy(alpha = 0.6f),
-                                                                            ),
-                                                                        )
-                                                                    },
-                                                                )
-                                                                .border(
-                                                                    1.dp,
-                                                                    if (selected) {
-                                                                        Color.Transparent
-                                                                    } else {
-                                                                        colors.onSurface.copy(alpha = 0.14f)
-                                                                    },
-                                                                    RoundedCornerShape(999.dp),
-                                                                )
-                                                                .clickable {
-                                                                    deepThinkingLevel = value
-                                                                    settingsStore.deepThinkingLevel = value
-                                                                    settingsStore.deepThinking = value != "off"
-                                                                }
-                                                                .padding(horizontal = 8.dp),
-                                                            contentAlignment = Alignment.Center,
-                                                        ) {
-                                                            Text(
-                                                                label,
-                                                                color = if (selected) {
-                                                                    Color(0xFFF5F7FF)
-                                                                } else {
-                                                                    colors.onSurfaceVariant
-                                                                },
-                                                                fontSize = 12.5.sp,
-                                                                fontWeight = if (selected) {
-                                                                    FontWeight.SemiBold
-                                                                } else {
-                                                                    FontWeight.Medium
-                                                                },
-                                                                maxLines = 1,
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                                    settingsStore.deepThinking = value != "off"
+                                                },
+                                            )
                                             ProviderDivider()
                                             ProviderField(
                                                 label = "Translation Tuning",
-                                                helper = "Extra JSON merged into the request body, e.g. " +
-                                                    "temperature or top_p. Empty = off.",
+                                                helper = tr("Extra JSON merged into the request body, e.g. temperature or top_p. Empty = off."),
                                             ) {
                                                 ProviderTextField(
                                                     value = tuningJson,
                                                     onValueChange = {
                                                         tuningJson = it
-                                                        settingsStore.translationTuningJson = it
+                                                        settingsStore.setTranslationProviderField(
+                                                            selectedProvider,
+                                                            "tuning_json",
+                                                            it,
+                                                        )
                                                         settingsStore.translationTuning = it.isNotBlank()
                                                     },
                                                     placeholder = "{\"temperature\": 0.3}",
@@ -1129,8 +1644,7 @@ fun TranslationSettingsScreen(
                                             ApiKeysField(
                                                 value = apiKeys,
                                                 placeholder = "API key",
-                                                helper = "Your own key. Several keys are rotated " +
-                                                    "round-robin when rate limits are hit.",
+                                                helper = tr("Your own key. Several keys are rotated round-robin when rate limits are hit."),
                                                 onValueChange = {
                                                     apiKeys = it
                                                     settingsStore.setTranslationApiKeysFor(
@@ -1142,8 +1656,7 @@ fun TranslationSettingsScreen(
                                         }
                                         else -> {
                                             Text(
-                                                "Translates with Google Translate and needs no API key. " +
-                                                    "The global pair above sets the languages.",
+                                                tr("Translates with Google Translate and needs no API key. The global pair above sets the languages."),
                                                 color = colors.onSurfaceVariant,
                                                 fontSize = 12.sp,
                                                 lineHeight = 19.5.sp,
@@ -1184,126 +1697,250 @@ fun TranslationSettingsScreen(
                     item {
                         KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("OCR Languages", color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(ocrLanguages) { (name, code, downloaded) ->
-                                        OcrFlagChip(languageName = name, code = code, downloaded = downloaded)
-                                    }
-                                }
-                                Text("Manga translation", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilterPill(label = "Per page", selected = mangaMode == "per_page", onClick = { mangaMode = "per_page"; settingsStore.mangaTranslationMode = mangaMode })
-                                    FilterPill(label = "Whole chapter", selected = mangaMode == "whole_chapter", onClick = { mangaMode = "whole_chapter"; settingsStore.mangaTranslationMode = mangaMode })
-                                }
-                                Text("Translates the whole chapter up front; the first page waits for the engine to start", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                                Text("Pages ahead: $pagesAhead", color = colors.onSurface, fontSize = 14.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(1, 2, 3, 4).forEach { count ->
-                                        FilterPill(label = "$count", selected = pagesAhead == count, onClick = { pagesAhead = count; settingsStore.pagesAhead = count })
-                                    }
-                                }
-                                if (!BuildConfig.HAS_KAGIRI_VISION) {
-                                    Text("Kagiri Vision is not included in the Lite build, so no OCR models can be downloaded here.", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                                } else {
-                                    Text("OCR and core engine packages download from Kagiri-Models and are verified by SHA-256 before use. None are bundled.", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                                    KagiriSecondaryButton(
-                                        text = if (modelBusyId == "manifest") "Checking\u2026" else "Check for models",
-                                        onClick = {
-                                            if (modelBusyId == null) {
-                                                modelBusyId = "manifest"
-                                                modelMessage = null
-                                                scope.launch {
-                                                    val previous = modelManifest
-                                                    val manager = modelManager
-                                                    if (manager == null) {
-                                                        modelMessage = "Model manager is still starting. Try again in a moment."
-                                                        modelBusyId = null
-                                                        return@launch
-                                                    }
-                                                    manager.fetchManifest()
-                                                        .onSuccess { manifest ->
-                                                            modelManifest = manifest
-                                                            refreshModelStatuses(manifest)
-                                                            modelMessage = if (manifest.packages.isEmpty()) {
-                                                                "The model manifest lists no packages yet."
-                                                            } else {
-                                                                null
-                                                            }
-                                                        }
-                                                        .onFailure { error ->
-                                                            modelMessage = (error.message ?: "Could not fetch the model manifest.") +
-                                                                if (previous != null) " Showing the last downloaded manifest." else ""
-                                                        }
-                                                    modelBusyId = null
-                                                }
+                                Text(tr("Manga translation"), color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    tr("Text on manga pages is recognised and lettered on the device; only the recognised text is sent to the translation provider chosen above."),
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                )
+                                listOf(
+                                    Triple(
+                                        "per_page",
+                                        tr("Per page"),
+                                        tr("The visible page first, then the following ones \u2014 about 1\u20132 s per page once the engine has started"),
+                                    ),
+                                    Triple(
+                                        "whole_chapter",
+                                        tr("Whole chapter"),
+                                        tr("Translates the whole chapter up front; the first page waits for the engine to start"),
+                                    ),
+                                ).forEach { (mode, title, description) ->
+                                    val selected = mangaMode == mode
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(
+                                                if (selected) {
+                                                    colors.primaryAction.copy(alpha = 0.14f)
+                                                } else {
+                                                    Color.Transparent
+                                                },
+                                            )
+                                            .border(
+                                                1.dp,
+                                                if (selected) {
+                                                    colors.activeBorder
+                                                } else {
+                                                    colors.onSurface.copy(alpha = 0.10f)
+                                                },
+                                                RoundedCornerShape(16.dp),
+                                            )
+                                            .clickable {
+                                                mangaMode = mode
+                                                settingsStore.mangaTranslationMode = mode
                                             }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    if (modelMessage != null) {
-                                        Text(modelMessage.orEmpty(), color = colors.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                    modelStatuses.forEach { status ->
-                                        val pkg = status.pkg
-                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(pkg.name, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                                    Text(
-                                                        "v${pkg.version} \u00b7 ${formatModelSize(pkg.sizeBytes)} \u00b7 " + when (status.state) {
-                                                            ModelInstallState.INSTALLED -> "Installed"
-                                                            ModelInstallState.UPDATE_AVAILABLE -> "Update available"
-                                                            ModelInstallState.CORRUPT -> "Downloaded file does not match its checksum"
-                                                            ModelInstallState.NOT_INSTALLED -> "Not downloaded"
-                                                        },
-                                                        color = colors.onSurfaceVariant,
-                                                        fontSize = 11.sp,
-                                                    )
-                                                    if (modelBusyId == pkg.id && modelProgress != null) {
-                                                        val (done, total) = modelProgress!!
-                                                        Text(
-                                                            "Downloading ${formatModelSize(done)} of ${formatModelSize(total)}",
-                                                            color = colors.cyan,
-                                                            fontSize = 11.sp,
-                                                        )
-                                                    }
-                                                }
-                                                FilterPill(
-                                                    label = when {
-                                                        modelBusyId == pkg.id -> "Working\u2026"
-                                                        status.state == ModelInstallState.INSTALLED -> "Delete"
-                                                        status.state == ModelInstallState.NOT_INSTALLED -> "Download"
-                                                        else -> "Re-download"
-                                                    },
-                                                    selected = status.state == ModelInstallState.INSTALLED,
-                                                    onClick = {
-                                                        if (modelBusyId == null) {
-                                                            modelBusyId = pkg.id
-                                                            modelMessage = null
-                                                            scope.launch {
-                                                                if (status.state == ModelInstallState.INSTALLED) {
-                                                                    modelManager?.delete(pkg)
-                                                                } else {
-                                                                    modelProgress = 0L to pkg.sizeBytes
-                                                                    modelManager?.downloadAndVerify(pkg) { done, total ->
-                                                                        modelProgress = done to total
-                                                                    }?.onFailure { error ->
-                                                                        modelMessage = error.message ?: "Model download failed."
-                                                                    }
-                                                                    modelProgress = null
-                                                                }
-                                                                modelManifest?.let { refreshModelStatuses(it) }
-                                                                modelBusyId = null
-                                                            }
-                                                        }
-                                                    },
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .border(
+                                                    2.dp,
+                                                    if (selected) colors.primaryAction else colors.onSurfaceVariant,
+                                                    CircleShape,
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (selected) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(10.dp)
+                                                        .clip(CircleShape)
+                                                        .background(colors.primaryAction),
                                                 )
                                             }
                                         }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                title,
+                                                color = colors.onSurface,
+                                                fontSize = 14.5.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            )
+                                            Text(
+                                                description,
+                                                color = colors.onSurfaceVariant,
+                                                fontSize = 12.sp,
+                                                lineHeight = 17.sp,
+                                            )
+                                        }
+                                    }
+                                }
+                                ProviderDivider()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(tr("Pages ahead"), color = colors.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                                    Text("$pagesAhead", color = colors.primaryAction, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                Text(
+                                    tr("How many pages after the visible one are prepared in advance. On 4 GB keep 2\u20135 pages; on 8 GB up to 10."),
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                )
+                                Slider(
+                                    value = pagesAhead.toFloat(),
+                                    onValueChange = { value ->
+                                        pagesAhead = value.roundToInt().coerceIn(0, 10)
+                                        settingsStore.pagesAhead = pagesAhead
+                                    },
+                                    valueRange = 0f..10f,
+                                    steps = 9,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = colors.primaryAction,
+                                        activeTrackColor = colors.primaryAction,
+                                        inactiveTrackColor = colors.onSurface.copy(alpha = 0.18f),
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                ProviderDivider()
+                                val needed = neededVisionStatuses()
+                                val neededInstalled = needed.count {
+                                    it.state == ModelInstallState.INSTALLED
+                                }
+                                val visionReady = needed.isNotEmpty() &&
+                                    neededInstalled == needed.size
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable(enabled = BuildConfig.HAS_KAGIRI_VISION) {
+                                            showOcrModelsPage = true
+                                        }
+                                        .padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(tr("OCR Languages"), color = colors.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            tr("Which source scripts can be recognised on this device"),
+                                            color = colors.onSurfaceVariant,
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp,
+                                        )
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(ocrLanguages) { (name, code, downloaded) ->
+                                                val lang = when (code) {
+                                                    "JP" -> "ja"
+                                                    "EN" -> "en"
+                                                    "ZH" -> "zh"
+                                                    else -> "ko"
+                                                }
+                                                OcrFlagChip(
+                                                    languageName = name,
+                                                    code = code,
+                                                    downloaded = downloaded,
+                                                    selected = lang in enabledOcrLanguages,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            when {
+                                                !BuildConfig.HAS_KAGIRI_VISION -> "Lite"
+                                                modelBusyId == "manifest" -> tr("Checking\u2026")
+                                                visionReady -> tr("Ready")
+                                                needed.isEmpty() -> tr("Not downloaded")
+                                                neededInstalled == 0 -> tr("Not downloaded")
+                                                else -> tr("%s of %s installed").format(neededInstalled, needed.size)
+                                            },
+                                            color = colors.cyan,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        if (BuildConfig.HAS_KAGIRI_VISION) {
+                                            Icon(
+                                                KagiriIcons.ChevronRight,
+                                                contentDescription = tr("Manage OCR models"),
+                                                tint = colors.cyan,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                if (!BuildConfig.HAS_KAGIRI_VISION) {
+                                    Text(
+                                        tr("Kagiri Vision is not included in the Lite build, so no OCR models can be downloaded here."),
+                                        color = colors.onSurfaceVariant,
+                                        fontSize = 11.sp,
+                                    )
+                                } else {
+                                    KagiriPrimaryButton(
+                                        text = when {
+                                            modelBusyId == "all" ->
+                                                downloadAllLabel ?: tr("Downloading Kagiri Vision\u2026")
+                                            visionReady -> tr("Kagiri Vision ready")
+                                            else -> "Download Kagiri Vision"
+                                        },
+                                        onClick = { downloadAllVision() },
+                                        enabled = modelBusyId == null && !visionReady,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    if (modelBusyId == "all" && modelProgress != null) {
+                                        val (done, total) = modelProgress!!
+                                        Text(
+                                            tr("%s of %s").format(formatModelSize(done), formatModelSize(total)),
+                                            color = colors.cyan,
+                                            fontSize = 11.sp,
+                                        )
+                                    }
+                                    if (modelMessage != null) {
+                                        Text(
+                                            modelMessage.orEmpty(),
+                                            color = if (visionReady) colors.cyan else colors.danger,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (BuildConfig.HAS_KAGIRI_VISION &&
+                        modelStatuses.hasVerifiedInstalledPackage()
+                    ) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ProviderSectionTitle(
+                                    title = "Kagiri Vision",
+                                    subtitle = tr("Downloaded OCR and core engine packages"),
+                                )
+                                TranslationCard {
+                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Text(
+                                            tr("Removing Kagiri Vision deletes the downloaded ONNX core engine and OCR packages from this device. Translations and glossary terms are kept."),
+                                            color = colors.onSurfaceVariant,
+                                            fontSize = 12.sp,
+                                            lineHeight = 18.sp,
+                                        )
+                                        KagiriSecondaryButton(
+                                            text = tr("Delete Kagiri Vision"),
+                                            onClick = { showDeleteVisionDialog = true },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
                                     }
                                 }
                             }
@@ -1312,14 +1949,14 @@ fun TranslationSettingsScreen(
                     item {
                         KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Rendered Page Cache", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(tr("Rendered Page Cache"), color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "WebP cache \u00b7 300 MB cap, 15d expiry \u00b7 ${formatModelSize(renderedCacheBytes)} used",
+                                    tr("WebP cache \u00b7 300 MB cap, 15d expiry \u00b7 %s used").format(formatModelSize(renderedCacheBytes)),
                                     color = colors.onSurfaceVariant,
                                     fontSize = 11.sp,
                                 )
                                 KagiriSecondaryButton(
-                                    text = "Clear rendered page cache",
+                                    text = tr("Clear rendered page cache"),
                                     onClick = {
                                         scope.launch {
                                             withContext(Dispatchers.IO) {
@@ -1333,41 +1970,13 @@ fun TranslationSettingsScreen(
                             }
                         }
                     }
-                    if (BuildConfig.HAS_KAGIRI_VISION) {
-                        item {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                ProviderSectionTitle(
-                                    title = "Kagiri Vision",
-                                    subtitle = "Downloaded OCR and core engine packages",
-                                )
-                                TranslationCard {
-                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        Text(
-                                            "Removing Kagiri Vision deletes the downloaded " +
-                                                "ONNX core engine and OCR packages from this " +
-                                                "device. Translations and glossary terms " +
-                                                "are kept.",
-                                            color = colors.onSurfaceVariant,
-                                            fontSize = 12.sp,
-                                            lineHeight = 18.sp,
-                                        )
-                                        KagiriSecondaryButton(
-                                            text = "Delete Kagiri Vision",
-                                            onClick = { showDeleteVisionDialog = true },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
                 "Setup" -> {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             ProviderSectionTitle(
-                                title = "Translation prompt",
-                                subtitle = "Instructions for AI translation providers",
+                                title = tr("Translation prompt"),
+                                subtitle = tr("Instructions for AI translation providers"),
                             )
                             KagiriGlassSurface(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1384,7 +1993,7 @@ fun TranslationSettingsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        "Translation Prompt",
+                                        tr("Translation Prompt"),
                                         color = colors.onSurface,
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Medium,
@@ -1394,7 +2003,7 @@ fun TranslationSettingsScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
-                                            promptRowLabel,
+                                            tr(promptRowLabel),
                                             color = colors.cyan,
                                             fontSize = 13.5.sp,
                                             fontWeight = FontWeight.Medium,
@@ -1404,7 +2013,7 @@ fun TranslationSettingsScreen(
                                         )
                                         Icon(
                                             KagiriIcons.ChevronRight,
-                                            contentDescription = "Open translation prompt",
+                                            contentDescription = tr("Open translation prompt"),
                                             tint = colors.cyan,
                                             modifier = Modifier.size(16.dp),
                                         )
@@ -1425,15 +2034,14 @@ fun TranslationSettingsScreen(
                         val currentTemplate = TranslationLimitTemplate.matching(limits)
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             ProviderSectionTitle(
-                                title = "Advanced limits",
-                                subtitle = "Applies to every translation request",
+                                title = tr("Advanced limits"),
+                                subtitle = tr("Applies to every translation request"),
                             )
                             TranslationCard(contentPadding = PaddingValues(0.dp)) {
                                 Column {
                                     LimitSliderRow(
-                                        title = "Request timeout",
-                                        description = "Seconds before a request is " +
-                                            "cancelled. Default: 180",
+                                        title = tr("Request timeout"),
+                                        description = tr("Seconds before a request is cancelled. Default: 180"),
                                         valueText = "${limits.timeoutSeconds} s",
                                         value = limits.timeoutSeconds.toFloat(),
                                         range = TranslationLimits.MIN_TIMEOUT_SECONDS
@@ -1453,9 +2061,8 @@ fun TranslationSettingsScreen(
                                         modifier = Modifier.padding(horizontal = 16.dp),
                                     )
                                     LimitSliderRow(
-                                        title = "Retry attempts",
-                                        description = "Attempts per request when the " +
-                                            "service fails. Default: 6",
+                                        title = tr("Retry attempts"),
+                                        description = tr("Attempts per request when the service fails. Default: 6"),
                                         valueText = limits.retryAttempts.toString(),
                                         value = limits.retryAttempts.toFloat(),
                                         range = TranslationLimits.MIN_RETRY_ATTEMPTS
@@ -1474,9 +2081,8 @@ fun TranslationSettingsScreen(
                                         modifier = Modifier.padding(horizontal = 16.dp),
                                     )
                                     LimitSliderRow(
-                                        title = "Characters per request",
-                                        description = "Auto derives the limit from " +
-                                            "the model or endpoint. Default: Auto",
+                                        title = tr("Characters per request"),
+                                        description = tr("Auto derives the limit from the model or endpoint. Default: Auto"),
                                         valueText = if (limits.charsPerRequest == 0) {
                                             "Auto"
                                         } else {
@@ -1499,8 +2105,8 @@ fun TranslationSettingsScreen(
                                         modifier = Modifier.padding(horizontal = 16.dp),
                                     )
                                     LimitSliderRow(
-                                        title = "Parallel requests",
-                                        description = "Chunks translated at once.",
+                                        title = tr("Parallel requests"),
+                                        description = tr("Chunks translated at once."),
                                         valueText = limits.parallelRequests.toString(),
                                         value = limits.parallelRequests.toFloat(),
                                         range = TranslationLimits.MIN_PARALLEL_REQUESTS
@@ -1518,6 +2124,32 @@ fun TranslationSettingsScreen(
                                     ProviderDivider(
                                         modifier = Modifier.padding(horizontal = 16.dp),
                                     )
+                                    LimitSliderRow(
+                                        title = tr("Max output tokens"),
+                                        description = tr("Output limit for LLM providers: Gemini, OpenAI, OpenAI-compatible and Anthropic. Default: 4096"),
+                                        valueText = limits.maxOutputTokens
+                                            .toString(),
+                                        value = limits.maxOutputTokens.toFloat(),
+                                        range = TranslationLimits
+                                            .MIN_MAX_OUTPUT_TOKENS.toFloat()..
+                                            TranslationLimits
+                                                .MAX_MAX_OUTPUT_TOKENS.toFloat(),
+                                        steps = 126,
+                                        onChange = { raw ->
+                                            updateLimits(
+                                                limits.copy(
+                                                    maxOutputTokens =
+                                                        TranslationLimits
+                                                            .snapMaxOutputTokens(
+                                                                raw.toInt(),
+                                                            ),
+                                                ),
+                                            )
+                                        },
+                                    )
+                                    ProviderDivider(
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
@@ -1525,14 +2157,14 @@ fun TranslationSettingsScreen(
                                             .padding(horizontal = 16.dp, vertical = 12.dp),
                                     ) {
                                         FilterPill(
-                                            label = "Limit Template",
+                                            label = tr("Limit Template"),
                                             selected = false,
                                             icon = KagiriIcons.SlidersHorizontal,
                                             onClick = { showTemplateDialog = true },
                                         )
                                         Spacer(Modifier.weight(1f))
                                         Text(
-                                            text = currentTemplate?.label ?: "Custom",
+                                            text = currentTemplate?.label?.let { tr(it) } ?: tr("Custom"),
                                             color = colors.onSurfaceVariant,
                                             fontSize = 13.5.sp,
                                         )
@@ -1545,7 +2177,12 @@ fun TranslationSettingsScreen(
                                 current = currentTemplate,
                                 onClose = { showTemplateDialog = false },
                                 onApply = { template ->
-                                    updateLimits(template.limits)
+                                    updateLimits(
+                                        template.limits.copy(
+                                            maxOutputTokens =
+                                                limits.maxOutputTokens,
+                                        ),
+                                    )
                                     showTemplateDialog = false
                                 },
                             )
@@ -1557,9 +2194,8 @@ fun TranslationSettingsScreen(
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             ProviderSectionTitle(
-                                title = "Translation while reading",
-                                subtitle = "Show the translation together with " +
-                                    "the original and choose which text comes first",
+                                title = tr("Translation while reading"),
+                                subtitle = tr("Off replaces the original with the translation. The other choices show both and choose which text comes first"),
                             )
                             TranslationCard {
                                 ReadingTranslationSegmented(
@@ -1569,6 +2205,235 @@ fun TranslationSettingsScreen(
                                         settingsStore.readingTranslationMode = mode
                                     },
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+
+    if (showOcrModelsPage) {
+        BackHandler { showOcrModelsPage = false }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(colors.backgroundDeep, colors.backgroundMid, colors.backgroundEnd),
+                    ),
+                ),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(start = 10.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showOcrModelsPage = false },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            KagiriIcons.ArrowBack,
+                            contentDescription = tr("Back to Translation Manga"),
+                            tint = colors.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Column {
+                        Text(
+                            tr("OCR models"),
+                            color = colors.onSurface,
+                            fontSize = 24.sp,
+                            lineHeight = 30.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            tr("Download or delete the recognition models"),
+                            color = colors.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                }
+                LazyColumn(
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 40.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ProviderSectionTitle(
+                                title = tr("OCR Languages"),
+                                subtitle = tr("Which source scripts can be recognised on this device"),
+                            )
+                            TranslationCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(ocrLanguages) { (name, code, downloaded) ->
+                                            val lang = when (code) {
+                                                "JP" -> "ja"
+                                                "EN" -> "en"
+                                                "ZH" -> "zh"
+                                                else -> "ko"
+                                            }
+                                            val enabled = lang in enabledOcrLanguages
+                                            OcrFlagChip(
+                                                languageName = name,
+                                                code = code,
+                                                downloaded = downloaded,
+                                                selected = enabled,
+                                                onClick = {
+                                                    enabledOcrLanguages = if (enabled) {
+                                                        enabledOcrLanguages - lang
+                                                    } else {
+                                                        enabledOcrLanguages + lang
+                                                    }
+                                                    settingsStore.mangaOcrLanguages =
+                                                        enabledOcrLanguages
+                                                },
+                                            )
+                                        }
+                                    }
+                                    if (enabledOcrLanguages.isEmpty()) {
+                                        Text(
+                                            tr("No OCR language is enabled, so manga pages cannot be recognised. Download Kagiri Vision will fetch every OCR package."),
+                                            color = colors.onSurfaceVariant,
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ProviderSectionTitle(
+                                title = tr("Kagiri Vision models"),
+                                subtitle = tr("Download or delete the recognition model for each source language"),
+                            )
+                            TranslationCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text(
+                                        tr("OCR and core engine packages download from Kagiri-Models and are verified by SHA-256 before use. None are bundled."),
+                                        color = colors.onSurfaceVariant,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                    )
+                                    KagiriSecondaryButton(
+                                        text = if (modelBusyId == "manifest") {
+                                            tr("Checking\u2026")
+                                        } else {
+                                            tr("Check for models")
+                                        },
+                                        onClick = { checkForModels() },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    if (modelMessage != null) {
+                                        Text(
+                                            modelMessage.orEmpty(),
+                                            color = if ((modelMessage.orEmpty().contains("ready") || modelMessage.orEmpty().contains(tr("ready")))) {
+                                                colors.cyan
+                                            } else {
+                                                colors.danger
+                                            },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    if (modelStatuses.isEmpty()) {
+                                        Text(
+                                            if (modelBusyId == "manifest") {
+                                                tr("Checking for models\u2026")
+                                            } else {
+                                                tr("No model list yet. Check for models to see the packages.")
+                                            },
+                                            color = colors.onSurfaceVariant,
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp,
+                                        )
+                                    }
+                                    modelStatuses.forEach { status ->
+                                        val pkg = status.pkg
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    pkg.name,
+                                                    color = colors.onSurface,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                )
+                                                Text(
+                                                    "v${pkg.version} \u00b7 ${formatModelSize(pkg.sizeBytes)} \u00b7 " +
+                                                        when (status.state) {
+                                                            ModelInstallState.INSTALLED -> tr("Installed")
+                                                            ModelInstallState.UPDATE_AVAILABLE -> tr("Update available")
+                                                            ModelInstallState.CORRUPT ->
+                                                                tr("Downloaded file does not match its checksum")
+                                                            ModelInstallState.NOT_INSTALLED -> tr("Not downloaded")
+                                                        },
+                                                    color = colors.onSurfaceVariant,
+                                                    fontSize = 11.sp,
+                                                )
+                                                if ((modelBusyId == pkg.id || modelBusyId == "all") &&
+                                                    modelProgress != null &&
+                                                    downloadAllLabel?.contains(pkg.name) != false
+                                                ) {
+                                                    val (done, total) = modelProgress!!
+                                                    Text(
+                                                        tr("Downloading %s of %s").format(formatModelSize(done), formatModelSize(total)),
+                                                        color = colors.cyan,
+                                                        fontSize = 11.sp,
+                                                    )
+                                                }
+                                            }
+                                            FilterPill(
+                                                label = when {
+                                                    modelBusyId == pkg.id -> tr("Working\u2026")
+                                                    status.state == ModelInstallState.INSTALLED -> tr("Delete")
+                                                    status.state == ModelInstallState.NOT_INSTALLED -> "Download"
+                                                    else -> tr("Re-download")
+                                                },
+                                                selected = status.state == ModelInstallState.INSTALLED,
+                                                onClick = {
+                                                    if (modelBusyId == null) {
+                                                        modelBusyId = pkg.id
+                                                        modelMessage = null
+                                                        scope.launch {
+                                                            if (status.state == ModelInstallState.INSTALLED) {
+                                                                modelManager?.delete(pkg)
+                                                            } else {
+                                                                modelProgress = 0L to pkg.sizeBytes
+                                                                modelManager?.downloadAndVerify(pkg) { done, total ->
+                                                                    modelProgress = done to total
+                                                                }?.onFailure { error ->
+                                                                    modelMessage = error.message
+                                                                        ?: tr("Model download failed.")
+                                                                }
+                                                                modelProgress = null
+                                                            }
+                                                            modelManifest?.let { refreshModelStatuses(it) }
+                                                            modelBusyId = null
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1587,28 +2452,44 @@ fun TranslationSettingsScreen(
     }
 
     if (showDeleteVisionDialog) {
-        AlertDialog(
-            onDismissRequest = { showDeleteVisionDialog = false },
-            title = { Text("Delete Kagiri Vision?") },
-            text = { Text("Removes downloaded ONNX core engine and OCR packages. Translations and glossary terms are kept.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        modelManager?.deleteAll()
-                            ?: withContext(Dispatchers.IO) {
-                                java.io.File(context.filesDir, "models").deleteRecursively()
-                            }
-                        modelManifest = null
-                        modelStatuses = emptyList()
-                        modelMessage = "Kagiri Vision models deleted."
+        KagiriGlassBottomSheetOverlay(
+            onDismiss = { showDeleteVisionDialog = false },
+            bottomPadding = 16.dp,
+            cornerRadius = 26.dp,
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(tr("Delete Kagiri Vision?"), color = colors.onSurface, fontFamily = KagiriDisplayFontFamily, fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold)
+                    Text(tr("Removes downloaded ONNX core engine and OCR packages. Translations and glossary terms are kept."), color = colors.onSurfaceVariant, fontSize = 12.5.sp, lineHeight = 17.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    KagiriSecondaryButton(tr("Cancel"), { showDeleteVisionDialog = false }, Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier.weight(1f).height(40.dp).clip(CircleShape)
+                            .background(colors.danger.copy(alpha = 0.18f))
+                            .border(0.75.dp, colors.danger.copy(alpha = 0.55f), CircleShape)
+                            .clickable {
+                                scope.launch {
+                                    modelManager?.deleteAll()
+                                        ?: withContext(Dispatchers.IO) {
+                                            java.io.File(context.filesDir, "models").deleteRecursively()
+                                        }
+                                    modelManifest = null
+                                    modelStatuses = emptyList()
+                                    modelMessage = tr("Kagiri Vision models deleted.")
+                                }
+                                showDeleteVisionDialog = false
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(tr("Delete"), color = colors.danger, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    showDeleteVisionDialog = false
-                }) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteVisionDialog = false }) { Text("Cancel") }
-            },
-        )
+                }
+            }
+        }
     }
 }
 
@@ -1633,25 +2514,25 @@ fun DownloadsScreen(
         else file.listFiles()?.sumOf { dirSize(it) } ?: 0L
     val categories = remember(refreshTick) {
         listOf(
-            "Manga cache" to dirSize(java.io.File(context.cacheDir, "manga")),
-            "Manga translations" to dirSize(java.io.File(context.filesDir, "translations")),
-            "Images" to dirSize(java.io.File(context.filesDir, "images")),
-            "Original texts" to dirSize(java.io.File(context.filesDir, "imports")),
-            "Downloads" to dirSize(java.io.File(context.filesDir, "downloads")),
+            tr("Manga cache") to dirSize(java.io.File(context.cacheDir, "manga")),
+            tr("Manga translations") to dirSize(java.io.File(context.filesDir, "translations")),
+            tr("Images") to dirSize(java.io.File(context.filesDir, "images")),
+            tr("Original texts") to dirSize(java.io.File(context.filesDir, "imports")),
+            tr("Downloads") to dirSize(java.io.File(context.filesDir, "downloads")),
         )
     }
     val downloaded = items.filter { it.status == "COMPLETED" }
     val queue = items.filter { it.status != "COMPLETED" }
     val visible = if (tab == "Downloaded") downloaded else queue
     Column(modifier = Modifier.fillMaxSize()) {
-        SubScreenHeader("Downloads", onBack)
+        SubScreenHeader(tr("Downloads"), onBack)
         LazyColumn(
             contentPadding = PaddingValues(horizontal = KagiriDimens.PageMargin, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
-                Text("Device storage", color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                Text("Used: ${formatStorageSize(categories.sumOf { it.second })}", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                Text(tr("Device storage"), color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(tr("Used: %s").format(formatStorageSize(categories.sumOf { it.second })), color = colors.onSurfaceVariant, fontSize = 11.sp)
                 Spacer(Modifier.height(8.dp))
                 KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
                     Column {
@@ -1673,8 +2554,8 @@ fun DownloadsScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Manage download", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Page cache and cleanup", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                            Text(tr("Manage download"), color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(tr("Page cache and cleanup"), color = colors.onSurfaceVariant, fontSize = 11.sp)
                         }
                         Icon(KagiriIcons.ChevronRight, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                     }
@@ -1682,13 +2563,13 @@ fun DownloadsScreen(
                 Spacer(Modifier.height(10.dp))
                 KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), contentPadding = PaddingValues(4.dp)) {
                     Row(modifier = Modifier.fillMaxWidth()) {
-                        SegmentTab("Downloaded (${downloaded.size})", tab == "Downloaded", { tab = "Downloaded" }, Modifier.weight(1f))
-                        SegmentTab("Queue (${queue.size})", tab == "Queue", { tab = "Queue" }, Modifier.weight(1f))
+                        SegmentTab(tr("Downloaded (%s)").format(downloaded.size), tab == "Downloaded", { tab = "Downloaded" }, Modifier.weight(1f))
+                        SegmentTab(tr("Queue (%s)").format(queue.size), tab == "Queue", { tab = "Queue" }, Modifier.weight(1f))
                     }
                 }
                 if (downloaded.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
-                    FilterPill(label = "Clear completed", selected = false, onClick = onClearCompleted)
+                    FilterPill(label = tr("Clear completed"), selected = false, onClick = onClearCompleted)
                 }
             }
             if (visible.isEmpty()) {
@@ -1700,8 +2581,8 @@ fun DownloadsScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(KagiriIcons.Download, contentDescription = null, tint = colors.cyan, modifier = Modifier.size(36.dp))
-                            Text("Nothing downloaded yet.", color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Chapters you download will appear here.", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                            Text(tr("Nothing downloaded yet."), color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(tr("Chapters you download will appear here."), color = colors.onSurfaceVariant, fontSize = 12.sp)
                         }
                     }
                 }
@@ -1714,12 +2595,12 @@ fun DownloadsScreen(
                                 Text(item.bookTitle, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                 Text(item.chapterTitle, color = colors.onSurfaceVariant, fontSize = 12.sp)
                             }
-                            Icon(KagiriIcons.Trash, contentDescription = "Remove download", tint = colors.danger,
+                            Icon(KagiriIcons.Trash, contentDescription = tr("Remove download"), tint = colors.danger,
                                 modifier = Modifier.size(20.dp).clickable { onRemoveDownload(item.id) })
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(
-                                if (item.status == "COMPLETED") "Completed" else item.status,
+                                if (item.status == "COMPLETED") tr("Completed") else tr(item.status),
                                 color = if (item.status == "COMPLETED") colors.success else colors.cyan,
                                 fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                             )
@@ -1729,22 +2610,22 @@ fun DownloadsScreen(
                             Box(
                                 modifier = Modifier.fillMaxWidth(item.progressPercent.coerceIn(0, 100) / 100f).height(4.dp)
                                     .clip(CircleShape)
-                                    .background(Brush.horizontalGradient(listOf(colors.indigo, colors.cyan))),
+                                    .background(colors.solidInLight(Brush.horizontalGradient(listOf(colors.indigo, colors.cyan)))),
                             )
                         }
                         if (item.status != "COMPLETED") {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 when (item.status) {
                                     "PENDING", "DOWNLOADING" -> {
-                                        FilterPill("Pause", false) { onPauseDownload(item.id) }
-                                        FilterPill("Cancel", false) { onCancelDownload(item.id) }
+                                        FilterPill(tr("Pause"), false) { onPauseDownload(item.id) }
+                                        FilterPill(tr("Cancel"), false) { onCancelDownload(item.id) }
                                     }
                                     "PAUSED" -> {
-                                        FilterPill("Resume", true) { onResumeDownload(item.id) }
-                                        FilterPill("Cancel", false) { onCancelDownload(item.id) }
+                                        FilterPill(tr("Resume"), true) { onResumeDownload(item.id) }
+                                        FilterPill(tr("Cancel"), false) { onCancelDownload(item.id) }
                                     }
                                     "FAILED", "CANCELLED" -> {
-                                        FilterPill("Retry", true) { onRetryDownload(item.id) }
+                                        FilterPill(tr("Retry"), true) { onRetryDownload(item.id) }
                                     }
                                 }
                             }
@@ -1755,33 +2636,104 @@ fun DownloadsScreen(
         }
     }
     if (showCleanup) {
-        AlertDialog(
-            onDismissRequest = { showCleanup = false },
-            title = { Text("Manage download") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Manga page cache and cleanup", fontSize = 12.sp)
-                    listOf(
-                        Triple("Manga cache only", "Page cache; downloaded chapters stay", java.io.File(context.cacheDir, "manga")),
-                        Triple("Manga chapters", "Downloaded manga chapters and their cache", java.io.File(context.filesDir, "downloads")),
-                        Triple("Manga translations", "Translated manga pages; downloaded chapters stay", java.io.File(context.filesDir, "translations")),
-                        Triple("Novel texts", "Originals and translations", java.io.File(context.filesDir, "imports")),
-                    ).forEach { (label, desc, dir) ->
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                Text(desc, fontSize = 11.sp)
+        var pendingClean by remember { mutableStateOf<Triple<String, String, java.io.File>?>(null) }
+        val cleanupRows = listOf(
+            Triple(tr("Manga cache only"), tr("Page cache; downloaded chapters stay"), java.io.File(context.cacheDir, "manga")),
+            Triple(tr("Manga chapters"), tr("Downloaded manga chapters and their cache"), java.io.File(context.filesDir, "downloads")),
+            Triple(tr("Manga translations"), tr("Translated manga pages; downloaded chapters stay"), java.io.File(context.filesDir, "translations")),
+            Triple(tr("Novel texts"), tr("Originals and translations"), java.io.File(context.filesDir, "imports")),
+        )
+        val cleanupIcons = listOf(
+            KagiriIcons.Download,
+            KagiriIcons.BookOpen,
+            KagiriIcons.Globe,
+            KagiriIcons.FileText,
+        )
+        KagiriGlassBottomSheetOverlay(
+            onDismiss = { showCleanup = false },
+            bottomPadding = 16.dp,
+            cornerRadius = 26.dp,
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                val pending = pendingClean
+                if (pending == null) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(tr("Manage download"), color = colors.onSurface, fontFamily = KagiriDisplayFontFamily, fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold)
+                        Text(tr("Manga page cache and cleanup"), color = colors.onSurfaceVariant, fontSize = 12.5.sp, lineHeight = 17.sp)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(tr("Cleanup"), color = colors.cyan, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 2.dp))
+                        Column {
+                            cleanupRows.forEachIndexed { index, row ->
+                                if (index > 0) {
+                                    Box(Modifier.fillMaxWidth().height(0.75.dp).background(colors.onSurface.copy(alpha = 0.06f)))
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                        .clickable { pendingClean = row }
+                                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(6.dp))
+                                            .background(colors.primary.copy(alpha = 0.20f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(cleanupIcons[index], contentDescription = null, tint = colors.cyan, modifier = Modifier.size(16.dp))
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Text(row.first, color = colors.onSurface, fontSize = 14.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(row.second, color = colors.onSurfaceVariant, fontSize = 12.5.sp, lineHeight = 17.sp)
+                                    }
+                                    Text(tr("Clean"), color = colors.cyan, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Icon(KagiriIcons.ArrowRight, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                }
                             }
-                            TextButton(onClick = {
-                                dir.deleteRecursively()
-                                refreshTick++
-                            }) { Text("Clean") }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(40.dp).clip(CircleShape)
+                            .background(colors.onSurface.copy(alpha = 0.07f))
+                            .border(0.75.dp, colors.onSurface.copy(alpha = 0.20f), CircleShape)
+                            .clickable { showCleanup = false },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(tr("Close"), color = colors.onSurface, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(tr("Clean %s?").format(pending.first), color = colors.onSurface, fontFamily = KagiriDisplayFontFamily, fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold)
+                        Text(tr("%s. %s will be removed.").format(pending.second, formatStorageSize(dirSize(pending.third))), color = colors.onSurfaceVariant, fontSize = 12.5.sp, lineHeight = 17.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        KagiriSecondaryButton(tr("Cancel"), { pendingClean = null }, Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier.weight(1f).height(40.dp).clip(CircleShape)
+                                .background(colors.danger.copy(alpha = 0.18f))
+                                .border(0.75.dp, colors.danger.copy(alpha = 0.55f), CircleShape)
+                                .clickable {
+                                    pending.third.deleteRecursively()
+                                    pendingClean = null
+                                    refreshTick++
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(tr("Clean"), color = colors.danger, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { showCleanup = false }) { Text("Close") } },
-        )
+            }
+        }
     }
 }
 
@@ -1834,8 +2786,8 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     ProviderSectionTitle(
-                        title = "Sync behavior",
-                        subtitle = "Choose when reading progress is sent",
+                        title = tr("Sync behavior"),
+                        subtitle = tr("Choose when reading progress is sent"),
                     )
                     TranslationCard(contentPadding = PaddingValues(0.dp)) {
                         Column {
@@ -1846,14 +2798,14 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        "Update progress after reading",
+                                        tr("Update progress after reading"),
                                         color = colors.onSurface,
                                         fontSize = 15.sp,
                                         lineHeight = 20.sp,
                                         fontWeight = FontWeight.Medium,
                                     )
                                     Text(
-                                        "Automatically sync chapter when finished",
+                                        tr("Automatically sync chapter when finished"),
                                         color = colors.onSurfaceVariant,
                                         fontSize = 13.sp,
                                         lineHeight = 18.sp,
@@ -1885,7 +2837,7 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    "Update when marked read",
+                                    tr("Update when marked read"),
                                     color = colors.onSurface,
                                     fontSize = 15.sp,
                                     lineHeight = 20.sp,
@@ -1898,9 +2850,9 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                 ) {
                                     Text(
                                         when (markedRead) {
-                                            TrackerSyncModes.MarkedRead.ALWAYS -> "Always"
-                                            TrackerSyncModes.MarkedRead.ASK_FIRST -> "Ask first"
-                                            TrackerSyncModes.MarkedRead.NEVER -> "Never"
+                                            TrackerSyncModes.MarkedRead.ALWAYS -> tr("Always")
+                                            TrackerSyncModes.MarkedRead.ASK_FIRST -> tr("Ask first")
+                                            TrackerSyncModes.MarkedRead.NEVER -> tr("Never")
                                         },
                                         color = colors.cyan,
                                         fontSize = 14.sp,
@@ -1909,7 +2861,7 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                     )
                                     Icon(
                                         KagiriIcons.ChevronRight,
-                                        contentDescription = "Change update when marked read",
+                                        contentDescription = tr("Change update when marked read"),
                                         tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
                                         modifier = Modifier.size(16.dp),
                                     )
@@ -1940,7 +2892,7 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                "Connected",
+                                tr("Connected"),
                                 color = colors.onSurface,
                                 fontSize = 16.sp,
                                 lineHeight = 22.sp,
@@ -1955,7 +2907,7 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                     .padding(horizontal = 10.dp, vertical = 2.dp),
                             ) {
                                 Text(
-                                    "${connected.size} active",
+                                    tr("%s active").format(connected.size),
                                     color = emerald,
                                     fontSize = 11.5.sp,
                                     lineHeight = 16.sp,
@@ -2000,7 +2952,7 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                             )
                                             Text(
                                                 session?.username?.takeIf { it.isNotBlank() }
-                                                    ?: "Connected",
+                                                    ?: tr("Connected"),
                                                 color = colors.onSurfaceVariant,
                                                 fontSize = 13.sp,
                                                 lineHeight = 18.sp,
@@ -2041,9 +2993,7 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                                                 ) {
                                                                     Result.failure(
                                                                         IllegalStateException(
-                                                                            "${tracker.displayName} session " +
-                                                                                "could not be verified. " +
-                                                                                "Log in again.",
+                                                                            tr("%s session could not be verified. Log in again.").format(tracker.displayName),
                                                                         ),
                                                                     )
                                                                 } else {
@@ -2060,11 +3010,11 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                                         }
                                                         statusMessage = result.fold(
                                                             onSuccess = {
-                                                                "${tracker.displayName} session is active."
+                                                                tr("%s session is active.").format(tracker.displayName)
                                                             },
                                                             onFailure = {
                                                                 it.message
-                                                                    ?: "${tracker.displayName} sync failed."
+                                                                    ?: tr("%s sync failed.").format(tracker.displayName)
                                                             },
                                                         )
                                                         busyTracker = null
@@ -2075,7 +3025,7 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                         ) {
                                             Icon(
                                                 KagiriIcons.Refresh,
-                                                contentDescription = "Sync ${tracker.displayName}",
+                                                contentDescription = tr("Sync %s").format(tracker.displayName),
                                                 tint = colors.onSurfaceVariant,
                                                 modifier = Modifier.size(14.dp),
                                             )
@@ -2102,14 +3052,14 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                                         expandedTracker = null
                                                     }
                                                     statusMessage =
-                                                        "Disconnected from ${tracker.displayName}."
+                                                        tr("Disconnected from %s.").format(tracker.displayName)
                                                     refreshTick++
                                                 }
                                                 .padding(horizontal = 12.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
-                                                "Disconnect",
+                                                tr("Disconnect"),
                                                 color = errorColor,
                                                 fontSize = 12.5.sp,
                                                 lineHeight = 16.sp,
@@ -2126,8 +3076,8 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     ProviderSectionTitle(
-                        title = "Available trackers",
-                        subtitle = "${available.size} available",
+                        title = tr("Available trackers"),
+                        subtitle = tr("%s available").format(available.size),
                     )
                     TranslationCard(contentPadding = PaddingValues(0.dp)) {
                         Column {
@@ -2155,9 +3105,9 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                         )
                                         Text(
                                             if (session?.isExpired == true) {
-                                                "Session expired"
+                                                tr("Session expired")
                                             } else {
-                                                "Not connected"
+                                                tr("Not connected")
                                             },
                                             color = colors.onSurfaceVariant,
                                             fontSize = 12.5.sp,
@@ -2170,11 +3120,14 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                             .height(32.dp)
                                             .clip(RoundedCornerShape(999.dp))
                                             .background(
-                                                Brush.horizontalGradient(
-                                                    listOf(
-                                                        colors.cyan.copy(alpha = 0.2f),
-                                                        colors.indigo.copy(alpha = 0.25f),
+                                                colors.solidInLight(
+                                                    Brush.horizontalGradient(
+                                                        listOf(
+                                                            colors.cyan.copy(alpha = 0.2f),
+                                                            colors.indigo.copy(alpha = 0.25f),
+                                                        ),
                                                     ),
+                                                    colors.selectedNavBackground,
                                                 ),
                                             )
                                             .border(
@@ -2190,7 +3143,7 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
-                                            if (expanded) "Close" else "Log in",
+                                            if (expanded) tr("Close") else "Log in",
                                             color = colors.onSurface,
                                             fontSize = 12.5.sp,
                                             lineHeight = 16.sp,
@@ -2251,7 +3204,7 @@ private fun TrackerHeader(onBack: () -> Unit) {
         ) {
             Icon(
                 KagiriIcons.ArrowBack,
-                contentDescription = "Back",
+                contentDescription = tr("Back"),
                 tint = colors.onSurface,
                 modifier = Modifier.size(20.dp),
             )
@@ -2265,7 +3218,7 @@ private fun TrackerHeader(onBack: () -> Unit) {
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                "Sync reading progress automatically",
+                tr("Sync reading progress automatically"),
                 color = colors.onSurfaceVariant,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
@@ -2277,41 +3230,11 @@ private fun TrackerHeader(onBack: () -> Unit) {
 
 @Composable
 private fun TrackerSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    val colors = LocalKagiriColors.current
-    val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 22.dp else 2.dp,
-        label = "trackerSwitchThumb",
+    KagiriSwitch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        contentDescription = tr("Update progress after reading"),
     )
-    Box(
-        modifier = Modifier
-            .size(width = 48.dp, height = 28.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                if (checked) {
-                    Brush.horizontalGradient(listOf(colors.cyan, colors.indigo))
-                } else {
-                    Brush.horizontalGradient(
-                        listOf(
-                            colors.onSurface.copy(alpha = 0.15f),
-                            colors.onSurface.copy(alpha = 0.15f),
-                        ),
-                    )
-                },
-            )
-            .semantics {
-                role = Role.Switch
-                contentDescription = "Update progress after reading"
-            }
-            .clickable { onCheckedChange(!checked) },
-    ) {
-        Box(
-            modifier = Modifier
-                .offset(x = thumbOffset, y = 2.dp)
-                .size(24.dp)
-                .clip(CircleShape)
-                .background(Color(0xFFF5F7FF)),
-        )
-    }
 }
 
 @Composable
@@ -2473,7 +3396,7 @@ private fun TrackerLoginForm(
             TrackerTextField(
                 value = username,
                 onValueChange = { username = it },
-                label = if (tracker == TrackerId.KITSU) "Username or email" else "Username",
+                label = if (tracker == TrackerId.KITSU) tr("Username or email") else "Username",
                 keyboardType = if (tracker == TrackerId.KITSU) {
                     KeyboardType.Email
                 } else {
@@ -2483,7 +3406,7 @@ private fun TrackerLoginForm(
             TrackerTextField(
                 value = password,
                 onValueChange = { password = it },
-                label = "Password",
+                label = tr("Password"),
                 isPassword = true,
                 keyboardType = KeyboardType.Password,
             )
@@ -2494,7 +3417,7 @@ private fun TrackerLoginForm(
                         clientId = it
                         authStore.setUserClientId(tracker, it)
                     },
-                    label = "Client ID (optional)",
+                    label = tr("Client ID (optional)"),
                 )
                 TrackerTextField(
                     value = clientSecret,
@@ -2502,13 +3425,13 @@ private fun TrackerLoginForm(
                         clientSecret = it
                         authStore.setUserClientSecret(tracker, it)
                     },
-                    label = "Client secret (optional)",
+                    label = tr("Client secret (optional)"),
                     isPassword = true,
                     keyboardType = KeyboardType.Password,
                 )
             }
             KagiriPrimaryButton(
-                text = if (busy) "Logging in\u2026" else "Log in to ${tracker.displayName}",
+                text = if (busy) tr("Logging in\u2026") else tr("Log in to %s").format(tracker.displayName),
                 onClick = {
                     if (!busy) {
                         onBusyChange(true)
@@ -2523,13 +3446,13 @@ private fun TrackerLoginForm(
                                 onSuccess = { session ->
                                     password = ""
                                     onConnected(
-                                        "Connected to ${tracker.displayName}" +
+                                        tr("Connected to %s").format(tracker.displayName) +
                                             session.username.takeIf { it.isNotBlank() }
-                                                ?.let { " as $it" }.orEmpty() + ".",
+                                                ?.let { tr(" as %s").format(it) }.orEmpty() + ".",
                                     )
                                 },
                                 onFailure = {
-                                    onError(it.message ?: "${tracker.displayName} login failed.")
+                                    onError(it.message ?: tr("%s login failed.").format(tracker.displayName))
                                 },
                             )
                         }
@@ -2562,18 +3485,18 @@ private fun TrackerLoginForm(
                 )
             }
             KagiriPrimaryButton(
-                text = "Log in with ${tracker.displayName}",
+                text = tr("Log in with %s").format(tracker.displayName),
                 onClick = {
                     authStore.setUserClientId(tracker, clientId)
                     authStore.setUserClientSecret(tracker, clientSecret)
                     onError(null)
                     TrackerOAuth.buildAuthorizeUrl(authStore, tracker)
                         .onSuccess { url ->
-                            onStatus("Opening ${tracker.displayName} login\u2026")
+                            onStatus(tr("Opening %s login\u2026").format(tracker.displayName))
                             runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                             }.onFailure {
-                                onError("No browser available to open ${tracker.displayName} login.")
+                                onError(tr("No browser available to open %s login.").format(tracker.displayName))
                             }
                         }
                         .onFailure { onError(it.message) }
@@ -2586,15 +3509,15 @@ private fun TrackerLoginForm(
                 TrackerTextField(
                     value = accessToken,
                     onValueChange = { accessToken = it },
-                    label = "Access token",
+                    label = tr("Access token"),
                     isPassword = true,
                     keyboardType = KeyboardType.Password,
                 )
                 KagiriSecondaryButton(
-                    text = if (busy) "Logging in\u2026" else "Log in with access token",
+                    text = if (busy) tr("Logging in\u2026") else tr("Log in with access token"),
                     onClick = {
                         if (accessToken.isBlank()) {
-                            onError("Paste your ${tracker.displayName} access token.")
+                            onError(tr("Paste your %s access token.").format(tracker.displayName))
                         } else if (!busy) {
                             onBusyChange(true)
                             onError(null)
@@ -2608,14 +3531,14 @@ private fun TrackerLoginForm(
                                     onSuccess = { session ->
                                         accessToken = ""
                                         onConnected(
-                                            "Connected to ${tracker.displayName}" +
+                                            tr("Connected to %s").format(tracker.displayName) +
                                                 session.username.takeIf { it.isNotBlank() }
-                                                    ?.let { " as $it" }.orEmpty() + ".",
+                                                    ?.let { tr(" as %s").format(it) }.orEmpty() + ".",
                                         )
                                     },
                                     onFailure = {
                                         onError(
-                                            it.message ?: "${tracker.displayName} login failed.",
+                                            it.message ?: tr("%s login failed.").format(tracker.displayName),
                                         )
                                     },
                                 )
@@ -2668,12 +3591,7 @@ private fun SegmentTab(
     }
 }
 
-private fun providerGradient(colors: KagiriColors): Brush =
-    if (colors.isDark) {
-        Brush.horizontalGradient(listOf(colors.secondaryContainer, colors.primary))
-    } else {
-        Brush.horizontalGradient(listOf(colors.primary, colors.indigo))
-    }
+private fun providerGradient(colors: KagiriColors): Brush = colors.primaryActionBrush()
 
 @Composable
 private fun TranslationHeader(onBack: () -> Unit) {
@@ -2695,7 +3613,7 @@ private fun TranslationHeader(onBack: () -> Unit) {
         ) {
             Icon(
                 KagiriIcons.ArrowBack,
-                contentDescription = "Back",
+                contentDescription = tr("Back"),
                 tint = colors.onSurface,
                 modifier = Modifier.size(20.dp),
             )
@@ -2709,7 +3627,7 @@ private fun TranslationHeader(onBack: () -> Unit) {
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                "Providers, prompts and language pairs",
+                tr("Providers, prompts and language pairs"),
                 color = colors.onSurfaceVariant,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
@@ -2770,38 +3688,7 @@ private fun ProviderDivider(modifier: Modifier = Modifier) {
 
 @Composable
 private fun TranslationSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    val colors = LocalKagiriColors.current
-    val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 22.dp else 2.dp,
-        label = "translationSwitchThumb",
-    )
-    Box(
-        modifier = Modifier
-            .size(width = 48.dp, height = 28.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                if (checked) {
-                    providerGradient(colors)
-                } else {
-                    Brush.horizontalGradient(
-                        listOf(
-                            colors.onSurface.copy(alpha = 0.2f),
-                            colors.onSurface.copy(alpha = 0.2f),
-                        ),
-                    )
-                },
-            )
-            .semantics { role = Role.Switch }
-            .clickable { onCheckedChange(!checked) },
-    ) {
-        Box(
-            modifier = Modifier
-                .offset(x = thumbOffset, y = 2.dp)
-                .size(24.dp)
-                .clip(CircleShape)
-                .background(Color(0xFFF5F7FF)),
-        )
-    }
+    KagiriSwitch(checked = checked, onCheckedChange = onCheckedChange)
 }
 
 @Composable
@@ -2939,15 +3826,14 @@ private fun LimitTemplateDialog(
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        "Limit Template",
+                        tr("Limit Template"),
                         color = colors.onSurface,
                         fontSize = 17.sp,
                         lineHeight = 22.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "Select a preset to update Request timeout, Retry " +
-                            "attempts, Characters per request, and Parallel requests.",
+                        tr("Select a preset to update Request timeout, Retry attempts, Characters per request, and Parallel requests."),
                         color = colors.onSurfaceVariant,
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp,
@@ -2959,7 +3845,7 @@ private fun LimitTemplateDialog(
                 ) {
                     TranslationLimitTemplate.entries.forEach { template ->
                         FilterPill(
-                            label = template.label,
+                            label = tr(template.label),
                             selected = selected == template,
                             filledWhenSelected = true,
                             onClick = { selected = template },
@@ -2972,14 +3858,14 @@ private fun LimitTemplateDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TextButton(onClick = onClose) {
-                        Text("Cancel", color = colors.onSurfaceVariant)
+                        Text(tr("Cancel"), color = colors.onSurfaceVariant)
                     }
                     TextButton(
                         onClick = { selected?.let(onApply) },
                         enabled = selected != null,
                     ) {
                         Text(
-                            "APPLY",
+                            tr("APPLY"),
                             color = if (selected != null) {
                                 colors.cyan
                             } else {
@@ -3001,9 +3887,9 @@ private fun ReadingTranslationSegmented(
 ) {
     val colors = LocalKagiriColors.current
     val options = listOf(
-        "off" to "Off",
-        "translation_first" to "Translation first",
-        "original_first" to "Original first",
+        "off" to tr("Off"),
+        "translation_first" to tr("Translation first"),
+        "original_first" to tr("Original first"),
     )
     KagiriGlassSurface(
         modifier = Modifier.fillMaxWidth(),
@@ -3211,7 +4097,7 @@ private fun ProviderDropdown(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    selectedLabel,
+                    tr(selectedLabel),
                     color = colors.onSurface,
                     fontSize = 13.5.sp,
                     maxLines = 1,
@@ -3240,7 +4126,7 @@ private fun ProviderDropdown(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                optionLabel,
+                                tr(optionLabel),
                                 color = colors.onSurface,
                                 fontSize = 13.5.sp,
                             )
@@ -3249,7 +4135,7 @@ private fun ProviderDropdown(
                             {
                                 Icon(
                                     KagiriIcons.Check,
-                                    contentDescription = "Selected",
+                                    contentDescription = tr("Selected"),
                                     tint = colors.cyan,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -3278,7 +4164,7 @@ private fun ApiKeysField(
 ) {
     val colors = LocalKagiriColors.current
     var visible by remember { mutableStateOf(false) }
-    ProviderField(label = "API keys (one per line)", helper = helper) {
+    ProviderField(label = tr("API keys (one per line)"), helper = helper) {
         ProviderTextField(
             value = value,
             onValueChange = onValueChange,
@@ -3301,13 +4187,85 @@ private fun ApiKeysField(
                 ) {
                     Icon(
                         if (visible) KagiriIcons.Eye else KagiriIcons.EyeOff,
-                        contentDescription = if (visible) "Hide API keys" else "Show API keys",
+                        contentDescription = if (visible) tr("Hide API keys") else tr("Show API keys"),
                         tint = colors.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
                     )
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun DeepThinkingField(level: String, onSelect: (String) -> Unit) {
+    val colors = LocalKagiriColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                "Deep Thinking",
+                color = colors.onSurface,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                tr("Let the model think longer before translating. Slower and uses more tokens; only reasoning models support it."),
+                color = colors.onSurfaceVariant,
+                fontSize = 12.sp,
+                lineHeight = 19.5.sp,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(
+                "off" to tr("Off"),
+                "low" to tr("Low"),
+                "medium" to tr("Medium"),
+                "high" to tr("High"),
+            ).forEach { (value, label) ->
+                val selected = level.lowercase() == value
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (selected) {
+                                providerGradient(colors)
+                            } else {
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        colors.backgroundDeep.copy(alpha = 0.6f),
+                                        colors.backgroundDeep.copy(alpha = 0.6f),
+                                    ),
+                                )
+                            },
+                        )
+                        .border(
+                            1.dp,
+                            if (selected) {
+                                Color.Transparent
+                            } else {
+                                colors.onSurface.copy(alpha = 0.14f)
+                            },
+                            RoundedCornerShape(999.dp),
+                        )
+                        .clickable { onSelect(value) }
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        color = if (selected) Color(0xFFF5F7FF) else colors.onSurfaceVariant,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -3319,9 +4277,9 @@ private fun FallbackModelsField(
     val colors = LocalKagiriColors.current
     val filled = models.count { it.isNotBlank() }
     ProviderField(
-        label = "Fallback models",
+        label = tr("Fallback models"),
         trailingLabel = "$filled/5",
-        helper = "Optional. Tried in order if the primary model fails (up to 5 models).",
+        helper = tr("Optional. Tried in order if the primary model fails (up to 5 models)."),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             models.forEachIndexed { index, model ->
@@ -3334,7 +4292,7 @@ private fun FallbackModelsField(
                         onValueChange = { updated ->
                             onModelsChange(models.toMutableList().also { it[index] = updated })
                         },
-                        placeholder = "Fallback model",
+                        placeholder = tr("Fallback model"),
                         modifier = Modifier.weight(1f),
                     )
                     Box(
@@ -3348,7 +4306,7 @@ private fun FallbackModelsField(
                     ) {
                         Icon(
                             KagiriIcons.Close,
-                            contentDescription = "Remove fallback model",
+                            contentDescription = tr("Remove fallback model"),
                             tint = colors.onSurfaceVariant,
                             modifier = Modifier.size(16.dp),
                         )
@@ -3390,9 +4348,9 @@ providerGradient(colors),
                     }
                     Text(
                         if (models.isEmpty()) {
-                            "Add up to 5 fallback models..."
+                            tr("Add up to 5 fallback models...")
                         } else {
-                            "Add another fallback model..."
+                            tr("Add another fallback model...")
                         },
                         color = colors.onSurfaceVariant,
                         fontSize = 13.sp,
@@ -3460,16 +4418,16 @@ private fun TestProviderRow(
 
 private fun translationLanguageName(code: String): String =
     when (code.trim().lowercase()) {
-        "", "auto" -> "Auto detect"
-        "en" -> "English"
-        "id" -> "Indonesian"
-        "ja", "jp" -> "Japanese"
-        "ko" -> "Korean"
-        "zh" -> "Chinese"
-        "ar" -> "Arabic"
-        "es" -> "Spanish"
-        "fr" -> "French"
-        "ru" -> "Russian"
+        "", "auto" -> tr("Auto detect")
+        "en" -> tr("English")
+        "id" -> tr("Indonesian")
+        "ja", "jp" -> tr("Japanese")
+        "ko" -> tr("Korean")
+        "zh" -> tr("Chinese")
+        "ar" -> tr("Arabic")
+        "es" -> tr("Spanish")
+        "fr" -> tr("French")
+        "ru" -> tr("Russian")
         else -> code.trim().uppercase()
     }
 
@@ -3478,17 +4436,17 @@ private fun translationLanguageOptions(
     includeAuto: Boolean,
 ): List<Pair<String, String>> {
     val base = listOf(
-        "en" to "English",
-        "id" to "Indonesian",
-        "ja" to "Japanese",
-        "ko" to "Korean",
-        "zh" to "Chinese",
-        "ar" to "Arabic",
-        "es" to "Spanish",
-        "fr" to "French",
-        "ru" to "Russian",
+        "en" to tr("English"),
+        "id" to tr("Indonesian"),
+        "ja" to tr("Japanese"),
+        "ko" to tr("Korean"),
+        "zh" to tr("Chinese"),
+        "ar" to tr("Arabic"),
+        "es" to tr("Spanish"),
+        "fr" to tr("French"),
+        "ru" to tr("Russian"),
     )
-    val withAuto = if (includeAuto) listOf("auto" to "Auto detect") + base else base
+    val withAuto = if (includeAuto) listOf("auto" to tr("Auto detect")) + base else base
     val code = current.trim().lowercase()
     return if (code.isBlank() || withAuto.any { it.first == code }) {
         withAuto

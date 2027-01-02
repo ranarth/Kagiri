@@ -446,6 +446,17 @@ object KagiriIcons {
         }
     }
 
+    val Pause: ImageVector by lazy {
+        strokeIcon("Pause") {
+            stroke(this) {
+                moveTo(8f, 5f)
+                lineTo(8f, 19f)
+                moveTo(16f, 5f)
+                lineTo(16f, 19f)
+            }
+        }
+    }
+
     val Bookmark: ImageVector by lazy {
         strokeIcon("Bookmark") {
             stroke(this) {
@@ -593,6 +604,20 @@ object KagiriIcons {
             }
         }
     }
+    val Funnel: ImageVector by lazy {
+        strokeIcon("Funnel") {
+            stroke(this) {
+                moveTo(3.5f, 4.5f)
+                lineTo(20.5f, 4.5f)
+                lineTo(14.2f, 12.2f)
+                lineTo(14.2f, 19.5f)
+                lineTo(9.8f, 21f)
+                lineTo(9.8f, 12.2f)
+                close()
+            }
+        }
+    }
+
     val SlidersHorizontal: ImageVector by lazy {
         strokeIcon("SlidersHorizontal") {
             stroke(this) {

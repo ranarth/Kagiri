@@ -25,6 +25,7 @@ import ranarth.kagiri.data.KagiriRepository
 import ranarth.kagiri.data.db.ChapterEntity
 import ranarth.kagiri.data.db.ChapterUpdateEntity
 import ranarth.kagiri.data.db.KagiriDatabase
+import ranarth.kagiri.ui.KagiriLocale
 import java.util.concurrent.TimeUnit
 
 data class UpdatesCheckReport(
@@ -43,7 +44,7 @@ class UpdatesChecker(
 ) {
     private val appContext = context.applicationContext
 
-    suspend fun checkNow(): Result<UpdatesCheckReport> {
+    suspend fun checkNow(notify: Boolean = true): Result<UpdatesCheckReport> {
         val catalog = repository.fetchSourceCatalog().getOrElse { error ->
             return Result.failure(error)
         }
@@ -89,13 +90,15 @@ class UpdatesChecker(
                                 title = chapter.title,
                                 chapterNumber = chapter.number,
                                 volume = chapter.volume,
-                                releaseDate = chapter.releaseDate,
+                                releaseDate = chapter.releaseDate ?: old?.releaseDate,
                                 author = chapter.author,
                                 url = chapter.url,
                                 isRead = old?.isRead ?: false,
+                                isReadManually = old?.isReadManually ?: false,
                                 lastPageRead = old?.lastPageRead ?: 0,
                                 totalPages = old?.totalPages ?: 0,
                                 isDownloaded = old?.isDownloaded ?: false,
+                                sizeBytes = old?.sizeBytes,
                                 updatedAt = now,
                             )
                         },
@@ -134,7 +137,7 @@ class UpdatesChecker(
             newChapters = newTitles.size,
             newChapterTitles = newTitles,
         )
-        if (report.newChapters > 0 && settings.updatesNotify) {
+        if (notify && report.newChapters > 0 && settings.updatesNotify) {
             notifyNewChapters(report)
         }
         return Result.success(report)
@@ -154,18 +157,18 @@ class UpdatesChecker(
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
-                "Chapter updates",
+                KagiriLocale.tr("Chapter updates"),
                 NotificationManager.IMPORTANCE_DEFAULT,
             ),
         )
         val text = if (report.newChapters == 1) {
             report.newChapterTitles.first()
         } else {
-            "${report.newChapters} new chapters in your library"
+            KagiriLocale.tr("%s new chapters in your library").format(report.newChapters)
         }
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("New chapters available")
+            .setContentTitle(KagiriLocale.tr("New chapters available"))
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)

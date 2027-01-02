@@ -88,6 +88,11 @@ class BookDetailLogicTest {
             chapter(3),
         )
         assertEquals(2L, continueChapterFor(book(partial))?.dbId)
+        assertEquals(
+            2L,
+            continueChapterFor(book(partial, lastChapterId = 2L))?.dbId,
+        )
+        assertEquals(1, partial.count { it.isRead })
         val allRead = (1..3).map { chapter(it, isRead = true) }
         assertEquals(1L, continueChapterFor(book(allRead))?.dbId)
     }
