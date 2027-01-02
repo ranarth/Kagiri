@@ -33,18 +33,6 @@ jobs:
       - name: Assemble Kagiri Debug
         run: ./gradlew assembleKagiriDebug --no-daemon
 
-      - name: Record Roborazzi screenshots
-        run: ./gradlew :app:recordRoborazziLiteDebug --no-daemon
-
-      - name: Upload Kagiri screenshots
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: kagiri-screenshots
-          path: app/build/outputs/roborazzi
-          retention-days: 7
-          if-no-files-found: warn
-
       - name: Upload Kagiri Lite Debug APK
         uses: actions/upload-artifact@v7
         with:
