@@ -16,7 +16,6 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onRoot
@@ -159,6 +158,7 @@ class KagiriScreenshotTest {
             glossarySubtitle = "0 terms",
             networkSubtitle = "DNS over HTTPS · Cloudflare",
             storageSubtitle = "0 B",
+            backupSubtitle = "Auto backup is off",
             aboutSubtitle = "Version 0.1.0",
             onOpenAppearance = {},
             onOpenLibrarySettings = {},
@@ -170,6 +170,7 @@ class KagiriScreenshotTest {
             onOpenGlossary = {},
             onOpenNetwork = {},
             onOpenDataStorage = {},
+            onOpenBackup = {},
             onOpenAbout = {},
         )
     }

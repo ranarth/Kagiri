@@ -292,15 +292,15 @@ fun BookDetailScreen(
     var synopsisExpanded by remember { mutableStateOf(false) }
     var showGlossaryOverlay by remember { mutableStateOf(false) }
     var showTrackerOverlay by remember { mutableStateOf(false) }
-    var exportChoice by remember(bookId) {
+    var exportChoice by remember(book.dbId) {
         mutableStateOf<BookExportFormatUi?>(null)
     }
-    var exportJob by remember(bookId) { mutableStateOf<Job?>(null) }
-    var exportProgress by remember(bookId) {
+    var exportJob by remember(book.dbId) { mutableStateOf<Job?>(null) }
+    var exportProgress by remember(book.dbId) {
         mutableStateOf<Triple<Int, Int, String>?>(null)
     }
-    var exportMessage by remember(bookId) { mutableStateOf<String?>(null) }
-    var showMigration by remember(bookId) { mutableStateOf(false) }
+    var exportMessage by remember(book.dbId) { mutableStateOf<String?>(null) }
+    var showMigration by remember(book.dbId) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val downloadedCount = if (book.sourceId == "local") {
         book.chapters.size
@@ -308,6 +308,7 @@ fun BookDetailScreen(
         book.chapters.count { it.isDownloaded }
     }
     val cbzCount = if (book.isLightNovel) 0 else downloadedCount
+    val epubCount = downloadedCount
 
     fun startExport(format: BookExportFormatUi, destination: Uri?) {
         exportChoice = null
@@ -2075,11 +2076,11 @@ internal fun BookGlossaryOverlay(
     onDismiss: () -> Unit,
 ) {
     val colors = LocalKagiriColors.current
-    var tab by remember(book.dbId) { mutableStateOf("This book") }
-    var search by remember(book.dbId) { mutableStateOf("") }
-    var editing by remember(book.dbId) { mutableStateOf<GlossaryItemUi?>(null) }
-    var showForm by remember(book.dbId) { mutableStateOf(false) }
-    var formKey by remember(book.dbId) { mutableStateOf(0) }
+    var tab by remember(bookId) { mutableStateOf("This book") }
+    var search by remember(bookId) { mutableStateOf("") }
+    var editing by remember(bookId) { mutableStateOf<GlossaryItemUi?>(null) }
+    var showForm by remember(bookId) { mutableStateOf(false) }
+    var formKey by remember(bookId) { mutableStateOf(0) }
     val visibleItems = (if (tab == "This book") items else globalItems).filter {
         search.isBlank() ||
             it.sourceTerm.contains(search, ignoreCase = true) ||
@@ -2151,7 +2152,7 @@ internal fun BookGlossaryOverlay(
                             key = formKey,
                             item = editing,
                             bookId = editing?.bookId
-                                ?: book.dbId.takeIf { it != 0L },
+                                ?: bookId?.takeIf { it != 0L },
                             onSave = {
                                 onSaveTerm(it)
                                 showForm = false

@@ -70,6 +70,7 @@ import ranarth.kagiri.ui.theme.KagiriDimens
 import ranarth.kagiri.ui.theme.KagiriThemeMode
 import ranarth.kagiri.ui.LocalKagiriStrings
 import ranarth.kagiri.data.AutoBackupScheduler
+import ranarth.kagiri.data.BackupCategories
 import ranarth.kagiri.data.BackupSettingsStore
 import ranarth.kagiri.data.StorageBucket
 import ranarth.kagiri.data.StorageSnapshot

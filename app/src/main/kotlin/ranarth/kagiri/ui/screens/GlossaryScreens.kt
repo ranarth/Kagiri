@@ -340,12 +340,12 @@ fun GlossarySettingsScreen(
                                 Icon(
                                     KagiriIcons.Plus,
                                     contentDescription = null,
-                                    tint = colors.onPrimary,
+                                    tint = Color(0xFFF5F7FF),
                                     modifier = Modifier.size(14.dp),
                                 )
                                 Text(
                                     "Add global",
-                                    color = colors.onPrimary,
+                                    color = Color(0xFFF5F7FF),
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
@@ -821,7 +821,7 @@ internal fun GlossarySegment(
     ) {
         Text(
             label,
-            color = if (selected) colors.onPrimary else colors.onSurfaceVariant,
+            color = if (selected) Color(0xFFF5F7FF) else colors.onSurfaceVariant,
             fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
@@ -949,7 +949,7 @@ private fun GlossarySwitchRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.onPrimary,
+                checkedThumbColor = Color.White,
                 checkedTrackColor = colors.primary,
                 checkedBorderColor = colors.cyan.copy(alpha = 0.45f),
                 uncheckedThumbColor = colors.onSurfaceVariant,

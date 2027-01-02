@@ -124,7 +124,7 @@ class LibrarySemanticsTest {
                 repository.recordChapterOpened(bookId, chapters[2].id)
                 assertFalse(
                     repository.recordChapterProgress(
-                        bookId, chapters[2].id, position = 5, total = 10,
+                        bookId, chapters[2].id, position = 5, total = 10, completed = false,
                     ),
                 )
                 var book = repository.books.first().single { it.book.id == bookId }
@@ -137,7 +137,7 @@ class LibrarySemanticsTest {
 
                 assertTrue(
                     repository.recordChapterProgress(
-                        bookId, chapters[2].id, position = 10, total = 10,
+                        bookId, chapters[2].id, position = 10, total = 10, completed = true,
                     ),
                 )
                 database.translationCacheDao().upsertFinal(

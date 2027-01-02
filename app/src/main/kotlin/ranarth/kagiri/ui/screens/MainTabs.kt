@@ -2602,6 +2602,7 @@ fun FinderScreen(
             }
                 }
             }
+            }
         }
         }
     }
