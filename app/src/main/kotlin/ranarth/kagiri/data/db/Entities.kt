@@ -231,6 +231,7 @@ data class TrackerLinkEntity(
     val tracker: String,
     val remoteId: Long,
     val remoteTitle: String,
+    val remoteIdText: String = "",
     val status: String? = null,
     val score: Double? = null,
     val chaptersRead: Int? = null,

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -51,6 +52,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.setValue
@@ -73,11 +75,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ranarth.kagiri.BuildConfig
 import ranarth.kagiri.auth.TrackerAuthClient
-import ranarth.kagiri.auth.TrackerAuthKind
 import ranarth.kagiri.auth.TrackerAuthStore
 import ranarth.kagiri.auth.TrackerId
 import ranarth.kagiri.auth.TrackerOAuth
+import ranarth.kagiri.auth.TrackerSyncModes
+import ranarth.kagiri.auth.authMetadata
 import ranarth.kagiri.core.KagiriSettingsStore
+import ranarth.kagiri.core.translationPromptRowLabel
 import ranarth.kagiri.models.ModelInstallState
 import ranarth.kagiri.models.ModelManager
 import ranarth.kagiri.models.ModelManifest
@@ -629,6 +633,25 @@ fun TranslationSettingsScreen(
     var tuningJson by remember { mutableStateOf(settingsStore.translationTuningJson) }
     var mangaMode by remember { mutableStateOf(settingsStore.mangaTranslationMode) }
     var showDeleteVisionDialog by remember { mutableStateOf(false) }
+    var showPromptOverlay by remember { mutableStateOf(false) }
+    var promptRowLabel by remember {
+        mutableStateOf(
+            translationPromptRowLabel(
+                prompt = settingsStore.translationPrompt,
+                englishNames = settingsStore.promptEnglishNames,
+                selectedPresetId = settingsStore.selectedTranslationPromptPresetId,
+                presets = settingsStore.translationPromptPresets,
+            ),
+        )
+    }
+    fun refreshPromptRowLabel() {
+        promptRowLabel = translationPromptRowLabel(
+            prompt = settingsStore.translationPrompt,
+            englishNames = settingsStore.promptEnglishNames,
+            selectedPresetId = settingsStore.selectedTranslationPromptPresetId,
+            presets = settingsStore.translationPromptPresets,
+        )
+    }
     var testResult by remember { mutableStateOf<String?>(null) }
     var testError by remember { mutableStateOf<String?>(null) }
     var isTesting by remember { mutableStateOf(false) }
@@ -1257,25 +1280,63 @@ fun TranslationSettingsScreen(
                 }
                 "Setup" -> {
                     item {
-                        var prompt by remember { mutableStateOf(settingsStore.translationPrompt) }
-                        var englishNames by remember { mutableStateOf(settingsStore.promptEnglishNames) }
-                        KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Translation Prompt", color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                    FilterPill(label = "Reset", selected = false, onClick = { prompt = ""; settingsStore.translationPrompt = "" })
-                                }
-                                Text("The instruction sent with every batch of paragraphs. Placeholders: {source_language}, {target_language}", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                                OutlinedTextField(value = prompt, onValueChange = { prompt = it; settingsStore.translationPrompt = it },
-                                    placeholder = { Text("Default prompt", color = colors.onSurfaceVariant) }, minLines = 3, shape = RoundedCornerShape(14.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = colors.cyan, unfocusedBorderColor = colors.glassBorder, focusedTextColor = colors.onSurface, unfocusedTextColor = colors.onSurface),
-                                    modifier = Modifier.fillMaxWidth())
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("English language names in prompt", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                        Text("Use \"Chinese\" or \"Japanese\" instead of localized names", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(modifier = Modifier.padding(horizontal = 4.dp)) {
+                                Text(
+                                    "Translation prompt",
+                                    color = colors.onSurface,
+                                    fontSize = 15.5.sp,
+                                    lineHeight = 20.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    "Instructions for AI translation providers",
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            KagiriGlassSurface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(24.dp),
+                                contentPadding = PaddingValues(0.dp),
+                                borderWidth = 1.dp,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showPromptOverlay = true }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "Translation Prompt",
+                                        color = colors.onSurface,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            promptRowLabel,
+                                            color = colors.cyan,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 160.dp),
+                                        )
+                                        Icon(
+                                            KagiriIcons.ChevronRight,
+                                            contentDescription = "Open translation prompt",
+                                            tint = colors.cyan,
+                                            modifier = Modifier.size(16.dp),
+                                        )
                                     }
-                                    Switch(checked = englishNames, onCheckedChange = { englishNames = it; settingsStore.promptEnglishNames = it })
                                 }
                             }
                         }
@@ -1367,6 +1428,15 @@ fun TranslationSettingsScreen(
                 }
             }
         }
+    }
+
+    if (showPromptOverlay) {
+        TranslationPromptOverlay(
+            settingsStore = settingsStore,
+            onClose = { showPromptOverlay = false },
+            onApplied = { refreshPromptRowLabel() },
+            onPresetsChanged = { refreshPromptRowLabel() },
+        )
     }
 
     if (showDeleteVisionDialog) {
@@ -1577,6 +1647,8 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var busyTracker by remember { mutableStateOf<TrackerId?>(null) }
+    var expandedTracker by remember { mutableStateOf<TrackerId?>(null) }
+    var formError by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(context) {
         val activity = context as? androidx.activity.ComponentActivity
@@ -1593,219 +1665,826 @@ fun TrackerSettingsScreen(settingsStore: KagiriSettingsStore, onBack: () -> Unit
     val sessions = remember(refreshTick) {
         TrackerId.entries.associateWith { authStore.session(it) }
     }
-    val connectedCount = sessions.values.count { it != null }
+    val connected = TrackerId.entries.filter { tracker ->
+        sessions[tracker]?.let { !it.isExpired } == true
+    }
+    val available = TrackerId.entries.filter { it !in connected }
+    val afterReading = TrackerSyncModes.afterReadingEnabled(syncMode)
+    val markedRead = TrackerSyncModes.markedRead(syncMode)
+
+    fun updateSyncMode(after: Boolean, marked: TrackerSyncModes.MarkedRead) {
+        syncMode = TrackerSyncModes.encode(after, marked)
+        settingsStore.trackerSyncMode = syncMode
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        SubScreenHeader("Tracker", onBack)
+        TrackerHeader(onBack)
         LazyColumn(
-            contentPadding = PaddingValues(horizontal = KagiriDimens.PageMargin, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 40.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             item {
-                Text("Sync behavior", color = colors.cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Text("Choose when reading progress is sent", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                Spacer(Modifier.height(6.dp))
-                KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            "after_reading" to "Update progress after reading",
-                            "marked_read" to "Update when marked read",
-                            "always" to "Always",
-                        ).forEach { (value, label) ->
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ProviderSectionTitle(
+                        title = "Sync behavior",
+                        subtitle = "Choose when reading progress is sent",
+                    )
+                    TranslationCard(contentPadding = PaddingValues(0.dp)) {
+                        Column {
                             Row(
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                                    .background(if (syncMode == value) colors.secondaryContainer.copy(alpha = 0.65f) else Color.Transparent)
-                                    .border(0.75.dp, if (syncMode == value) colors.activeBorder else colors.glassBorder, RoundedCornerShape(14.dp))
-                                    .clickable { syncMode = value; settingsStore.trackerSyncMode = value }
-                                    .padding(horizontal = 12.dp, vertical = 11.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Text(label, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                if (syncMode == value) Icon(KagiriIcons.Check, contentDescription = "Selected", tint = colors.cyan, modifier = Modifier.size(18.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Update progress after reading",
+                                        color = colors.onSurface,
+                                        fontSize = 15.sp,
+                                        lineHeight = 20.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        "Automatically sync chapter when finished",
+                                        color = colors.onSurfaceVariant,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                                TrackerSwitch(
+                                    checked = afterReading,
+                                    onCheckedChange = { updateSyncMode(it, markedRead) },
+                                )
+                            }
+                            ProviderDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val next = when (markedRead) {
+                                            TrackerSyncModes.MarkedRead.ALWAYS ->
+                                                TrackerSyncModes.MarkedRead.ASK_FIRST
+                                            TrackerSyncModes.MarkedRead.ASK_FIRST ->
+                                                TrackerSyncModes.MarkedRead.NEVER
+                                            TrackerSyncModes.MarkedRead.NEVER ->
+                                                TrackerSyncModes.MarkedRead.ALWAYS
+                                        }
+                                        updateSyncMode(afterReading, next)
+                                    }
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    "Update when marked read",
+                                    color = colors.onSurface,
+                                    fontSize = 15.sp,
+                                    lineHeight = 20.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        when (markedRead) {
+                                            TrackerSyncModes.MarkedRead.ALWAYS -> "Always"
+                                            TrackerSyncModes.MarkedRead.ASK_FIRST -> "Ask first"
+                                            TrackerSyncModes.MarkedRead.NEVER -> "Never"
+                                        },
+                                        color = colors.cyan,
+                                        fontSize = 14.sp,
+                                        lineHeight = 20.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Icon(
+                                        KagiriIcons.ChevronRight,
+                                        contentDescription = "Change update when marked read",
+                                        tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
-                        Text(
-                            "Progress is sent for titles linked from Book Detail to MyAnimeList, AniList, or MangaUpdates.",
-                            color = colors.onSurfaceVariant,
-                            fontSize = 11.sp,
-                        )
+                    }
+                }
+            }
+            if (statusMessage != null) {
+                item {
+                    Text(
+                        statusMessage.orEmpty(),
+                        color = colors.cyan,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+            }
+            if (connected.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                "Connected",
+                                color = colors.onSurface,
+                                fontSize = 16.sp,
+                                lineHeight = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            val emerald = if (colors.isDark) Color(0xFF34D399) else Color(0xFF059669)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(emerald.copy(alpha = 0.15f))
+                                    .border(1.dp, emerald.copy(alpha = 0.3f), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 10.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    "${connected.size} active",
+                                    color = emerald,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                        connected.forEach { tracker ->
+                            val session = sessions[tracker]
+                            TranslationCard(contentPadding = PaddingValues(16.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    TrackerBadge(tracker)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            tracker.displayName,
+                                            color = colors.onSurface,
+                                            fontSize = 15.sp,
+                                            lineHeight = 20.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (colors.isDark) {
+                                                            Color(0xFF34D399)
+                                                        } else {
+                                                            Color(0xFF059669)
+                                                        },
+                                                    ),
+                                            )
+                                            Text(
+                                                session?.username?.takeIf { it.isNotBlank() }
+                                                    ?: "Connected",
+                                                color = colors.onSurfaceVariant,
+                                                fontSize = 13.sp,
+                                                lineHeight = 18.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.onSurface.copy(alpha = 0.06f))
+                                                .border(
+                                                    1.dp,
+                                                    colors.onSurface.copy(alpha = 0.12f),
+                                                    CircleShape,
+                                                )
+                                                .clickable(enabled = busyTracker == null && session != null) {
+                                                    if (session == null) return@clickable
+                                                    busyTracker = tracker
+                                                    scope.launch {
+                                                        val result = withContext(Dispatchers.IO) {
+                                                            val client = TrackerAuthClient(authStore)
+                                                            if (tracker.authMetadata.supportsRefresh ||
+                                                                tracker == TrackerId.HIKKA
+                                                            ) {
+                                                                client.refreshBlocking(tracker)
+                                                            } else {
+                                                                val identity =
+                                                                    client.fetchIdentityBlocking(session)
+                                                                if (identity.first.isBlank() &&
+                                                                    identity.second.isBlank()
+                                                                ) {
+                                                                    Result.failure(
+                                                                        IllegalStateException(
+                                                                            "${tracker.displayName} session " +
+                                                                                "could not be verified. " +
+                                                                                "Log in again.",
+                                                                        ),
+                                                                    )
+                                                                } else {
+                                                                    val updated = session.copy(
+                                                                        username = identity.first
+                                                                            .ifBlank { session.username },
+                                                                        remoteUserId = identity.second
+                                                                            .ifBlank { session.remoteUserId },
+                                                                    )
+                                                                    authStore.saveSession(updated)
+                                                                    Result.success(updated)
+                                                                }
+                                                            }
+                                                        }
+                                                        statusMessage = result.fold(
+                                                            onSuccess = {
+                                                                "${tracker.displayName} session is active."
+                                                            },
+                                                            onFailure = {
+                                                                it.message
+                                                                    ?: "${tracker.displayName} sync failed."
+                                                            },
+                                                        )
+                                                        busyTracker = null
+                                                        refreshTick++
+                                                    }
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                KagiriIcons.Refresh,
+                                                contentDescription = "Sync ${tracker.displayName}",
+                                                tint = colors.onSurfaceVariant,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                        val errorColor = if (colors.isDark) {
+                                            Color(0xFFFFB4AB)
+                                        } else {
+                                            colors.danger
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .height(32.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(colors.onSurface.copy(alpha = 0.04f))
+                                                .border(
+                                                    1.dp,
+                                                    errorColor.copy(alpha = 0.3f),
+                                                    RoundedCornerShape(999.dp),
+                                                )
+                                                .clickable {
+                                                    authStore.clearSession(tracker)
+                                                    authStore.lastAuthMessage = ""
+                                                    if (expandedTracker == tracker) {
+                                                        expandedTracker = null
+                                                    }
+                                                    statusMessage =
+                                                        "Disconnected from ${tracker.displayName}."
+                                                    refreshTick++
+                                                }
+                                                .padding(horizontal = 12.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                "Disconnect",
+                                                color = errorColor,
+                                                fontSize = 12.5.sp,
+                                                lineHeight = 16.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
             item {
-                Text("Available trackers", color = colors.cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "${TrackerId.entries.size} available \u00b7 $connectedCount connected",
-                    color = colors.onSurfaceVariant,
-                    fontSize = 11.sp,
-                )
-                if (statusMessage != null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(statusMessage.orEmpty(), color = colors.cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-            items(TrackerId.entries) { tracker ->
-                val session = sessions[tracker]
-                var clientId by remember(tracker, refreshTick) {
-                    mutableStateOf(authStore.userClientId(tracker))
-                }
-                var username by remember(tracker) { mutableStateOf("") }
-                var password by remember(tracker) { mutableStateOf("") }
-                var expanded by remember(tracker) { mutableStateOf(false) }
-                KagiriGlassSurface(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Box(
-                                modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(colors.primary.copy(alpha = 0.28f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(tracker.badge, color = colors.cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(tracker.displayName, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    when {
-                                        session == null && tracker.authKind == TrackerAuthKind.UNSUPPORTED ->
-                                            "Login not implemented yet"
-                                        session == null -> "Not connected"
-                                        session.isExpired -> "Session expired, log in again"
-                                        session.username.isNotBlank() -> "Connected as ${session.username}"
-                                        else -> "Connected"
-                                    },
-                                    color = colors.onSurfaceVariant,
-                                    fontSize = 11.sp,
-                                )
-                            }
-                            when {
-                                session != null && !session.isExpired -> FilterPill(label = "Log out", selected = false, onClick = {
-                                    authStore.clearSession(tracker)
-                                    authStore.lastAuthMessage = ""
-                                    statusMessage = "Disconnected from ${tracker.displayName}."
-                                    refreshTick++
-                                })
-                                tracker.authKind == TrackerAuthKind.UNSUPPORTED -> FilterPill(
-                                    label = "Log in",
-                                    selected = false,
-                                    onClick = {
-                                        statusMessage = "${tracker.displayName} login is not implemented yet."
-                                    },
-                                )
-                                else -> FilterPill(
-                                    label = if (expanded) "Close" else "Log in",
-                                    selected = expanded,
-                                    onClick = { expanded = !expanded },
-                                )
-                            }
-                        }
-                        if (expanded && (session == null || session.isExpired) && tracker.authKind != TrackerAuthKind.UNSUPPORTED) {
-                            when (tracker.authKind) {
-                                TrackerAuthKind.OAUTH_PKCE, TrackerAuthKind.OAUTH_IMPLICIT -> {
-                                    Text(
-                                        "Kagiri does not bundle a ${tracker.displayName} client ID. Create your own API client with redirect URI ${tracker.redirectUri}, then paste its client ID here.",
-                                        color = colors.onSurfaceVariant,
-                                        fontSize = 11.sp,
-                                    )
-                                    OutlinedTextField(
-                                        value = clientId,
-                                        onValueChange = { clientId = it; authStore.setUserClientId(tracker, it) },
-                                        label = { Text("Your ${tracker.displayName} client ID") },
-                                        placeholder = { Text("Client ID", color = colors.onSurfaceVariant) },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(14.dp),
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = colors.cyan,
-                                            unfocusedBorderColor = colors.glassBorder,
-                                            focusedTextColor = colors.onSurface,
-                                            unfocusedTextColor = colors.onSurface,
-                                        ),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    KagiriPrimaryButton(
-                                        text = "Log in with ${tracker.displayName}",
-                                        onClick = {
-                                            TrackerOAuth.buildAuthorizeUrl(authStore, tracker)
-                                                .onSuccess { url ->
-                                                    statusMessage = "Opening ${tracker.displayName} login\u2026"
-                                                    runCatching {
-                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                                    }.onFailure {
-                                                        statusMessage = "No browser available to open ${tracker.displayName} login."
-                                                    }
-                                                }
-                                                .onFailure { error ->
-                                                    statusMessage = error.message
-                                                }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        enabled = clientId.isNotBlank(),
-                                    )
-                                }
-                                TrackerAuthKind.CREDENTIALS -> {
-                                    Text(
-                                        "MangaUpdates uses your account username and password to create a session. Your password is sent only to MangaUpdates and is not stored.",
-                                        color = colors.onSurfaceVariant,
-                                        fontSize = 11.sp,
-                                    )
-                                    OutlinedTextField(
-                                        value = username,
-                                        onValueChange = { username = it },
-                                        label = { Text("MangaUpdates username") },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(14.dp),
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = colors.cyan,
-                                            unfocusedBorderColor = colors.glassBorder,
-                                            focusedTextColor = colors.onSurface,
-                                            unfocusedTextColor = colors.onSurface,
-                                        ),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    OutlinedTextField(
-                                        value = password,
-                                        onValueChange = { password = it },
-                                        label = { Text("MangaUpdates password") },
-                                        singleLine = true,
-                                        visualTransformation = PasswordVisualTransformation(),
-                                        shape = RoundedCornerShape(14.dp),
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = colors.cyan,
-                                            unfocusedBorderColor = colors.glassBorder,
-                                            focusedTextColor = colors.onSurface,
-                                            unfocusedTextColor = colors.onSurface,
-                                        ),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    KagiriPrimaryButton(
-                                        text = if (busyTracker == tracker) "Logging in\u2026" else "Log in to MangaUpdates",
-                                        onClick = {
-                                            if (busyTracker == null) {
-                                                busyTracker = tracker
-                                                scope.launch {
-                                                    val result = withContext(Dispatchers.IO) {
-                                                        TrackerAuthClient(authStore)
-                                                            .loginMangaUpdatesBlocking(username, password)
-                                                    }
-                                                    password = ""
-                                                    statusMessage = result.fold(
-                                                        onSuccess = { "Connected to MangaUpdates as ${it.username}." },
-                                                        onFailure = { it.message ?: "MangaUpdates login failed." },
-                                                    )
-                                                    busyTracker = null
-                                                    refreshTick++
-                                                }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ProviderSectionTitle(
+                        title = "Available trackers",
+                        subtitle = "${available.size} available",
+                    )
+                    TranslationCard(contentPadding = PaddingValues(0.dp)) {
+                        Column {
+                            available.forEachIndexed { index, tracker ->
+                                val session = sessions[tracker]
+                                val expanded = expandedTracker == tracker
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 64.dp)
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    TrackerBadge(tracker)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            tracker.displayName,
+                                            color = colors.onSurface,
+                                            fontSize = 15.sp,
+                                            lineHeight = 20.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            if (session?.isExpired == true) {
+                                                "Session expired"
+                                            } else {
+                                                "Not connected"
+                                            },
+                                            color = colors.onSurfaceVariant,
+                                            fontSize = 12.5.sp,
+                                            lineHeight = 17.sp,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .height(32.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(
+                                                Brush.horizontalGradient(
+                                                    listOf(
+                                                        colors.cyan.copy(alpha = 0.2f),
+                                                        colors.indigo.copy(alpha = 0.25f),
+                                                    ),
+                                                ),
+                                            )
+                                            .border(
+                                                1.dp,
+                                                colors.cyan.copy(alpha = 0.35f),
+                                                RoundedCornerShape(999.dp),
+                                            )
+                                            .clickable {
+                                                expandedTracker = if (expanded) null else tracker
+                                                formError = null
                                             }
+                                            .padding(horizontal = 14.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            if (expanded) "Close" else "Log in",
+                                            color = colors.onSurface,
+                                            fontSize = 12.5.sp,
+                                            lineHeight = 16.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                                if (expanded) {
+                                    TrackerLoginForm(
+                                        tracker = tracker,
+                                        authStore = authStore,
+                                        busy = busyTracker == tracker,
+                                        error = formError,
+                                        onBusyChange = { busy ->
+                                            busyTracker = if (busy) tracker else null
                                         },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        enabled = username.isNotBlank() && password.isNotBlank() && busyTracker == null,
+                                        onError = { formError = it },
+                                        onStatus = { statusMessage = it },
+                                        onConnected = { message ->
+                                            statusMessage = message
+                                            expandedTracker = null
+                                            formError = null
+                                            refreshTick++
+                                        },
                                     )
                                 }
-                                TrackerAuthKind.UNSUPPORTED -> Unit
+                                if (index < available.lastIndex) {
+                                    ProviderDivider(
+                                        modifier = Modifier.padding(start = 64.dp, end = 16.dp),
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TrackerHeader(onBack: () -> Unit) {
+    val colors = LocalKagiriColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(start = 10.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onBack),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                KagiriIcons.ArrowBack,
+                contentDescription = "Back",
+                tint = colors.onSurface,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Column {
+            Text(
+                "Tracker",
+                color = colors.onSurface,
+                fontSize = 24.sp,
+                lineHeight = 30.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                "Sync reading progress automatically",
+                color = colors.onSurfaceVariant,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrackerSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val colors = LocalKagiriColors.current
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 22.dp else 2.dp,
+        label = "trackerSwitchThumb",
+    )
+    Box(
+        modifier = Modifier
+            .size(width = 48.dp, height = 28.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (checked) {
+                    Brush.horizontalGradient(listOf(colors.cyan, colors.indigo))
+                } else {
+                    Brush.horizontalGradient(
+                        listOf(
+                            colors.onSurface.copy(alpha = 0.15f),
+                            colors.onSurface.copy(alpha = 0.15f),
+                        ),
+                    )
+                },
+            )
+            .semantics {
+                role = Role.Switch
+                contentDescription = "Update progress after reading"
+            }
+            .clickable { onCheckedChange(!checked) },
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset, y = 2.dp)
+                .size(24.dp)
+                .clip(CircleShape)
+                .background(Color(0xFFF5F7FF)),
+        )
+    }
+}
+
+@Composable
+private fun TrackerBadge(tracker: TrackerId) {
+    val colors = LocalKagiriColors.current
+    val tertiary = Color(0xFFFFB780)
+    val amber = Color(0xFFFBBF24)
+    val sky = Color(0xFF38BDF8)
+    val (background, border, textColor, fontSize) = when (tracker) {
+        TrackerId.MYANIMELIST -> TrackerBadgeStyle(
+            colors.primary.copy(alpha = 0.3f),
+            colors.primary.copy(alpha = 0.5f),
+            colors.onSurface,
+            12f,
+        )
+        TrackerId.MANGABAKA -> TrackerBadgeStyle(
+            colors.indigo.copy(alpha = 0.2f),
+            colors.indigo.copy(alpha = 0.3f),
+            if (colors.isDark) Color(0xFF2DD4BF) else Color(0xFF0F766E),
+            13f,
+        )
+        TrackerId.ANILIST -> TrackerBadgeStyle(
+            colors.cyan.copy(alpha = 0.2f),
+            colors.cyan.copy(alpha = 0.35f),
+            colors.cyan,
+            13f,
+        )
+        TrackerId.KITSU -> TrackerBadgeStyle(
+            tertiary.copy(alpha = 0.2f),
+            tertiary.copy(alpha = 0.35f),
+            if (colors.isDark) tertiary else Color(0xFFB45309),
+            14f,
+        )
+        TrackerId.MANGAUPDATES -> TrackerBadgeStyle(
+            amber.copy(alpha = 0.2f),
+            amber.copy(alpha = 0.35f),
+            if (colors.isDark) amber else Color(0xFFB45309),
+            13f,
+        )
+        TrackerId.SHIKIMORI -> TrackerBadgeStyle(
+            colors.onSurface.copy(alpha = 0.1f),
+            colors.onSurface.copy(alpha = 0.2f),
+            colors.onSurface,
+            13f,
+        )
+        TrackerId.BANGUMI -> TrackerBadgeStyle(
+            colors.indigo.copy(alpha = 0.25f),
+            colors.indigo.copy(alpha = 0.35f),
+            if (colors.isDark) Color(0xFFE6DEFF) else colors.indigo,
+            12.5f,
+        )
+        TrackerId.HIKKA -> TrackerBadgeStyle(
+            colors.primary.copy(alpha = 0.25f),
+            colors.indigo.copy(alpha = 0.4f),
+            if (colors.isDark) sky else Color(0xFF0369A1),
+            13f,
+        )
+        TrackerId.COMICK -> TrackerBadgeStyle(
+            sky.copy(alpha = 0.2f),
+            sky.copy(alpha = 0.35f),
+            if (colors.isDark) sky else Color(0xFF0369A1),
+            13f,
+        )
+    }
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(background)
+            .border(1.dp, border, RoundedCornerShape(12.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            tracker.badge,
+            color = textColor,
+            fontSize = fontSize.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.2).sp,
+        )
+    }
+}
+
+private data class TrackerBadgeStyle(
+    val background: Color,
+    val border: Color,
+    val textColor: Color,
+    val fontSize: Float,
+)
+
+@Composable
+private fun TrackerTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    isPassword: Boolean = false,
+    keyboardType: KeyboardType = KeyboardType.Text,
+) {
+    val colors = LocalKagiriColors.current
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        singleLine = true,
+        visualTransformation = if (isPassword) {
+            PasswordVisualTransformation()
+        } else {
+            VisualTransformation.None
+        },
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        shape = RoundedCornerShape(14.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = colors.cyan,
+            unfocusedBorderColor = colors.glassBorder,
+            focusedTextColor = colors.onSurface,
+            unfocusedTextColor = colors.onSurface,
+            focusedLabelColor = colors.cyan,
+            unfocusedLabelColor = colors.onSurfaceVariant,
+            cursorColor = colors.cyan,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun TrackerLoginForm(
+    tracker: TrackerId,
+    authStore: TrackerAuthStore,
+    busy: Boolean,
+    error: String?,
+    onBusyChange: (Boolean) -> Unit,
+    onError: (String?) -> Unit,
+    onStatus: (String) -> Unit,
+    onConnected: (String) -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val metadata = tracker.authMetadata
+    var clientId by remember(tracker) { mutableStateOf(authStore.userClientId(tracker)) }
+    var clientSecret by remember(tracker) { mutableStateOf(authStore.userClientSecret(tracker)) }
+    var accessToken by remember(tracker) { mutableStateOf("") }
+    var username by remember(tracker) { mutableStateOf("") }
+    var password by remember(tracker) { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (metadata.setupHint.isNotBlank()) {
+            Text(
+                metadata.setupHint,
+                color = colors.onSurfaceVariant,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+            )
+        }
+        if (metadata.needsUsernamePassword) {
+            TrackerTextField(
+                value = username,
+                onValueChange = { username = it },
+                label = if (tracker == TrackerId.KITSU) "Username or email" else "Username",
+                keyboardType = if (tracker == TrackerId.KITSU) {
+                    KeyboardType.Email
+                } else {
+                    KeyboardType.Text
+                },
+            )
+            TrackerTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = "Password",
+                isPassword = true,
+                keyboardType = KeyboardType.Password,
+            )
+            if (tracker == TrackerId.KITSU) {
+                TrackerTextField(
+                    value = clientId,
+                    onValueChange = {
+                        clientId = it
+                        authStore.setUserClientId(tracker, it)
+                    },
+                    label = "Client ID (optional)",
+                )
+                TrackerTextField(
+                    value = clientSecret,
+                    onValueChange = {
+                        clientSecret = it
+                        authStore.setUserClientSecret(tracker, it)
+                    },
+                    label = "Client secret (optional)",
+                    isPassword = true,
+                    keyboardType = KeyboardType.Password,
+                )
+            }
+            KagiriPrimaryButton(
+                text = if (busy) "Logging in\u2026" else "Log in to ${tracker.displayName}",
+                onClick = {
+                    if (!busy) {
+                        onBusyChange(true)
+                        onError(null)
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                TrackerAuthClient(authStore)
+                                    .loginCredentialsBlocking(tracker, username, password)
+                            }
+                            onBusyChange(false)
+                            result.fold(
+                                onSuccess = { session ->
+                                    password = ""
+                                    onConnected(
+                                        "Connected to ${tracker.displayName}" +
+                                            session.username.takeIf { it.isNotBlank() }
+                                                ?.let { " as $it" }.orEmpty() + ".",
+                                    )
+                                },
+                                onFailure = {
+                                    onError(it.message ?: "${tracker.displayName} login failed.")
+                                },
+                            )
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = username.isNotBlank() && password.isNotBlank() && !busy,
+            )
+        } else {
+            if (metadata.needsClientId) {
+                TrackerTextField(
+                    value = clientId,
+                    onValueChange = {
+                        clientId = it
+                        authStore.setUserClientId(tracker, it)
+                    },
+                    label = "Client ID",
+                )
+            }
+            if (metadata.needsClientSecret) {
+                TrackerTextField(
+                    value = clientSecret,
+                    onValueChange = {
+                        clientSecret = it
+                        authStore.setUserClientSecret(tracker, it)
+                    },
+                    label = "Client secret",
+                    isPassword = true,
+                    keyboardType = KeyboardType.Password,
+                )
+            }
+            KagiriPrimaryButton(
+                text = "Log in with ${tracker.displayName}",
+                onClick = {
+                    authStore.setUserClientId(tracker, clientId)
+                    authStore.setUserClientSecret(tracker, clientSecret)
+                    onError(null)
+                    TrackerOAuth.buildAuthorizeUrl(authStore, tracker)
+                        .onSuccess { url ->
+                            onStatus("Opening ${tracker.displayName} login\u2026")
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }.onFailure {
+                                onError("No browser available to open ${tracker.displayName} login.")
+                            }
+                        }
+                        .onFailure { onError(it.message) }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = clientId.isNotBlank() &&
+                    (!metadata.needsClientSecret || clientSecret.isNotBlank()) && !busy,
+            )
+            if (metadata.needsAccessToken) {
+                TrackerTextField(
+                    value = accessToken,
+                    onValueChange = { accessToken = it },
+                    label = "Access token",
+                    isPassword = true,
+                    keyboardType = KeyboardType.Password,
+                )
+                KagiriSecondaryButton(
+                    text = if (busy) "Logging in\u2026" else "Log in with access token",
+                    onClick = {
+                        if (accessToken.isBlank()) {
+                            onError("Paste your ${tracker.displayName} access token.")
+                        } else if (!busy) {
+                            onBusyChange(true)
+                            onError(null)
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    TrackerAuthClient(authStore)
+                                        .loginWithTokenBlocking(tracker, accessToken)
+                                }
+                                onBusyChange(false)
+                                result.fold(
+                                    onSuccess = { session ->
+                                        accessToken = ""
+                                        onConnected(
+                                            "Connected to ${tracker.displayName}" +
+                                                session.username.takeIf { it.isNotBlank() }
+                                                    ?.let { " as $it" }.orEmpty() + ".",
+                                        )
+                                    },
+                                    onFailure = {
+                                        onError(
+                                            it.message ?: "${tracker.displayName} login failed.",
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        if (error != null) {
+            Text(
+                error,
+                color = if (colors.isDark) Color(0xFFFFB4AB) else colors.danger,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+            )
         }
     }
 }

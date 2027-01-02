@@ -34,14 +34,14 @@ enum class TrackerId(
     val authKind: TrackerAuthKind,
 ) {
     MYANIMELIST("myanimelist", "MAL", "MyAnimeList", TrackerAuthKind.OAUTH_PKCE),
-    MANGABAKA("mangabaka", "MB", "MangaBaka", TrackerAuthKind.UNSUPPORTED),
+    MANGABAKA("mangabaka", "MB", "MangaBaka", TrackerAuthKind.OAUTH_PKCE),
     ANILIST("anilist", "AL", "AniList", TrackerAuthKind.OAUTH_IMPLICIT),
-    KITSU("kitsu", "K", "Kitsu", TrackerAuthKind.UNSUPPORTED),
+    KITSU("kitsu", "K", "Kitsu", TrackerAuthKind.CREDENTIALS),
     MANGAUPDATES("mangaupdates", "MU", "MangaUpdates", TrackerAuthKind.CREDENTIALS),
-    SHIKIMORI("shikimori", "SH", "Shikimori", TrackerAuthKind.UNSUPPORTED),
-    BANGUMI("bangumi", "BGM", "Bangumi", TrackerAuthKind.UNSUPPORTED),
-    HIKKA("hikka", "HK", "Hikka", TrackerAuthKind.UNSUPPORTED),
-    COMICK("comick", "CK", "Comick", TrackerAuthKind.UNSUPPORTED),
+    SHIKIMORI("shikimori", "SH", "Shikimori", TrackerAuthKind.OAUTH_PKCE),
+    BANGUMI("bangumi", "BGM", "Bangumi", TrackerAuthKind.OAUTH_PKCE),
+    HIKKA("hikka", "HK", "Hikka", TrackerAuthKind.OAUTH_PKCE),
+    COMICK("comick", "CK", "Comick", TrackerAuthKind.OAUTH_PKCE),
     ;
 
     val redirectUri: String get() = "kagiri://auth/$slug"
@@ -57,6 +57,7 @@ data class TrackerSession(
     val refreshToken: String = "",
     val expiresAtEpochMs: Long = 0L,
     val username: String = "",
+    val remoteUserId: String = "",
 ) {
     val isExpired: Boolean
         get() = expiresAtEpochMs > 0L && System.currentTimeMillis() >= expiresAtEpochMs
@@ -73,6 +74,13 @@ class TrackerAuthStore(context: Context) {
         prefs.edit().putString("${tracker.slug}_client_id", clientId.trim()).apply()
     }
 
+    fun userClientSecret(tracker: TrackerId): String =
+        prefs.getString("${tracker.slug}_client_secret", "") ?: ""
+
+    fun setUserClientSecret(tracker: TrackerId, clientSecret: String) {
+        prefs.edit().putString("${tracker.slug}_client_secret", clientSecret.trim()).apply()
+    }
+
     fun session(tracker: TrackerId): TrackerSession? {
         val token = prefs.getString("${tracker.slug}_access_token", "") ?: ""
         if (token.isBlank()) return null
@@ -82,6 +90,7 @@ class TrackerAuthStore(context: Context) {
             refreshToken = prefs.getString("${tracker.slug}_refresh_token", "") ?: "",
             expiresAtEpochMs = prefs.getLong("${tracker.slug}_expires_at", 0L),
             username = prefs.getString("${tracker.slug}_username", "") ?: "",
+            remoteUserId = prefs.getString("${tracker.slug}_remote_user_id", "") ?: "",
         )
     }
 
@@ -92,6 +101,7 @@ class TrackerAuthStore(context: Context) {
             .putString("${slug}_refresh_token", session.refreshToken)
             .putLong("${slug}_expires_at", session.expiresAtEpochMs)
             .putString("${slug}_username", session.username)
+            .putString("${slug}_remote_user_id", session.remoteUserId)
             .apply()
     }
 
@@ -102,6 +112,7 @@ class TrackerAuthStore(context: Context) {
             .remove("${slug}_refresh_token")
             .remove("${slug}_expires_at")
             .remove("${slug}_username")
+            .remove("${slug}_remote_user_id")
             .remove("${slug}_pending_state")
             .remove("${slug}_pending_verifier")
             .apply()
@@ -160,40 +171,103 @@ sealed interface TrackerCallback {
 
 object TrackerOAuth {
     fun buildAuthorizeUrl(store: TrackerAuthStore, tracker: TrackerId): Result<String> {
+        if (tracker.authKind == TrackerAuthKind.CREDENTIALS ||
+            tracker.authKind == TrackerAuthKind.UNSUPPORTED
+        ) {
+            return Result.failure(
+                IllegalStateException(
+                    "${tracker.displayName} uses username and password login, not a browser redirect.",
+                ),
+            )
+        }
         val clientId = store.userClientId(tracker)
         if (clientId.isBlank()) {
             return Result.failure(
                 IllegalStateException("Add your own ${tracker.displayName} client ID first. Kagiri does not bundle one."),
             )
         }
+        if (tracker.authMetadata.needsClientSecret && store.userClientSecret(tracker).isBlank()) {
+            return Result.failure(
+                IllegalStateException(
+                    "Add your own ${tracker.displayName} client secret first. Kagiri does not bundle one.",
+                ),
+            )
+        }
         val state = TrackerPkce.newState()
-        return when (tracker) {
+        fun pkceUrl(base: String, scope: String?, extra: Map<String, String> = emptyMap()): String {
+            val verifier = TrackerPkce.newCodeVerifier()
+            store.savePending(tracker, state, verifier)
+            val builder = Uri.parse(base).buildUpon()
+                .appendQueryParameter("response_type", "code")
+                .appendQueryParameter("client_id", clientId)
+                .appendQueryParameter("redirect_uri", tracker.redirectUri)
+                .appendQueryParameter("state", state)
+                .appendQueryParameter("code_challenge", TrackerPkce.s256Challenge(verifier))
+                .appendQueryParameter("code_challenge_method", "S256")
+            scope?.let { builder.appendQueryParameter("scope", it) }
+            extra.forEach { (key, value) -> builder.appendQueryParameter(key, value) }
+            return builder.build().toString()
+        }
+        val url = when (tracker) {
             TrackerId.MYANIMELIST -> {
                 val verifier = TrackerPkce.newCodeVerifier()
                 store.savePending(tracker, state, verifier)
-                val url = Uri.parse("https://myanimelist.net/v1/oauth2/authorize").buildUpon()
+                Uri.parse("https://myanimelist.net/v1/oauth2/authorize").buildUpon()
                     .appendQueryParameter("response_type", "code")
                     .appendQueryParameter("client_id", clientId)
                     .appendQueryParameter("redirect_uri", tracker.redirectUri)
                     .appendQueryParameter("code_challenge", verifier)
                     .appendQueryParameter("code_challenge_method", "plain")
                     .appendQueryParameter("state", state)
-                    .build()
-                Result.success(url.toString())
+                    .build().toString()
             }
             TrackerId.ANILIST -> {
                 store.savePending(tracker, state, "")
-                val url = Uri.parse("https://anilist.co/api/v2/oauth/authorize").buildUpon()
+                Uri.parse("https://anilist.co/api/v2/oauth/authorize").buildUpon()
                     .appendQueryParameter("client_id", clientId)
                     .appendQueryParameter("redirect_uri", tracker.redirectUri)
                     .appendQueryParameter("response_type", "token")
-                    .build()
-                Result.success(url.toString())
+                    .build().toString()
             }
-            else -> Result.failure(
-                IllegalStateException("${tracker.displayName} login is not implemented yet."),
+            TrackerId.MANGABAKA -> pkceUrl(
+                "https://mangabaka.org/auth/oauth2/authorize",
+                "openid profile library.read library.write offline_access",
+            )
+            TrackerId.SHIKIMORI -> pkceUrl(
+                "https://shiki-mori.com/oauth/authorize",
+                "user_rates",
+            )
+            TrackerId.COMICK -> pkceUrl(
+                "https://comick.dev/api/auth/oauth2/authorize",
+                "library:read library:write offline_access",
+                mapOf("resource" to "https://api.comick.dev/integrations/v1"),
+            )
+            TrackerId.BANGUMI -> {
+                store.savePending(tracker, state, "")
+                Uri.parse("https://bgm.tv/oauth/authorize").buildUpon()
+                    .appendQueryParameter("client_id", clientId)
+                    .appendQueryParameter("response_type", "code")
+                    .appendQueryParameter("redirect_uri", tracker.redirectUri)
+                    .appendQueryParameter("state", state)
+                    .build().toString()
+            }
+            TrackerId.HIKKA -> {
+                store.savePending(tracker, state, "")
+                Uri.parse("https://hikka.io/oauth").buildUpon()
+                    .appendQueryParameter("reference", clientId)
+                    .appendQueryParameter(
+                        "scope",
+                        "read:user-details,read:readlist,update:readlist",
+                    )
+                    .build().toString()
+            }
+            TrackerId.KITSU, TrackerId.MANGAUPDATES -> return Result.failure(
+                IllegalStateException(
+                    "${tracker.displayName} uses username and password login, not a browser redirect.",
+                ),
             )
         }
+        return Result.success(url)
     }
 
     fun parseCallback(uri: Uri?): TrackerCallback {
@@ -205,7 +279,12 @@ object TrackerOAuth {
         val error = uri.getQueryParameter("error")
             ?: fragmentParams(uri)["error"]
         if (!error.isNullOrBlank()) {
-            return TrackerCallback.Failure(tracker, "${tracker.displayName} login failed: $error")
+            val description = uri.getQueryParameter("error_description")
+                ?: fragmentParams(uri)["error_description"]
+            return TrackerCallback.Failure(
+                tracker,
+                "${tracker.displayName} login failed: ${description?.takeIf { it.isNotBlank() } ?: error}",
+            )
         }
         val fragment = fragmentParams(uri)
         val implicitToken = fragment["access_token"]
@@ -215,6 +294,12 @@ object TrackerOAuth {
                 accessToken = implicitToken,
                 expiresInSeconds = fragment["expires_in"]?.toLongOrNull() ?: 0L,
             )
+        }
+        if (tracker == TrackerId.HIKKA) {
+            val reference = uri.getQueryParameter("reference")
+            if (!reference.isNullOrBlank()) {
+                return TrackerCallback.AuthorizationCode(tracker, reference, "")
+            }
         }
         val code = uri.getQueryParameter("code")
         if (!code.isNullOrBlank()) {
@@ -254,7 +339,7 @@ class TrackerAuthClient(
                         0L
                     },
                 )
-                val named = session.copy(username = fetchUsernameBlocking(session))
+                val named = namedSession(session)
                 store.saveSession(named)
                 Result.success(named)
             }
@@ -262,55 +347,252 @@ class TrackerAuthClient(
         }
     }
 
+    private fun namedSession(session: TrackerSession): TrackerSession {
+        val identity = fetchIdentityBlocking(session)
+        return session.copy(
+            username = identity.first.ifBlank { session.username },
+            remoteUserId = identity.second.ifBlank { session.remoteUserId },
+        )
+    }
+
     private fun exchangeCodeBlocking(callback: TrackerCallback.AuthorizationCode): Result<TrackerSession> {
         val tracker = callback.tracker
-        if (tracker != TrackerId.MYANIMELIST) {
-            return Result.failure(IOException("${tracker.displayName} code exchange is not implemented yet."))
-        }
         val expectedState = store.pendingState(tracker)
-        if (expectedState.isNotBlank() && expectedState != callback.state) {
+        if (expectedState.isNotBlank() && callback.state.isNotBlank() &&
+            expectedState != callback.state
+        ) {
             store.clearPending(tracker)
-            return Result.failure(IOException("MyAnimeList login state mismatch. Try logging in again."))
+            return Result.failure(
+                IOException("${tracker.displayName} login state mismatch. Try logging in again."),
+            )
         }
         val clientId = store.userClientId(tracker)
+        val clientSecret = store.userClientSecret(tracker)
         val verifier = store.pendingVerifier(tracker)
-        if (clientId.isBlank() || verifier.isBlank()) {
+        if (clientId.isBlank()) {
             store.clearPending(tracker)
-            return Result.failure(IOException("MyAnimeList login session expired. Try logging in again."))
+            return Result.failure(
+                IOException("${tracker.displayName} login session expired. Try logging in again."),
+            )
         }
-        val body = FormBody.Builder()
-            .add("client_id", clientId)
-            .add("grant_type", "authorization_code")
-            .add("code", callback.code)
-            .add("code_verifier", verifier)
-            .add("redirect_uri", tracker.redirectUri)
-            .build()
-        val result = postFormForSession("https://myanimelist.net/v1/oauth2/token", body, tracker)
+        if (tracker.authMetadata.needsClientSecret && clientSecret.isBlank()) {
+            store.clearPending(tracker)
+            return Result.failure(
+                IOException("Add your own ${tracker.displayName} client secret first."),
+            )
+        }
+        val result: Result<TrackerSession> = when (tracker) {
+            TrackerId.HIKKA -> exchangeHikka(callback.code, clientSecret)
+            TrackerId.MYANIMELIST, TrackerId.MANGABAKA, TrackerId.SHIKIMORI,
+            TrackerId.COMICK, TrackerId.BANGUMI -> {
+                val (url, form) = tokenForm(
+                    tracker = tracker,
+                    grantType = "authorization_code",
+                    clientId = clientId,
+                    clientSecret = clientSecret,
+                    code = callback.code,
+                    codeVerifier = verifier,
+                    refreshToken = null,
+                )
+                postFormForSession(url, form, tracker)
+            }
+            else -> Result.failure(
+                IOException("${tracker.displayName} code exchange is not available."),
+            )
+        }
         store.clearPending(tracker)
         return result.map { session ->
-            val named = session.copy(username = fetchUsernameBlocking(session))
+            val named = namedSession(session)
             store.saveSession(named)
             named
         }
     }
 
+    private fun exchangeHikka(requestReference: String, clientSecret: String): Result<TrackerSession> =
+        runCatching {
+            val payload = JSONObject()
+                .put("request_reference", requestReference)
+                .put("client_secret", clientSecret)
+            val request = Request.Builder()
+                .url("https://api.hikka.io/auth/token")
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IOException("Hikka token request failed: HTTP ${response.code}")
+                }
+                val root = JSONObject(text)
+                val secret = root.optString("secret")
+                if (secret.isBlank()) throw IOException("Hikka token response had no secret.")
+                val expiration = root.optLong("expiration", 0L)
+                TrackerSession(
+                    tracker = TrackerId.HIKKA,
+                    accessToken = secret,
+                    expiresAtEpochMs = if (expiration > 0L) expiration * 1000L else 0L,
+                )
+            }
+        }
+
+    private fun tokenForm(
+        tracker: TrackerId,
+        grantType: String,
+        clientId: String,
+        clientSecret: String,
+        code: String?,
+        codeVerifier: String,
+        refreshToken: String?,
+    ): Pair<String, FormBody> {
+        val form = FormBody.Builder()
+            .add("grant_type", grantType)
+            .add("client_id", clientId)
+        val url = when (tracker) {
+            TrackerId.MYANIMELIST -> "https://myanimelist.net/v1/oauth2/token"
+            TrackerId.MANGABAKA -> "https://mangabaka.org/auth/oauth2/token"
+            TrackerId.SHIKIMORI -> "https://shiki-mori.com/oauth/token"
+            TrackerId.COMICK -> "https://comick.dev/api/auth/oauth2/token"
+            TrackerId.BANGUMI -> "https://bgm.tv/oauth/access_token"
+            TrackerId.KITSU -> "https://kitsu.io/api/oauth/token"
+            else -> ""
+        }
+        if (tracker == TrackerId.BANGUMI && clientSecret.isNotBlank()) {
+            form.add("client_secret", clientSecret)
+        }
+        if (tracker == TrackerId.KITSU && clientSecret.isNotBlank()) {
+            form.add("client_secret", clientSecret)
+        }
+        code?.let { form.add("code", it) }
+        if (code != null && tracker != TrackerId.BANGUMI) {
+            form.add("redirect_uri", tracker.redirectUri)
+        }
+        if (code != null && tracker == TrackerId.BANGUMI) {
+            form.add("redirect_uri", tracker.redirectUri)
+        }
+        if (codeVerifier.isNotBlank() && tracker != TrackerId.BANGUMI) {
+            form.add("code_verifier", codeVerifier)
+        }
+        refreshToken?.let { form.add("refresh_token", it) }
+        if (tracker == TrackerId.BANGUMI && grantType == "refresh_token") {
+            form.add("redirect_uri", tracker.redirectUri)
+        }
+        if (tracker == TrackerId.COMICK) {
+            form.add("resource", "https://api.comick.dev/integrations/v1")
+        }
+        return url to form.build()
+    }
+
     fun refreshBlocking(tracker: TrackerId): Result<TrackerSession> {
         val session = store.session(tracker)
             ?: return Result.failure(IOException("Not connected to ${tracker.displayName}."))
-        if (tracker != TrackerId.MYANIMELIST || session.refreshToken.isBlank()) {
-            return Result.failure(IOException("${tracker.displayName} token refresh is not available. Log in again."))
-        }
-        val body = FormBody.Builder()
-            .add("client_id", store.userClientId(tracker))
-            .add("grant_type", "refresh_token")
-            .add("refresh_token", session.refreshToken)
-            .build()
-        return postFormForSession("https://myanimelist.net/v1/oauth2/token", body, tracker)
-            .map { refreshed ->
-                val named = refreshed.copy(username = session.username.ifBlank { fetchUsernameBlocking(refreshed) })
-                store.saveSession(named)
-                named
+        if (tracker == TrackerId.HIKKA) {
+            val identity = fetchIdentityBlocking(session)
+            if (identity.first.isBlank() && identity.second.isBlank()) {
+                return Result.failure(
+                    IOException("Hikka session expired. Log in again."),
+                )
             }
+            val extended = session.copy(
+                username = identity.first.ifBlank { session.username },
+                remoteUserId = identity.second.ifBlank { session.remoteUserId },
+                expiresAtEpochMs = System.currentTimeMillis() + 30L * 60L * 1000L,
+            )
+            store.saveSession(extended)
+            return Result.success(extended)
+        }
+        if (!tracker.authMetadata.supportsRefresh || session.refreshToken.isBlank()) {
+            return Result.failure(
+                IOException("${tracker.displayName} token refresh is not available. Log in again."),
+            )
+        }
+        if (tracker.authMetadata.needsClientSecret &&
+            store.userClientSecret(tracker).isBlank()
+        ) {
+            return Result.failure(
+                IOException(
+                    "Add your own ${tracker.displayName} client secret to refresh, or log in again.",
+                ),
+            )
+        }
+        val (url, form) = tokenForm(
+            tracker = tracker,
+            grantType = "refresh_token",
+            clientId = store.userClientId(tracker),
+            clientSecret = store.userClientSecret(tracker),
+            code = null,
+            codeVerifier = "",
+            refreshToken = session.refreshToken,
+        )
+        if (url.isBlank()) {
+            return Result.failure(
+                IOException("${tracker.displayName} token refresh is not available. Log in again."),
+            )
+        }
+        return postFormForSession(url, form, tracker).map { refreshed ->
+            val merged = refreshed.copy(
+                refreshToken = refreshed.refreshToken.ifBlank { session.refreshToken },
+                username = session.username,
+                remoteUserId = session.remoteUserId,
+            )
+            val named = namedSession(merged)
+            store.saveSession(named)
+            named
+        }
+    }
+
+    fun loginCredentialsBlocking(
+        tracker: TrackerId,
+        username: String,
+        password: String,
+    ): Result<TrackerSession> = when (tracker) {
+        TrackerId.MANGAUPDATES -> loginMangaUpdatesBlocking(username, password)
+        TrackerId.KITSU -> loginKitsuBlocking(username, password)
+        else -> Result.failure(
+            IllegalArgumentException("${tracker.displayName} does not use password login."),
+        )
+    }
+
+    fun loginKitsuBlocking(username: String, password: String): Result<TrackerSession> {
+        if (username.isBlank() || password.isBlank()) {
+            return Result.failure(
+                IllegalArgumentException("Enter your Kitsu username or email and password."),
+            )
+        }
+        val form = FormBody.Builder()
+            .add("grant_type", "password")
+            .add("username", username.trim())
+            .add("password", password)
+        store.userClientId(TrackerId.KITSU).takeIf { it.isNotBlank() }
+            ?.let { form.add("client_id", it) }
+        store.userClientSecret(TrackerId.KITSU).takeIf { it.isNotBlank() }
+            ?.let { form.add("client_secret", it) }
+        return postFormForSession(
+            "https://kitsu.io/api/oauth/token",
+            form.build(),
+            TrackerId.KITSU,
+        ).map { session ->
+            val named = namedSession(session.copy(username = username.trim()))
+            store.saveSession(named)
+            named
+        }
+    }
+
+    fun loginWithTokenBlocking(tracker: TrackerId, token: String): Result<TrackerSession> {
+        if (token.isBlank()) {
+            return Result.failure(
+                IllegalArgumentException("Paste your ${tracker.displayName} access token."),
+            )
+        }
+        val session = TrackerSession(tracker = tracker, accessToken = token.trim())
+        val named = namedSession(session)
+        if (named.username.isBlank() && named.remoteUserId.isBlank()) {
+            return Result.failure(
+                IOException(
+                    "${tracker.displayName} token was not accepted. Check the token and try again.",
+                ),
+            )
+        }
+        store.saveSession(named)
+        return Result.success(named)
     }
 
     fun loginMangaUpdatesBlocking(username: String, password: String): Result<TrackerSession> {
@@ -345,44 +627,116 @@ class TrackerAuthClient(
         }
     }
 
-    fun fetchUsernameBlocking(session: TrackerSession): String {
-        val request = when (session.tracker) {
-            TrackerId.MYANIMELIST -> Request.Builder()
+    fun fetchUsernameBlocking(session: TrackerSession): String =
+        fetchIdentityBlocking(session).first
+
+    fun fetchIdentityBlocking(session: TrackerSession): Pair<String, String> {
+        val builder = Request.Builder()
+        when (session.tracker) {
+            TrackerId.MYANIMELIST -> builder
                 .url("https://api.myanimelist.net/v2/users/@me?fields=name")
                 .header("Authorization", "Bearer ${session.accessToken}")
                 .get()
-                .build()
-            TrackerId.ANILIST -> Request.Builder()
+            TrackerId.ANILIST -> builder
                 .url("https://graphql.anilist.co")
                 .header("Authorization", "Bearer ${session.accessToken}")
                 .post(
-                    JSONObject().put("query", "query { Viewer { name } }")
+                    JSONObject().put("query", "query { Viewer { id name } }")
                         .toString().toRequestBody(JSON_MEDIA_TYPE),
                 )
-                .build()
-            else -> return session.username
+            TrackerId.MANGABAKA -> builder
+                .url("https://mangabaka.org/auth/oauth2/userinfo")
+                .header("Authorization", "Bearer ${session.accessToken}")
+                .get()
+            TrackerId.KITSU -> builder
+                .url("https://kitsu.io/api/edge/users?filter[self]=true")
+                .header("Authorization", "Bearer ${session.accessToken}")
+                .header("Accept", "application/vnd.api+json")
+                .get()
+            TrackerId.SHIKIMORI -> builder
+                .url("https://shiki-mori.com/api/users/whoami")
+                .header("Authorization", "Bearer ${session.accessToken}")
+                .header("User-Agent", "Kagiri")
+                .get()
+            TrackerId.BANGUMI -> builder
+                .url("https://api.bgm.tv/v0/me")
+                .header("Authorization", "Bearer ${session.accessToken}")
+                .header("User-Agent", "ranarth/Kagiri")
+                .get()
+            TrackerId.HIKKA -> builder
+                .url("https://api.hikka.io/user/me")
+                .header("auth", session.accessToken)
+                .get()
+            TrackerId.COMICK -> builder
+                .url("https://api.comick.dev/integrations/v1/me")
+                .header("Authorization", "Bearer ${session.accessToken}")
+                .get()
+            TrackerId.MANGAUPDATES -> return session.username to session.remoteUserId
         }
         return runCatching {
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use ""
+            httpClient.newCall(builder.build()).execute().use { response ->
+                if (!response.isSuccessful) return@use "" to ""
                 val root = JSONObject(response.body?.string().orEmpty())
                 when (session.tracker) {
-                    TrackerId.MYANIMELIST -> root.optString("name")
-                    TrackerId.ANILIST -> root.optJSONObject("data")
-                        ?.optJSONObject("Viewer")?.optString("name").orEmpty()
-                    else -> ""
+                    TrackerId.MYANIMELIST ->
+                        root.optString("name") to root.optLong("id", 0L)
+                            .takeIf { it > 0L }?.toString().orEmpty()
+                    TrackerId.ANILIST -> {
+                        val viewer = root.optJSONObject("data")?.optJSONObject("Viewer")
+                        (viewer?.optString("name").orEmpty()) to
+                            (viewer?.optLong("id", 0L)?.takeIf { it > 0L }?.toString().orEmpty())
+                    }
+                    TrackerId.MANGABAKA -> {
+                        val name = listOf("preferred_username", "nickname", "name")
+                            .firstNotNullOfOrNull {
+                                root.optString(it).takeIf { value -> value.isNotBlank() }
+                            }.orEmpty()
+                        name to root.optString("sub")
+                    }
+                    TrackerId.KITSU -> {
+                        val user = root.optJSONArray("data")?.optJSONObject(0)
+                        val attributes = user?.optJSONObject("attributes")
+                        val name = attributes?.optString("name").orEmpty()
+                            .ifBlank { attributes?.optString("slug").orEmpty() }
+                        name to user?.optString("id").orEmpty()
+                    }
+                    TrackerId.SHIKIMORI ->
+                        root.optString("nickname") to root.optLong("id", 0L)
+                            .takeIf { it > 0L }?.toString().orEmpty()
+                    TrackerId.BANGUMI -> {
+                        val name = root.optString("username")
+                            .ifBlank { root.optString("nickname") }
+                        name to root.optLong("id", 0L)
+                            .takeIf { it > 0L }?.toString().orEmpty()
+                    }
+                    TrackerId.HIKKA ->
+                        root.optString("username") to root.optString("reference")
+                    TrackerId.COMICK ->
+                        root.optString("username") to root.optString("id")
+                    TrackerId.MANGAUPDATES -> session.username to session.remoteUserId
                 }
             }
-        }.getOrDefault("")
+        }.getOrDefault("" to "")
     }
 
     private fun postFormForSession(url: String, body: FormBody, tracker: TrackerId): Result<TrackerSession> =
         runCatching {
-            val request = Request.Builder().url(url).post(body).build()
-            httpClient.newCall(request).execute().use { response ->
+            val builder = Request.Builder().url(url).post(body)
+            if (tracker == TrackerId.SHIKIMORI) builder.header("User-Agent", "Kagiri")
+            if (tracker == TrackerId.BANGUMI) builder.header("User-Agent", "ranarth/Kagiri")
+            httpClient.newCall(builder.build()).execute().use { response ->
                 val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException("${tracker.displayName} token request failed: HTTP ${response.code}")
+                    val detail = runCatching {
+                        val root = JSONObject(text)
+                        root.optString("error_description")
+                            .ifBlank { root.optString("error") }
+                            .ifBlank { root.optString("message") }
+                    }.getOrDefault("")
+                    throw IOException(
+                        "${tracker.displayName} token request failed: HTTP ${response.code}" +
+                            if (detail.isNotBlank()) " ($detail)" else "",
+                    )
                 }
                 val root = JSONObject(text)
                 val accessToken = root.optString("access_token")
@@ -429,12 +783,14 @@ data class TrackerSearchResult(
     val title: String,
     val subtitle: String = "",
     val coverUrl: String? = null,
-)
+    val remoteIdText: String = "",
+) {
+    val effectiveRemoteIdText: String
+        get() = remoteIdText.ifBlank { remoteId.toString() }
+}
 
 val TrackerId.supportsLinking: Boolean
-    get() = this == TrackerId.MYANIMELIST ||
-        this == TrackerId.ANILIST ||
-        this == TrackerId.MANGAUPDATES
+    get() = true
 
 data class TrackerProgressUpdate(
     val tracker: TrackerId,
@@ -442,7 +798,11 @@ data class TrackerProgressUpdate(
     val chaptersRead: Int? = null,
     val status: TrackerListStatus? = null,
     val score: Double? = null,
-)
+    val remoteIdText: String = "",
+) {
+    val effectiveRemoteIdText: String
+        get() = remoteIdText.ifBlank { remoteId.toString() }
+}
 
 class TrackerSyncClient(
     private val store: TrackerAuthStore,
@@ -452,11 +812,6 @@ class TrackerSyncClient(
         withSession(update.tracker) { session -> pushWithSession(update, session) }
 
     fun searchBlocking(tracker: TrackerId, query: String): Result<List<TrackerSearchResult>> {
-        if (!tracker.supportsLinking) {
-            return Result.failure(
-                IOException("${tracker.displayName} linking is not implemented yet."),
-            )
-        }
         if (query.isBlank()) {
             return Result.failure(IllegalArgumentException("Enter a title to search."))
         }
@@ -465,27 +820,41 @@ class TrackerSyncClient(
                 TrackerId.MYANIMELIST -> searchMyAnimeList(query.trim(), session)
                 TrackerId.ANILIST -> searchAniList(query.trim(), session)
                 TrackerId.MANGAUPDATES -> searchMangaUpdates(query.trim(), session)
-                else -> Result.failure(
-                    IOException("${tracker.displayName} linking is not implemented yet."),
-                )
+                TrackerId.MANGABAKA -> searchMangaBaka(query.trim(), session)
+                TrackerId.KITSU -> searchKitsu(query.trim(), session)
+                TrackerId.SHIKIMORI -> searchShikimori(query.trim(), session)
+                TrackerId.BANGUMI -> searchBangumi(query.trim(), session)
+                TrackerId.HIKKA -> searchHikka(query.trim(), session)
+                TrackerId.COMICK -> searchComick(query.trim(), session)
             }
         }
     }
 
-    fun removeRemoteBlocking(tracker: TrackerId, remoteId: Long): Result<Unit> {
-        if (!tracker.supportsLinking) {
-            return Result.failure(
-                IOException("${tracker.displayName} linking is not implemented yet."),
-            )
-        }
+    fun removeRemoteBlocking(tracker: TrackerId, remoteId: Long): Result<Unit> =
+        removeRemoteBlocking(tracker, remoteId, remoteId.toString())
+
+    fun removeRemoteBlocking(
+        tracker: TrackerId,
+        remoteId: Long,
+        remoteIdText: String,
+    ): Result<Unit> {
+        val text = remoteIdText.ifBlank { remoteId.toString() }
         return withSession(tracker) { session ->
             when (tracker) {
                 TrackerId.MYANIMELIST -> removeMyAnimeList(remoteId, session)
                 TrackerId.ANILIST -> removeAniList(remoteId, session)
                 TrackerId.MANGAUPDATES -> removeMangaUpdates(remoteId, session)
-                else -> Result.failure(
-                    IOException("${tracker.displayName} linking is not implemented yet."),
+                TrackerId.MANGABAKA -> removeMangaBaka(remoteId, session)
+                TrackerId.KITSU -> removeKitsu(text, session)
+                TrackerId.SHIKIMORI -> removeShikimori(remoteId, session)
+                TrackerId.BANGUMI -> Result.failure(
+                    IOException(
+                        "Bangumi's API has no collection delete endpoint, so Kagiri cannot " +
+                            "remove it remotely. Remove it on bgm.tv instead.",
+                    ),
                 )
+                TrackerId.HIKKA -> removeHikka(text, session)
+                TrackerId.COMICK -> removeComick(text, session)
             }
         }
     }
@@ -513,9 +882,12 @@ class TrackerSyncClient(
             TrackerId.MYANIMELIST -> pushMyAnimeList(update, session)
             TrackerId.ANILIST -> pushAniList(update, session)
             TrackerId.MANGAUPDATES -> pushMangaUpdates(update, session)
-            else -> Result.failure(
-                IOException("${update.tracker.displayName} progress sync is not implemented yet."),
-            )
+            TrackerId.MANGABAKA -> pushMangaBaka(update, session)
+            TrackerId.KITSU -> pushKitsu(update, session)
+            TrackerId.SHIKIMORI -> pushShikimori(update, session)
+            TrackerId.BANGUMI -> pushBangumi(update, session)
+            TrackerId.HIKKA -> pushHikka(update, session)
+            TrackerId.COMICK -> pushComick(update, session)
         }
 
     private fun pushMyAnimeList(update: TrackerProgressUpdate, session: TrackerSession): Result<Unit> =
@@ -857,6 +1229,392 @@ class TrackerSyncClient(
             }
         }
 
+    private fun authorized(
+        session: TrackerSession,
+        url: String,
+    ): Request.Builder {
+        val builder = Request.Builder().url(url)
+        if (session.tracker == TrackerId.HIKKA) {
+            builder.header("auth", session.accessToken)
+        } else {
+            builder.header("Authorization", "Bearer ${session.accessToken}")
+        }
+        when (session.tracker) {
+            TrackerId.SHIKIMORI -> builder.header("User-Agent", "Kagiri")
+            TrackerId.BANGUMI -> builder.header("User-Agent", "ranarth/Kagiri")
+            TrackerId.KITSU -> builder
+                .header("Accept", "application/vnd.api+json")
+                .header("Content-Type", "application/vnd.api+json")
+            else -> Unit
+        }
+        return builder
+    }
+
+    private fun executeText(request: Request, action: String): String =
+        httpClient.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val detail = runCatching {
+                    val root = JSONObject(text)
+                    root.optString("message")
+                        .ifBlank { root.optString("error_description") }
+                        .ifBlank { root.optString("error") }
+                        .ifBlank {
+                            root.optJSONArray("errors")?.optJSONObject(0)
+                                ?.optString("detail").orEmpty()
+                        }
+                        .ifBlank {
+                            root.optJSONArray("errors")?.optJSONObject(0)
+                                ?.optString("title").orEmpty()
+                        }
+                }.getOrDefault("")
+                throw IOException(
+                    "$action failed: HTTP ${response.code}" +
+                        if (detail.isNotBlank()) " ($detail)" else "",
+                )
+            }
+            text
+        }
+
+    private fun executeOptional(request: Request): Pair<Int, String> =
+        httpClient.newCall(request).execute().use { response ->
+            response.code to response.body?.string().orEmpty()
+        }
+
+    private fun ensureRemoteUserId(session: TrackerSession): TrackerSession {
+        if (session.remoteUserId.isNotBlank()) return session
+        val identity = TrackerAuthClient(store, httpClient).fetchIdentityBlocking(session)
+        if (identity.second.isBlank()) return session
+        val updated = session.copy(
+            username = identity.first.ifBlank { session.username },
+            remoteUserId = identity.second,
+        )
+        store.saveSession(updated)
+        return updated
+    }
+
+    private fun pushMangaBaka(update: TrackerProgressUpdate, session: TrackerSession): Result<Unit> =
+        runCatching {
+            executeText(
+                authorized(session, "https://api.mangabaka.org/v1/my/library/batch")
+                    .post(
+                        TrackerPayloads.mangaBakaBatch(update)
+                            .toRequestBody(TrackerAuthClient.JSON_MEDIA_TYPE),
+                    )
+                    .build(),
+                "MangaBaka sync",
+            )
+        }
+
+    private fun searchMangaBaka(
+        query: String,
+        session: TrackerSession,
+    ): Result<List<TrackerSearchResult>> = runCatching {
+        TrackerParsers.parseMangaBakaSearch(
+            executeText(
+                authorized(session, TrackerUrls.mangaBakaSearch(query)).get().build(),
+                "MangaBaka search",
+            ),
+        )
+    }
+
+    private fun removeMangaBaka(remoteId: Long, session: TrackerSession): Result<Unit> =
+        runCatching {
+            executeText(
+                authorized(session, "https://api.mangabaka.org/v2/my/library/bulk")
+                    .post(
+                        TrackerPayloads.mangaBakaBulkDelete(remoteId)
+                            .toRequestBody(TrackerAuthClient.JSON_MEDIA_TYPE),
+                    )
+                    .build(),
+                "MangaBaka removal",
+            )
+        }
+
+    private fun kitsuEntryId(mangaId: String, session: TrackerSession): String? {
+        val userId = ensureRemoteUserId(session).remoteUserId
+        if (userId.isBlank()) {
+            throw IOException("Kitsu user id is unknown. Log in to Kitsu again.")
+        }
+        val url = "https://kitsu.io/api/edge/library-entries" +
+            "?filter[userId]=${URLEncoder.encode(userId, "UTF-8")}" +
+            "&filter[mangaId]=${URLEncoder.encode(mangaId, "UTF-8")}"
+        val text = executeText(authorized(session, url).get().build(), "Kitsu library lookup")
+        return JSONObject(text).optJSONArray("data")?.optJSONObject(0)
+            ?.optString("id")?.takeIf { it.isNotBlank() }
+    }
+
+    private fun pushKitsu(update: TrackerProgressUpdate, session: TrackerSession): Result<Unit> =
+        runCatching {
+            val withUser = ensureRemoteUserId(session)
+            val entryId = kitsuEntryId(update.effectiveRemoteIdText, withUser)
+            if (entryId == null) {
+                if (withUser.remoteUserId.isBlank()) {
+                    throw IOException("Kitsu user id is unknown. Log in to Kitsu again.")
+                }
+                executeText(
+                    authorized(withUser, "https://kitsu.io/api/edge/library-entries")
+                        .post(
+                            TrackerPayloads.kitsuCreate(update, withUser.remoteUserId)
+                                .toRequestBody(KITSU_MEDIA_TYPE),
+                        )
+                        .build(),
+                    "Kitsu sync",
+                )
+            } else {
+                executeText(
+                    authorized(withUser, "https://kitsu.io/api/edge/library-entries/$entryId")
+                        .patch(
+                            TrackerPayloads.kitsuUpdate(update, entryId)
+                                .toRequestBody(KITSU_MEDIA_TYPE),
+                        )
+                        .build(),
+                    "Kitsu sync",
+                )
+            }
+        }
+
+    private fun searchKitsu(
+        query: String,
+        session: TrackerSession,
+    ): Result<List<TrackerSearchResult>> = runCatching {
+        TrackerParsers.parseKitsuSearch(
+            executeText(
+                authorized(session, TrackerUrls.kitsuSearch(query)).get().build(),
+                "Kitsu search",
+            ),
+        )
+    }
+
+    private fun removeKitsu(mangaId: String, session: TrackerSession): Result<Unit> =
+        runCatching {
+            val entryId = kitsuEntryId(mangaId, session) ?: return@runCatching
+            executeText(
+                authorized(session, "https://kitsu.io/api/edge/library-entries/$entryId")
+                    .delete()
+                    .build(),
+                "Kitsu removal",
+            )
+        }
+
+    private fun shikimoriRateId(remoteId: Long, session: TrackerSession): Long? {
+        val userId = ensureRemoteUserId(session).remoteUserId
+        if (userId.isBlank()) {
+            throw IOException("Shikimori user id is unknown. Log in to Shikimori again.")
+        }
+        val url = "https://shiki-mori.com/api/v2/user_rates" +
+            "?user_id=${URLEncoder.encode(userId, "UTF-8")}" +
+            "&target_id=$remoteId&target_type=Manga"
+        val text = executeText(authorized(session, url).get().build(), "Shikimori list lookup")
+        val array = runCatching { JSONArray(text) }.getOrNull() ?: return null
+        return array.optJSONObject(0)?.optLong("id", 0L)?.takeIf { it > 0L }
+    }
+
+    private fun pushShikimori(update: TrackerProgressUpdate, session: TrackerSession): Result<Unit> =
+        runCatching {
+            val withUser = ensureRemoteUserId(session)
+            val rateId = shikimoriRateId(update.remoteId, withUser)
+            if (rateId == null) {
+                executeText(
+                    authorized(withUser, "https://shiki-mori.com/api/v2/user_rates")
+                        .post(
+                            TrackerPayloads.shikimoriUserRate(update, withUser.remoteUserId)
+                                .toRequestBody(TrackerAuthClient.JSON_MEDIA_TYPE),
+                        )
+                        .build(),
+                    "Shikimori sync",
+                )
+            } else {
+                executeText(
+                    authorized(withUser, "https://shiki-mori.com/api/v2/user_rates/$rateId")
+                        .patch(
+                            TrackerPayloads.shikimoriUserRate(update, null)
+                                .toRequestBody(TrackerAuthClient.JSON_MEDIA_TYPE),
+                        )
+                        .build(),
+                    "Shikimori sync",
+                )
+            }
+        }
+
+    private fun searchShikimori(
+        query: String,
+        session: TrackerSession,
+    ): Result<List<TrackerSearchResult>> = runCatching {
+        TrackerParsers.parseShikimoriSearch(
+            executeText(
+                authorized(session, TrackerUrls.shikimoriSearch(query)).get().build(),
+                "Shikimori search",
+            ),
+        )
+    }
+
+    private fun removeShikimori(remoteId: Long, session: TrackerSession): Result<Unit> =
+        runCatching {
+            val rateId = shikimoriRateId(remoteId, session) ?: return@runCatching
+            executeText(
+                authorized(session, "https://shiki-mori.com/api/v2/user_rates/$rateId")
+                    .delete()
+                    .build(),
+                "Shikimori removal",
+            )
+        }
+
+    private fun pushBangumi(update: TrackerProgressUpdate, session: TrackerSession): Result<Unit> =
+        runCatching {
+            val url = "https://api.bgm.tv/v0/users/-/collections/${update.remoteId}"
+            if (update.status != null) {
+                executeText(
+                    authorized(session, url)
+                        .post(
+                            TrackerPayloads.bangumiCollection(update, includeType = true)
+                                .toRequestBody(TrackerAuthClient.JSON_MEDIA_TYPE),
+                        )
+                        .build(),
+                    "Bangumi sync",
+                )
+            } else {
+                val (code, _) = executeOptional(
+                    authorized(session, url)
+                        .patch(
+                            TrackerPayloads.bangumiCollection(update, includeType = false)
+                                .toRequestBody(TrackerAuthClient.JSON_MEDIA_TYPE),
+                        )
+                        .build(),
+                )
+                if (code == 404) {
+                    executeText(
+                        authorized(session, url)
+                            .post(
+                                TrackerPayloads.bangumiCollection(update, includeType = true)
+                                    .toRequestBody(TrackerAuthClient.JSON_MEDIA_TYPE),
+                            )
+                            .build(),
+                        "Bangumi sync",
+                    )
+                } else if (code !in 200..299) {
+                    throw IOException("Bangumi sync failed: HTTP $code")
+                }
+            }
+        }
+
+    private fun searchBangumi(
+        query: String,
+        session: TrackerSession,
+    ): Result<List<TrackerSearchResult>> = runCatching {
+        TrackerParsers.parseBangumiSearch(
+            executeText(
+                authorized(session, "https://api.bgm.tv/v0/search/subjects?limit=10")
+                    .post(
+                        TrackerPayloads.bangumiSearch(query)
+                            .toRequestBody(TrackerAuthClient.JSON_MEDIA_TYPE),
+                    )
+                    .build(),
+                "Bangumi search",
+            ),
+        )
+    }
+
+    private fun pushHikka(update: TrackerProgressUpdate, session: TrackerSession): Result<Unit> =
+        runCatching {
+            val slug = URLEncoder.encode(update.effectiveRemoteIdText, "UTF-8")
+            val url = "https://api.hikka.io/read/manga/$slug"
+            var existingChapters: Int? = null
+            var existingScore: Int? = null
+            val (code, text) = executeOptional(authorized(session, url).get().build())
+            if (code in 200..299) {
+                val existing = runCatching { JSONObject(text) }.getOrNull()
+                existingChapters = existing?.optInt("chapters")
+                existingScore = existing?.optInt("score")
+            }
+            executeText(
+                authorized(session, url)
+                    .put(
+                        TrackerPayloads.hikkaRead(update, existingChapters, existingScore)
+                            .toRequestBody(TrackerAuthClient.JSON_MEDIA_TYPE),
+                    )
+                    .build(),
+                "Hikka sync",
+            )
+        }
+
+    private fun searchHikka(
+        query: String,
+        session: TrackerSession,
+    ): Result<List<TrackerSearchResult>> = runCatching {
+        if (query.length < 2) {
+            throw IllegalArgumentException("Hikka search needs at least 2 characters.")
+        }
+        TrackerParsers.parseHikkaSearch(
+            executeText(
+                authorized(session, "https://api.hikka.io/manga?page=1&size=10")
+                    .post(
+                        TrackerPayloads.hikkaSearch(query)
+                            .toRequestBody(TrackerAuthClient.JSON_MEDIA_TYPE),
+                    )
+                    .build(),
+                "Hikka search",
+            ),
+        )
+    }
+
+    private fun removeHikka(slug: String, session: TrackerSession): Result<Unit> =
+        runCatching {
+            val encoded = URLEncoder.encode(slug, "UTF-8")
+            val (code, _) = executeOptional(
+                authorized(session, "https://api.hikka.io/read/manga/$encoded")
+                    .delete()
+                    .build(),
+            )
+            if (code !in 200..299 && code != 404) {
+                throw IOException("Hikka removal failed: HTTP $code")
+            }
+        }
+
+    private fun pushComick(update: TrackerProgressUpdate, session: TrackerSession): Result<Unit> =
+        runCatching {
+            val hid = URLEncoder.encode(update.effectiveRemoteIdText, "UTF-8")
+            executeText(
+                authorized(session, "https://api.comick.dev/integrations/v1/me/library/$hid")
+                    .put(
+                        TrackerPayloads.comickLibrary(update)
+                            .toRequestBody(TrackerAuthClient.JSON_MEDIA_TYPE),
+                    )
+                    .build(),
+                "Comick sync",
+            )
+        }
+
+    private fun searchComick(
+        query: String,
+        session: TrackerSession,
+    ): Result<List<TrackerSearchResult>> = runCatching {
+        if (query.length < 2) {
+            throw IllegalArgumentException("Comick search needs at least 2 characters.")
+        }
+        TrackerParsers.parseComickSearch(
+            executeText(
+                authorized(session, TrackerUrls.comickSearch(query)).get().build(),
+                "Comick search",
+            ),
+        )
+    }
+
+    private fun removeComick(hid: String, session: TrackerSession): Result<Unit> =
+        runCatching {
+            val encoded = URLEncoder.encode(hid, "UTF-8")
+            executeText(
+                authorized(
+                    session,
+                    "https://api.comick.dev/integrations/v1/me/library/$encoded",
+                ).delete().build(),
+                "Comick removal",
+            )
+        }
+
+    companion object {
+        val KITSU_MEDIA_TYPE = "application/vnd.api+json".toMediaType()
+    }
 }
 
 class OAuthCallbackActivity : Activity() {

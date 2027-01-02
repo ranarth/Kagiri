@@ -3,6 +3,9 @@ package ranarth.kagiri.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -31,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
@@ -58,15 +63,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import ranarth.kagiri.auth.TrackerId
 import ranarth.kagiri.auth.TrackerListStatus
 import ranarth.kagiri.auth.TrackerSearchResult
 import ranarth.kagiri.auth.supportsLinking
+import ranarth.kagiri.ui.BookExportFormatUi
 import ranarth.kagiri.ui.BookReadStatsUi
 import ranarth.kagiri.ui.GlossaryItemUi
 import ranarth.kagiri.ui.TrackerLinkUi
 import ranarth.kagiri.ui.LocalKagiriStrings
+import ranarth.kagiri.ui.MigrationCandidateUi
+import ranarth.kagiri.ui.MigrationPreviewUi
+import ranarth.kagiri.ui.MigrationSearchUi
 import ranarth.kagiri.ui.SampleBookUi
 import ranarth.kagiri.ui.SampleChapterUi
 import ranarth.kagiri.ui.components.KagiriBlurSource
@@ -232,6 +243,24 @@ fun BookDetailScreen(
         )
     },
     onOpenTrackerSettings: () -> Unit = {},
+    translationEnabled: Boolean = false,
+    onOpenTranslation: () -> Unit = {},
+    onExportBook: suspend (
+        BookExportFormatUi,
+        Uri?,
+        (Int, Int, String) -> Unit,
+    ) -> Result<String> = { _, _, _ ->
+        Result.failure(IllegalStateException("Export is not available here."))
+    },
+    onSearchMigration: suspend () -> Result<MigrationSearchUi> = {
+        Result.failure(IllegalStateException("Migration is not available here."))
+    },
+    onPreviewMigration: suspend (MigrationCandidateUi) -> Result<MigrationPreviewUi> = {
+        Result.failure(IllegalStateException("Migration is not available here."))
+    },
+    onMigrateBook: suspend (MigrationPreviewUi) -> Result<String> = {
+        Result.failure(IllegalStateException("Migration is not available here."))
+    },
     readStats: BookReadStatsUi = BookReadStatsUi(),
     isRefreshing: Boolean = false,
     refreshError: String? = null,
@@ -252,6 +281,56 @@ fun BookDetailScreen(
     var synopsisExpanded by remember { mutableStateOf(false) }
     var showGlossaryOverlay by remember { mutableStateOf(false) }
     var showTrackerOverlay by remember { mutableStateOf(false) }
+    var exportChoice by remember(book.dbId) {
+        mutableStateOf<BookExportFormatUi?>(null)
+    }
+    var exportJob by remember(book.dbId) { mutableStateOf<Job?>(null) }
+    var exportProgress by remember(book.dbId) {
+        mutableStateOf<Triple<Int, Int, String>?>(null)
+    }
+    var exportMessage by remember(book.dbId) { mutableStateOf<String?>(null) }
+    var showMigration by remember(book.dbId) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val downloadedCount = if (book.sourceId == "local") {
+        book.chapters.size
+    } else {
+        book.chapters.count { it.isDownloaded }
+    }
+    val cbzCount = if (book.isLightNovel) 0 else downloadedCount
+    val epubCount = downloadedCount
+
+    fun startExport(format: BookExportFormatUi, destination: Uri?) {
+        exportChoice = null
+        exportMessage = null
+        exportProgress = Triple(0, maxOf(1, downloadedCount), book.title)
+        exportJob = scope.launch {
+            try {
+                val result = onExportBook(format, destination) { done, total, label ->
+                    exportProgress = Triple(done, total, label)
+                }
+                exportMessage = result.fold(
+                    onSuccess = { it },
+                    onFailure = { it.message ?: "Export failed" },
+                )
+            } catch (e: CancellationException) {
+                exportMessage = "Export cancelled. A partial file may remain " +
+                    "at the selected destination."
+            } finally {
+                exportProgress = null
+                exportJob = null
+            }
+        }
+    }
+    val createCbz = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/x-cbz"),
+    ) { uri ->
+        if (uri != null) startExport(BookExportFormatUi.CBZ, uri)
+    }
+    val createEpub = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/epub+zip"),
+    ) { uri ->
+        if (uri != null) startExport(BookExportFormatUi.EPUB, uri)
+    }
 
     val sortedChapters = remember(book.chapters, newestFirst) {
         val byNumber = book.chapters.sortedWith(
@@ -642,48 +721,187 @@ fun BookDetailScreen(
                 }
 
                 if (showTools) {
-                    KagiriGlassSurface(modifier = Modifier.fillMaxWidth()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                strings.bookTools,
-                                color = colors.onSurface,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            listOf(
-                                strings.glossaryForThisBook to { showGlossaryOverlay = true },
-                                strings.markAllRead to {
-                                    onMarkChaptersRead(book.chapters, true)
-                                },
-                                strings.markAllUnread to {
-                                    onMarkChaptersRead(book.chapters, false)
-                                },
-                                strings.downloadUnread to {
-                                    book.chapters.filter { !it.isRead }
-                                        .forEach(onDownloadChapter)
-                                },
-                                (if (book.isInLibrary) {
-                                    strings.removeFromLibrary
-                                } else {
-                                    strings.addToLibrary
-                                }) to onToggleLibrary,
-                            ).forEach { (label, action) ->
+                    KagiriGlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(16.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(
-                                    label,
-                                    color = if (label == strings.removeFromLibrary) {
-                                        colors.danger
-                                    } else {
-                                        colors.onSurface
-                                    },
-                                    fontSize = 13.sp,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            showTools = false
-                                            action()
-                                        }
-                                        .padding(vertical = 12.dp),
+                                    strings.bookTools.uppercase(),
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.8.sp,
                                 )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(percent = 50))
+                                        .background(colors.onSurface.copy(alpha = 0.05f))
+                                        .border(
+                                            0.75.dp,
+                                            colors.onSurface.copy(alpha = 0.10f),
+                                            RoundedCornerShape(percent = 50),
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 2.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        strings.thisTitleOnly,
+                                        color = colors.onSurfaceVariant,
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                            val tiles: List<@Composable (Modifier) -> Unit> = listOf(
+                                { modifier ->
+                                    BookToolTile(
+                                        modifier = modifier,
+                                        icon = KagiriIcons.Translate,
+                                        badge = if (translationEnabled) "On" else "Off",
+                                        title = strings.mangaTranslator,
+                                        subtitle = strings.languagePairing,
+                                        onClick = onOpenTranslation,
+                                    )
+                                },
+                                { modifier ->
+                                    BookToolTile(
+                                        modifier = modifier,
+                                        icon = KagiriIcons.Download,
+                                        badge = "$cbzCount ch.",
+                                        title = strings.exportToCbz,
+                                        subtitle = if (cbzCount == 0) {
+                                            strings.noDownloadsYet
+                                        } else if (book.sourceId == "local") {
+                                            strings.localChapters
+                                        } else {
+                                            strings.downloadedChapters
+                                        },
+                                        enabled = cbzCount > 0 && exportJob == null,
+                                        onClick = {
+                                            exportChoice = BookExportFormatUi.CBZ
+                                        },
+                                    )
+                                },
+                                { modifier ->
+                                    BookToolTile(
+                                        modifier = modifier,
+                                        icon = null,
+                                        badge = "${glossaryItems.size} terms",
+                                        title = strings.glossary,
+                                        subtitle = strings.titleOnlyRules,
+                                        onClick = { showGlossaryOverlay = true },
+                                    )
+                                },
+                                { modifier ->
+                                    BookToolTile(
+                                        modifier = modifier,
+                                        icon = KagiriIcons.ArrowLeftRight,
+                                        badge = strings.source,
+                                        title = strings.migrateBook,
+                                        subtitle = strings.switchSource,
+                                        enabled = book.dbId != 0L &&
+                                            book.sourceId != "local",
+                                        onClick = { showMigration = true },
+                                    )
+                                },
+                                { modifier ->
+                                    BookToolTile(
+                                        modifier = modifier,
+                                        icon = KagiriIcons.FileText,
+                                        badge = "$epubCount ch.",
+                                        title = strings.exportToEpub,
+                                        subtitle = if (epubCount == 0) {
+                                            strings.noDownloadsYet
+                                        } else if (book.sourceId == "local") {
+                                            strings.localChapters
+                                        } else {
+                                            strings.downloadedChapters
+                                        },
+                                        enabled = epubCount > 0 && exportJob == null,
+                                        onClick = {
+                                            exportChoice = BookExportFormatUi.EPUB
+                                        },
+                                    )
+                                },
+                                { modifier ->
+                                    val unread = book.chapters.count { !it.isRead }
+                                    BookToolTile(
+                                        modifier = modifier,
+                                        icon = KagiriIcons.Download,
+                                        badge = "$unread ch.",
+                                        title = strings.downloadUnread,
+                                        subtitle = strings.chapters,
+                                        enabled = unread > 0,
+                                        onClick = {
+                                            book.chapters.filter { !it.isRead }
+                                                .forEach(onDownloadChapter)
+                                        },
+                                    )
+                                },
+                            )
+                            tiles.chunked(2).forEach { rowTiles ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    rowTiles.forEach { tile ->
+                                        tile(Modifier.weight(1f))
+                                    }
+                                    if (rowTiles.size == 1) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                            if (exportMessage != null) {
+                                Text(
+                                    exportMessage.orEmpty(),
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                )
+                            }
+                            Column {
+                                listOf(
+                                    strings.markAllRead to {
+                                        onMarkChaptersRead(book.chapters, true)
+                                    },
+                                    strings.markAllUnread to {
+                                        onMarkChaptersRead(book.chapters, false)
+                                    },
+                                    (if (book.isInLibrary) {
+                                        strings.removeFromLibrary
+                                    } else {
+                                        strings.addToLibrary
+                                    }) to onToggleLibrary,
+                                ).forEach { (label, action) ->
+                                    Text(
+                                        label,
+                                        color = if (
+                                            label == strings.removeFromLibrary
+                                        ) {
+                                            colors.danger
+                                        } else {
+                                            colors.onSurface
+                                        },
+                                        fontSize = 13.sp,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                showTools = false
+                                                action()
+                                            }
+                                            .padding(vertical = 10.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -926,6 +1144,38 @@ fun BookDetailScreen(
         }
     }
 
+    exportChoice?.let { format ->
+        ExportChoiceOverlay(
+            book = book,
+            format = format,
+            chapterCount = if (format == BookExportFormatUi.CBZ) cbzCount else epubCount,
+            onDismiss = { exportChoice = null },
+            onSave = {
+                val fileName = exportFileName(book.title, format)
+                exportChoice = null
+                when (format) {
+                    BookExportFormatUi.CBZ -> createCbz.launch(fileName)
+                    BookExportFormatUi.EPUB -> createEpub.launch(fileName)
+                }
+            },
+            onShare = { startExport(format, null) },
+        )
+    }
+    exportProgress?.let { progress ->
+        ExportProgressOverlay(
+            progress = progress,
+            onCancel = { exportJob?.cancel() },
+        )
+    }
+    if (showMigration) {
+        MigrationOverlay(
+            book = book,
+            onDismiss = { showMigration = false },
+            onSearchMigration = onSearchMigration,
+            onPreviewMigration = onPreviewMigration,
+            onMigrateBook = onMigrateBook,
+        )
+    }
     if (chapterSelectionMode) {
         KagiriInWindowOverlay {
             Box(
@@ -1155,7 +1405,7 @@ private fun BookStatsCard(
     }.coerceIn(0, 100)
     KagiriGlassSurface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(12.dp),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1166,14 +1416,16 @@ private fun BookStatsCard(
             Column(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
                     text = rating?.takeIf { it > 0f }
                         ?.let { String.format(Locale.US, "%.1f", it) } ?: "—",
                     color = colors.onSurface,
                     fontSize = 18.sp,
+                    lineHeight = 18.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1193,6 +1445,7 @@ private fun BookStatsCard(
                         },
                         color = colors.onSurfaceVariant,
                         fontSize = 12.sp,
+                        lineHeight = 14.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1201,32 +1454,27 @@ private fun BookStatsCard(
             Box(
                 modifier = Modifier
                     .width(0.75.dp)
-                    .height(34.dp)
+                    .height(36.dp)
                     .background(colors.glassBorder),
             )
             Column(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(percent = 50))
-                        .background(colors.glassSurface)
-                        .border(0.75.dp, colors.glassBorder, RoundedCornerShape(percent = 50))
-                        .padding(horizontal = 10.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        "$readCount  /  ${book.chapters.size}",
-                        color = colors.onSurface,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
+                Text(
+                    "$readCount / ${book.chapters.size}",
+                    color = colors.onSurface,
+                    fontSize = 18.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
                 Text(
                     "$progress% ${strings.statsRead.lowercase()}",
                     color = colors.onSurfaceVariant,
                     fontSize = 12.sp,
+                    lineHeight = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1234,24 +1482,27 @@ private fun BookStatsCard(
             Box(
                 modifier = Modifier
                     .width(0.75.dp)
-                    .height(34.dp)
+                    .height(36.dp)
                     .background(colors.glassBorder),
             )
             Column(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
                     "${book.chapters.size}",
                     color = colors.onSurface,
                     fontSize = 18.sp,
+                    lineHeight = 18.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                 )
                 Text(
                     strings.chapters,
                     color = colors.onSurfaceVariant,
                     fontSize = 12.sp,
+                    lineHeight = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -2576,5 +2827,574 @@ private fun BookTrackerOverlay(
                 )
             }
         }
+    }
+}
+
+private fun exportFileName(title: String, format: BookExportFormatUi): String {
+    val safe = title.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        .replace(Regex("\\s+"), " ")
+        .trim(' ', '.')
+        .take(120)
+        .ifBlank { "Kagiri book" }
+    return "$safe.${format.name.lowercase()}"
+}
+
+@Composable
+private fun BookToolTile(
+    modifier: Modifier = Modifier,
+    icon: androidx.compose.ui.graphics.vector.ImageVector?,
+    badge: String,
+    title: String,
+    subtitle: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    Column(
+        modifier = modifier
+            .alpha(if (enabled) 1f else 0.55f)
+            .clip(RoundedCornerShape(8.dp))
+            .background(colors.onSurface.copy(alpha = if (enabled) 0.05f else 0.04f))
+            .border(
+                0.75.dp,
+                colors.onSurface.copy(alpha = if (enabled) 0.08f else 0.06f),
+                RoundedCornerShape(8.dp),
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(colors.indigo.copy(alpha = if (enabled) 0.20f else 0.15f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (icon == null) {
+                    Text(
+                        "Aa",
+                        color = colors.cyan,
+                        fontSize = 14.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                } else {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        tint = if (enabled) colors.cyan else colors.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(colors.onSurface.copy(alpha = 0.07f))
+                    .border(
+                        0.75.dp,
+                        colors.onSurface.copy(alpha = 0.10f),
+                        RoundedCornerShape(percent = 50),
+                    )
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    badge,
+                    color = colors.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+        }
+        Column {
+            Text(
+                title,
+                color = if (enabled) colors.onSurface else colors.onSurfaceVariant,
+                fontSize = 13.5.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                subtitle,
+                color = colors.onSurfaceVariant,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.padding(top = 2.dp),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExportChoiceOverlay(
+    book: SampleBookUi,
+    format: BookExportFormatUi,
+    chapterCount: Int,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    KagiriGlassDialogOverlay(onDismiss = onDismiss, horizontalPadding = 14.dp) {
+        KagiriGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            contentPadding = PaddingValues(18.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Export to ${format.name}",
+                    color = colors.onSurface,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    book.title,
+                    color = colors.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "$chapterCount downloaded or local chapter(s) will be included. " +
+                        "Chapters that are not downloaded will be skipped and reported " +
+                        "after export.",
+                    color = colors.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                )
+                OverlayActionButton("Save to device", primary = true, onClick = onSave)
+                OverlayActionButton("Share", primary = false, onClick = onShare)
+                OverlayActionButton("Cancel", primary = false, onClick = onDismiss)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExportProgressOverlay(
+    progress: Triple<Int, Int, String>,
+    onCancel: () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    KagiriGlassDialogOverlay(onDismiss = {}, horizontalPadding = 14.dp) {
+        KagiriGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            contentPadding = PaddingValues(18.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Exporting book",
+                    color = colors.onSurface,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "${progress.first} / ${progress.second} · ${progress.third}",
+                    color = colors.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                LinearProgressIndicator(
+                    progress = {
+                        if (progress.second <= 0) {
+                            0f
+                        } else {
+                            progress.first.toFloat() / progress.second.toFloat()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = colors.cyan,
+                    trackColor = colors.onSurface.copy(alpha = 0.12f),
+                )
+                OverlayActionButton("Cancel export", primary = false, onClick = onCancel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverlayActionButton(
+    label: String,
+    primary: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val colors = LocalKagiriColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .alpha(if (enabled) 1f else 0.5f)
+            .clip(RoundedCornerShape(percent = 50))
+            .background(
+                if (primary) {
+                    Brush.horizontalGradient(listOf(colors.primary, colors.indigo))
+                } else {
+                    Brush.horizontalGradient(
+                        listOf(colors.glassSurface, colors.glassSurface),
+                    )
+                },
+            )
+            .border(
+                0.75.dp,
+                if (primary) Color.Transparent else colors.glassBorder,
+                RoundedCornerShape(percent = 50),
+            )
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = if (primary) Color(0xFFF5F7FF) else colors.onSurface,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun MigrationOverlay(
+    book: SampleBookUi,
+    onDismiss: () -> Unit,
+    onSearchMigration: suspend () -> Result<MigrationSearchUi>,
+    onPreviewMigration: suspend (MigrationCandidateUi) -> Result<MigrationPreviewUi>,
+    onMigrateBook: suspend (MigrationPreviewUi) -> Result<String>,
+) {
+    val colors = LocalKagiriColors.current
+    val scope = rememberCoroutineScope()
+    var loading by remember(book.dbId) { mutableStateOf(true) }
+    var search by remember(book.dbId) { mutableStateOf<MigrationSearchUi?>(null) }
+    var preview by remember(book.dbId) { mutableStateOf<MigrationPreviewUi?>(null) }
+    var message by remember(book.dbId) { mutableStateOf<String?>(null) }
+    var working by remember(book.dbId) { mutableStateOf(false) }
+
+    fun loadCandidates() {
+        loading = true
+        message = null
+        preview = null
+        scope.launch {
+            onSearchMigration()
+                .onSuccess { search = it }
+                .onFailure { message = it.message ?: "Migration search failed" }
+            loading = false
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(book.dbId) {
+        loadCandidates()
+    }
+
+    KagiriGlassDialogOverlay(
+        onDismiss = { if (!working) onDismiss() },
+        horizontalPadding = 14.dp,
+    ) {
+        KagiriGlassSurface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 720.dp),
+            shape = RoundedCornerShape(24.dp),
+            contentPadding = PaddingValues(18.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Migrate book",
+                            color = colors.onSurface,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "Current source: ${book.source}",
+                            color = colors.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        KagiriIcons.Close,
+                        contentDescription = "Close",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clickable(enabled = !working, onClick = onDismiss),
+                    )
+                }
+
+                when {
+                    loading || working -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = colors.cyan,
+                                strokeWidth = 2.dp,
+                            )
+                            Text(
+                                if (working) {
+                                    "Working…"
+                                } else {
+                                    "Searching installed sources…"
+                                },
+                                color = colors.onSurfaceVariant,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                    preview != null -> {
+                        val current = preview!!
+                        Column(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                current.candidate.title,
+                                color = colors.onSurface,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                current.candidate.sourceName,
+                                color = colors.cyan,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            MigrationDetailRow(
+                                "Target chapters",
+                                current.targetChapterCount.toString(),
+                            )
+                            MigrationDetailRow(
+                                "Matched chapters",
+                                current.matchedChapters.toString(),
+                            )
+                            MigrationDetailRow(
+                                "Read chapters",
+                                current.readChapters.toString(),
+                            )
+                            MigrationDetailRow(
+                                "History entries",
+                                current.historyEntries.toString(),
+                            )
+                            MigrationDetailRow(
+                                "Downloaded chapters copied",
+                                current.downloadedChapters.toString(),
+                            )
+                            MigrationDetailRow(
+                                "Glossary terms",
+                                current.glossaryTerms.toString(),
+                            )
+                            MigrationDetailRow(
+                                "Tracker links",
+                                current.trackerLinks.toString(),
+                            )
+                            MigrationDetailRow(
+                                "Library category",
+                                current.category ?: "Not in library",
+                            )
+                            Text(
+                                "Library status, category, read progress, history, " +
+                                    "downloads, glossary, tracker links, and reading " +
+                                    "stats will move to the target. The original cached " +
+                                    "copy is kept, so unmatched data is not deleted.",
+                                color = colors.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                            )
+                            if (message != null) {
+                                Text(
+                                    message.orEmpty(),
+                                    color = colors.danger,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                )
+                            }
+                        }
+                        OverlayActionButton(
+                            "Migrate to ${current.candidate.sourceName}",
+                            primary = true,
+                            onClick = {
+                                working = true
+                                message = null
+                                scope.launch {
+                                    onMigrateBook(current)
+                                        .onFailure {
+                                            message = it.message ?: "Migration failed"
+                                            working = false
+                                        }
+                                }
+                            },
+                        )
+                        OverlayActionButton(
+                            "Back to results",
+                            primary = false,
+                            onClick = {
+                                preview = null
+                                message = null
+                            },
+                        )
+                    }
+                    else -> {
+                        val result = search
+                        if (message != null) {
+                            Text(
+                                message.orEmpty(),
+                                color = colors.danger,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                        if (result?.warnings?.isNotEmpty() == true) {
+                            Text(
+                                result.warnings.joinToString("\n"),
+                                color = colors.onSurfaceVariant,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (result == null || result.candidates.isEmpty()) {
+                            Text(
+                                "No matching title was found in the other installed sources.",
+                                color = colors.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                            )
+                            OverlayActionButton(
+                                "Search again",
+                                primary = true,
+                                onClick = { loadCandidates() },
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                result.candidates.forEach { candidate ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                colors.onSurface.copy(alpha = 0.05f),
+                                            )
+                                            .border(
+                                                0.75.dp,
+                                                colors.onSurface.copy(alpha = 0.08f),
+                                                RoundedCornerShape(12.dp),
+                                            )
+                                            .clickable {
+                                                working = true
+                                                message = null
+                                                scope.launch {
+                                                    onPreviewMigration(candidate)
+                                                        .onSuccess { preview = it }
+                                                        .onFailure {
+                                                            message = it.message
+                                                                ?: "Could not load target chapters"
+                                                        }
+                                                    working = false
+                                                }
+                                            }
+                                            .padding(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        BookCoverStub(
+                                            title = candidate.title,
+                                            isLightNovel = book.isLightNovel,
+                                            coverUrl = candidate.coverUrl,
+                                            cornerRadius = 8.dp,
+                                            showTypeBadge = false,
+                                            modifier = Modifier
+                                                .width(44.dp)
+                                                .height(66.dp),
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                candidate.title,
+                                                color = colors.onSurface,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                candidate.sourceName,
+                                                color = colors.cyan,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            if (candidate.author.isNotBlank()) {
+                                                Text(
+                                                    candidate.author,
+                                                    color = colors.onSurfaceVariant,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        Icon(
+                                            KagiriIcons.ChevronRight,
+                                            contentDescription = null,
+                                            tint = colors.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MigrationDetailRow(label: String, value: String) {
+    val colors = LocalKagiriColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, color = colors.onSurfaceVariant, fontSize = 12.sp)
+        Text(
+            value,
+            color = colors.onSurface,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }

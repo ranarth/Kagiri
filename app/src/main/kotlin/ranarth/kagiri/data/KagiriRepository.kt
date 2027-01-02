@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import androidx.room.withTransaction
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -25,14 +26,22 @@ import ranarth.kagiri.auth.TrackerListStatus
 import ranarth.kagiri.auth.TrackerProgressUpdate
 import ranarth.kagiri.auth.TrackerSearchResult
 import ranarth.kagiri.auth.TrackerSyncClient
+import ranarth.kagiri.auth.TrackerSyncModes
 import ranarth.kagiri.auth.supportsLinking
+import ranarth.kagiri.core.BookExportFormat
+import ranarth.kagiri.core.BookExporter
 import ranarth.kagiri.core.DownloadController
+import ranarth.kagiri.core.ExportBook
+import ranarth.kagiri.core.ExportChapter
+import ranarth.kagiri.core.ExportImage
+import ranarth.kagiri.core.ExportSummary
 import ranarth.kagiri.core.EpubParser
 import ranarth.kagiri.core.Fb2Parser
 import ranarth.kagiri.core.DownloadNotifier
 import ranarth.kagiri.core.ImportMetadata
 import ranarth.kagiri.core.ImportMetadataParser
 import ranarth.kagiri.core.KagiriSettingsStore
+import ranarth.kagiri.core.resolveTranslationPrompt
 import ranarth.kagiri.data.db.BookEntity
 import ranarth.kagiri.data.db.BookReadingStatsEntity
 import ranarth.kagiri.data.db.ChapterEntity
@@ -135,6 +144,93 @@ data class SourceCatalogEntry(
     val icon: String,
     val contentType: String,
 )
+
+data class MigrationCandidate(
+    val entry: SourceCatalogEntry,
+    val book: SourceBook,
+)
+
+data class MigrationSearchResult(
+    val candidates: List<MigrationCandidate>,
+    val warnings: List<String>,
+)
+
+data class MigrationPreview(
+    val candidate: MigrationCandidate,
+    val targetBookId: Long,
+    val targetChapterCount: Int,
+    val matchedChapters: Int,
+    val readChapters: Int,
+    val historyEntries: Int,
+    val glossaryTerms: Int,
+    val trackerLinks: Int,
+    val downloadedChapters: Int,
+    val category: String?,
+    val isInLibrary: Boolean,
+)
+
+data class MigrationSummary(
+    val targetBookId: Long,
+    val matchedChapters: Int,
+    val transferredHistory: Int,
+    val transferredGlossary: Int,
+    val transferredTrackers: Int,
+    val copiedDownloads: Int,
+    val retainedConflicts: Int,
+)
+
+internal fun normalizedMigrationTitle(value: String): String = value
+    .lowercase()
+    .replace(Regex("[^a-z0-9]+"), " ")
+    .trim()
+    .replace(Regex("\\s+"), " ")
+
+internal fun matchMigrationChapters(
+    oldChapters: List<ChapterEntity>,
+    targetChapters: List<ChapterEntity>,
+): Map<Long, ChapterEntity> {
+    val remaining = targetChapters.toMutableList()
+    val matches = linkedMapOf<Long, ChapterEntity>()
+    oldChapters.sortedWith(compareBy({ it.chapterNumber ?: Double.MAX_VALUE }, { it.id }))
+        .forEach { old ->
+            val number = old.chapterNumber
+            val byNumber = number?.let {
+                remaining.firstOrNull { target ->
+                    target.chapterNumber != null &&
+                        kotlin.math.abs(target.chapterNumber - it) < 0.0001
+                }
+            }
+            val oldTitle = normalizedMigrationTitle(old.title)
+            val byTitle = if (byNumber == null && oldTitle.isNotBlank()) {
+                remaining.filter { normalizedMigrationTitle(it.title) == oldTitle }
+                    .singleOrNull()
+            } else {
+                null
+            }
+            val match = byNumber ?: byTitle
+            if (match != null) {
+                matches[old.id] = match
+                remaining.remove(match)
+            }
+        }
+    return matches
+}
+
+internal fun migrationTitleScore(query: String, title: String): Int {
+    val normalizedQuery = normalizedMigrationTitle(query)
+    val normalizedTitle = normalizedMigrationTitle(title)
+    if (normalizedQuery.isBlank() || normalizedTitle.isBlank()) return 0
+    if (normalizedQuery == normalizedTitle) return 100
+    if (normalizedTitle.contains(normalizedQuery) ||
+        normalizedQuery.contains(normalizedTitle)
+    ) {
+        return 80
+    }
+    val queryWords = normalizedQuery.split(' ').toSet()
+    val titleWords = normalizedTitle.split(' ').toSet()
+    val shared = queryWords.intersect(titleWords).size
+    return if (shared == 0) 0 else shared * 60 / maxOf(queryWords.size, titleWords.size)
+}
 
 class KagiriRepository(
     context: Context,
@@ -370,6 +466,7 @@ class KagiriRepository(
             tracker = result.tracker.slug,
             remoteId = result.remoteId,
             remoteTitle = result.title,
+            remoteIdText = result.effectiveRemoteIdText,
             status = status?.name,
             score = score,
             chaptersRead = chaptersRead,
@@ -381,6 +478,7 @@ class KagiriRepository(
             TrackerProgressUpdate(
                 tracker = result.tracker,
                 remoteId = result.remoteId,
+                remoteIdText = result.effectiveRemoteIdText,
                 chaptersRead = chaptersRead,
                 status = status,
                 score = score,
@@ -416,6 +514,7 @@ class KagiriRepository(
             TrackerProgressUpdate(
                 tracker = tracker,
                 remoteId = link.remoteId,
+                remoteIdText = link.remoteIdText.ifBlank { link.remoteId.toString() },
                 chaptersRead = chaptersRead,
                 status = status,
                 score = score,
@@ -445,7 +544,11 @@ class KagiriRepository(
             ?: return@withContext Result.success(Unit)
         val remote = if (removeRemote && tracker.supportsLinking) {
             TrackerSyncClient(TrackerAuthStore(appContext))
-                .removeRemoteBlocking(tracker, link.remoteId)
+                .removeRemoteBlocking(
+                    tracker,
+                    link.remoteId,
+                    link.remoteIdText.ifBlank { link.remoteId.toString() },
+                )
         } else {
             Result.success(Unit)
         }
@@ -465,7 +568,7 @@ class KagiriRepository(
         chaptersReadOverride: Int? = null,
     ) {
         val mode = settingsStore.trackerSyncMode
-        if (mode != "always" && mode != trigger) return
+        if (!TrackerSyncModes.allows(mode, trigger)) return
         val links = database.trackerLinkDao().getForBook(bookId)
         if (links.isEmpty()) return
         val chapters = database.chapterDao().getByBookId(bookId)
@@ -1233,10 +1336,12 @@ class KagiriRepository(
         val keys = settingsStore.translationApiKeysFor("openai_compatible").lineSequence()
             .map { it.trim() }.filter { it.isNotEmpty() }.toList()
         val targetLang = settingsStore.translationTargetLang.trim().ifBlank { "id" }
-        val prompt = settingsStore.translationPrompt.trim().ifBlank {
-            "Translate the following text to $targetLang. " +
-                "Reply with the translation only, preserving placeholders."
-        }
+        val prompt = resolveTranslationPrompt(
+            template = settingsStore.translationPrompt,
+            sourceLanguageCode = settingsStore.translationSourceLang,
+            targetLanguageCode = targetLang,
+            englishNames = settingsStore.promptEnglishNames,
+        )
         val models = translationModelChain(model, settingsStore.translationFallbackModels)
         var lastError: Exception? = null
         for (candidate in models) {
@@ -1422,6 +1527,573 @@ class KagiriRepository(
         if (translated.isEmpty()) throw IOException("Translation returned no text")
         return translated
     }
+
+
+    suspend fun exportBook(
+        bookId: Long,
+        format: BookExportFormat,
+        output: java.io.OutputStream,
+        catalog: List<SourceCatalogEntry>,
+        onProgress: (completed: Int, total: Int, label: String) -> Unit = { _, _, _ -> },
+    ): Result<ExportSummary> = withContext(Dispatchers.IO) {
+        try {
+            val book = database.bookDao().getById(bookId)
+                ?: throw IOException("Book not found")
+            val chapters = database.chapterDao().getByBookId(bookId)
+                .sortedWith(compareBy({ it.chapterNumber ?: Double.MAX_VALUE }, { it.id }))
+            if (chapters.isEmpty()) throw IOException("This book has no chapters to export")
+            val exportChapters = chapters.mapNotNull { chapter ->
+                exportChapterContent(book, chapter)
+            }
+            val cover = exportCover(book)
+            val summary = BookExporter.write(
+                format = format,
+                book = ExportBook(
+                    title = book.title,
+                    author = book.author,
+                    artist = book.artist,
+                    description = book.description,
+                    genres = book.genres.split(',').map { it.trim() }
+                        .filter { it.isNotBlank() },
+                    status = book.status,
+                    sourceName = catalog.firstOrNull { it.id == book.sourceId }?.name
+                        ?: book.sourceId,
+                    sourceUrl = book.url.takeIf {
+                        it.startsWith("http://") || it.startsWith("https://")
+                    },
+                    cover = cover,
+                ),
+                chapters = exportChapters,
+                totalChapters = chapters.size,
+                output = output,
+                onProgress = onProgress,
+            )
+            Result.success(summary)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun exportBookToCache(
+        bookId: Long,
+        format: BookExportFormat,
+        catalog: List<SourceCatalogEntry>,
+        onProgress: (completed: Int, total: Int, label: String) -> Unit = { _, _, _ -> },
+    ): Result<Pair<File, ExportSummary>> = withContext(Dispatchers.IO) {
+        try {
+            val book = database.bookDao().getById(bookId)
+                ?: throw IOException("Book not found")
+            val dir = File(appContext.cacheDir, "exports").apply { mkdirs() }
+            val target = File(dir, BookExporter.suggestedFileName(book.title, format))
+            val temp = File(dir, target.name + ".tmp")
+            val summary = temp.outputStream().use { output ->
+                exportBook(bookId, format, output, catalog, onProgress).getOrThrow()
+            }
+            if (target.exists()) target.delete()
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+            Result.success(target to summary)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun exportChapterContent(
+        book: BookEntity,
+        chapter: ChapterEntity,
+    ): ExportChapter? {
+        val downloadDir = File(
+            appContext.filesDir,
+            "downloads/${book.id}/${chapter.id}",
+        )
+        val downloadedImages = downloadDir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("page-") }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        val downloadedHtml = File(downloadDir, "chapter.html")
+            .takeIf { it.isFile }
+            ?.readText()
+        if (downloadedImages.isNotEmpty() || !downloadedHtml.isNullOrBlank()) {
+            return ExportChapter(
+                title = chapter.title,
+                number = chapter.chapterNumber,
+                html = downloadedHtml,
+                images = downloadedImages.map { ExportImage(it.name, file = it) },
+            )
+        }
+        if (book.sourceId != "local") return null
+        val content = loadLocalChapterContent(book.id, chapter.id).getOrNull()
+            ?: return null
+        return when (content) {
+            is ChapterContent.NovelHtml -> ExportChapter(
+                title = chapter.title,
+                number = chapter.chapterNumber,
+                html = content.html,
+            )
+            is ChapterContent.MangaPages -> {
+                val images = content.pages.mapNotNull { page ->
+                    val path = runCatching { Uri.parse(page.imageUrl).path }.getOrNull()
+                    val file = path?.let(::File)?.takeIf { it.isFile }
+                    file?.let { ExportImage(it.name, file = it) }
+                }
+                if (images.isEmpty()) {
+                    null
+                } else {
+                    ExportChapter(
+                        title = chapter.title,
+                        number = chapter.chapterNumber,
+                        images = images,
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun exportCover(book: BookEntity): ExportImage? {
+        val coverUrl = book.coverUrl?.takeIf { it.isNotBlank() } ?: return null
+        return runCatching {
+            when {
+                coverUrl.startsWith("file://") -> {
+                    val file = File(Uri.parse(coverUrl).path.orEmpty())
+                    if (file.isFile) ExportImage(file.name, file = file) else null
+                }
+                coverUrl.startsWith("/") -> {
+                    val file = File(coverUrl)
+                    if (file.isFile) ExportImage(file.name, file = file) else null
+                }
+                coverUrl.startsWith("http://") || coverUrl.startsWith("https://") -> {
+                    val name = coverUrl.substringBefore('?')
+                        .substringAfterLast('/', "cover.jpg")
+                    ExportImage(name, bytes = httpGetBytes(coverUrl))
+                }
+                else -> null
+            }
+        }.getOrNull()
+    }
+
+    suspend fun searchMigrationCandidates(
+        bookId: Long,
+        installedCatalog: List<SourceCatalogEntry>,
+    ): Result<MigrationSearchResult> = withContext(Dispatchers.IO) {
+        try {
+            val book = database.bookDao().getById(bookId)
+                ?: throw IOException("Book not found")
+            val sources = installedCatalog.filter { entry ->
+                entry.id != book.sourceId &&
+                    entry.id in _installedSourceIds.value &&
+                    entry.id !in _disabledSourceIds.value &&
+                    sourceMatchesBookType(entry, book)
+            }
+            if (sources.isEmpty()) {
+                throw IOException(
+                    "No other installed source is available for this book type. " +
+                        "Install or enable another source in Manage extensions first.",
+                )
+            }
+            val candidates = mutableListOf<MigrationCandidate>()
+            val warnings = mutableListOf<String>()
+            for (entry in sources) {
+                searchSource(entry, book.title)
+                    .onSuccess { result ->
+                        result.items
+                            .filter { it.url.isNotBlank() }
+                            .forEach { candidates += MigrationCandidate(entry, it) }
+                    }
+                    .onFailure { error ->
+                        warnings += "${entry.name}: ${error.message ?: "search failed"}"
+                    }
+            }
+            val ranked = candidates
+                .distinctBy { it.entry.id to it.book.url }
+                .sortedWith(
+                    compareByDescending<MigrationCandidate> {
+                        migrationTitleScore(book.title, it.book.title)
+                    }.thenBy { it.entry.name.lowercase() }
+                        .thenBy { it.book.title.lowercase() },
+                )
+                .take(60)
+            Result.success(MigrationSearchResult(ranked, warnings))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun sourceMatchesBookType(
+        entry: SourceCatalogEntry,
+        book: BookEntity,
+    ): Boolean {
+        val type = entry.contentType.lowercase()
+        if (type.isBlank()) return true
+        return if (book.mediaType == "NOVEL") {
+            type.contains("novel") || type.contains("text")
+        } else {
+            !type.contains("novel")
+        }
+    }
+
+    suspend fun previewMigration(
+        bookId: Long,
+        candidate: MigrationCandidate,
+    ): Result<MigrationPreview> = withContext(Dispatchers.IO) {
+        try {
+            val oldBook = database.bookDao().getById(bookId)
+                ?: throw IOException("Book not found")
+            val targetId = refreshSourceBook(candidate.entry, candidate.book)
+                .getOrThrow()
+            if (targetId == bookId) {
+                throw IOException("That result is already the current source copy")
+            }
+            val oldChapters = database.chapterDao().getByBookId(bookId)
+            val targetChapters = database.chapterDao().getByBookId(targetId)
+            if (targetChapters.isEmpty()) {
+                throw IOException(
+                    "${candidate.entry.name} returned no chapters for this result",
+                )
+            }
+            val matches = matchMigrationChapters(oldChapters, targetChapters)
+            val libraryEntry = database.libraryDao().getByBookId(bookId)
+            Result.success(
+                MigrationPreview(
+                    candidate = candidate,
+                    targetBookId = targetId,
+                    targetChapterCount = targetChapters.size,
+                    matchedChapters = matches.size,
+                    readChapters = oldChapters.count { it.isRead },
+                    historyEntries = database.historyDao().getByBook(bookId).size,
+                    glossaryTerms = database.glossaryDao()
+                        .getEffectiveForBook(bookId)
+                        .count { it.bookId == bookId },
+                    trackerLinks = database.trackerLinkDao().getForBook(bookId).size,
+                    downloadedChapters = oldChapters.count { chapter ->
+                        chapter.isDownloaded && chapter.id in matches
+                    },
+                    category = libraryEntry?.category,
+                    isInLibrary = libraryEntry != null,
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun migrateBook(
+        oldBookId: Long,
+        preview: MigrationPreview,
+    ): Result<MigrationSummary> = withContext(Dispatchers.IO) {
+        try {
+            val targetBookId = preview.targetBookId
+            if (oldBookId == targetBookId) {
+                throw IOException("Source and target are the same book")
+            }
+            val oldBook = database.bookDao().getById(oldBookId)
+                ?: throw IOException("Original book not found")
+            database.bookDao().getById(targetBookId)
+                ?: throw IOException("Target book not found")
+            val oldChapters = database.chapterDao().getByBookId(oldBookId)
+            val targetChapters = database.chapterDao().getByBookId(targetBookId)
+            if (targetChapters.isEmpty()) {
+                throw IOException("Target book has no chapters")
+            }
+            val matches = matchMigrationChapters(oldChapters, targetChapters)
+            val copiedDownloads = copyMigrationDownloads(
+                oldBookId,
+                targetBookId,
+                matches,
+            )
+            var transferredHistory = 0
+            var transferredGlossary = 0
+            var transferredTrackers = 0
+            var retainedConflicts = 0
+            val now = System.currentTimeMillis()
+            database.withTransaction {
+                val oldLibrary = database.libraryDao().getByBookId(oldBookId)
+                if (oldLibrary != null) {
+                    val targetLibrary = database.libraryDao().getByBookId(targetBookId)
+                    database.libraryDao().upsert(
+                        LibraryEntryEntity(
+                            bookId = targetBookId,
+                            category = oldLibrary.category,
+                            isFavorite = oldLibrary.isFavorite ||
+                                (targetLibrary?.isFavorite ?: false),
+                            addedAt = listOfNotNull(
+                                oldLibrary.addedAt.takeIf { it > 0L },
+                                targetLibrary?.addedAt?.takeIf { it > 0L },
+                            ).minOrNull() ?: now,
+                            lastOpenedAt = maxOf(
+                                oldLibrary.lastOpenedAt,
+                                targetLibrary?.lastOpenedAt ?: 0L,
+                            ),
+                        ),
+                    )
+                    database.libraryDao().remove(oldBookId)
+                }
+
+                oldChapters.forEach { old ->
+                    val target = matches[old.id] ?: return@forEach
+                    database.chapterDao().update(
+                        target.copy(
+                            isRead = target.isRead || old.isRead,
+                            lastPageRead = maxOf(target.lastPageRead, old.lastPageRead),
+                            totalPages = maxOf(target.totalPages, old.totalPages),
+                            isDownloaded = target.isDownloaded ||
+                                target.id in copiedDownloads,
+                            sizeBytes = target.sizeBytes ?: old.sizeBytes,
+                            updatedAt = now,
+                        ),
+                    )
+                    if (target.id in copiedDownloads) {
+                        database.downloadQueueDao().enqueue(
+                            DownloadQueueEntity(
+                                bookId = targetBookId,
+                                chapterId = target.id,
+                                status = DownloadQueueEntity.DownloadStatus.COMPLETED,
+                                progress = 100,
+                                createdAt = now,
+                                updatedAt = now,
+                            ),
+                        )
+                    }
+                }
+
+                database.historyDao().getByBook(oldBookId).forEach { history ->
+                    val target = matches[history.chapterId]
+                    if (target == null) {
+                        retainedConflicts++
+                    } else {
+                        database.historyDao().deleteByChapter(target.id)
+                        database.historyDao().upsert(
+                            history.copy(
+                                id = 0L,
+                                bookId = targetBookId,
+                                chapterId = target.id,
+                            ),
+                        )
+                        database.historyDao().deleteByChapter(history.chapterId)
+                        transferredHistory++
+                    }
+                }
+
+                val targetGlossary = database.glossaryDao()
+                    .getEffectiveForBook(targetBookId)
+                    .filter { it.bookId == targetBookId }
+                database.glossaryDao().getEffectiveForBook(oldBookId)
+                    .filter { it.bookId == oldBookId }
+                    .forEach { term ->
+                        val duplicate = targetGlossary.any { existing ->
+                            existing.sourceTerm == term.sourceTerm &&
+                                existing.targetTerm == term.targetTerm &&
+                                existing.sourceLang == term.sourceLang &&
+                                existing.targetLang == term.targetLang &&
+                                existing.caseSensitive == term.caseSensitive
+                        }
+                        if (duplicate) {
+                            database.glossaryDao().delete(term)
+                        } else {
+                            database.glossaryDao().upsert(
+                                term.copy(bookId = targetBookId, updatedAt = now),
+                            )
+                            transferredGlossary++
+                        }
+                    }
+
+                val targetTrackers = database.trackerLinkDao()
+                    .getForBook(targetBookId)
+                    .associateBy { it.tracker }
+                database.trackerLinkDao().getForBook(oldBookId).forEach { link ->
+                    if (link.tracker in targetTrackers) {
+                        retainedConflicts++
+                    } else {
+                        database.trackerLinkDao().upsert(
+                            link.copy(bookId = targetBookId, updatedAt = now),
+                        )
+                        database.trackerLinkDao().delete(oldBookId, link.tracker)
+                        transferredTrackers++
+                    }
+                }
+
+                val oldStats = database.bookReadingStatsDao().get(oldBookId)
+                if (oldStats != null) {
+                    val targetStats = database.bookReadingStatsDao().get(targetBookId)
+                    database.bookReadingStatsDao().upsert(
+                        BookReadingStatsEntity(
+                            bookId = targetBookId,
+                            totalMinutes = (targetStats?.totalMinutes ?: 0) +
+                                oldStats.totalMinutes,
+                            sessions = (targetStats?.sessions ?: 0) + oldStats.sessions,
+                            lastReadAt = maxOf(
+                                targetStats?.lastReadAt ?: 0L,
+                                oldStats.lastReadAt,
+                            ),
+                        ),
+                    )
+                    database.bookReadingStatsDao().delete(oldBookId)
+                }
+
+                transferMigrationChapterUpdates(oldBookId, targetBookId, matches)
+                transferMigrationTranslationCache(oldBookId, targetBookId, matches)
+            }
+            Result.success(
+                MigrationSummary(
+                    targetBookId = targetBookId,
+                    matchedChapters = matches.size,
+                    transferredHistory = transferredHistory,
+                    transferredGlossary = transferredGlossary,
+                    transferredTrackers = transferredTrackers,
+                    copiedDownloads = copiedDownloads.size,
+                    retainedConflicts = retainedConflicts,
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun copyMigrationDownloads(
+        oldBookId: Long,
+        targetBookId: Long,
+        matches: Map<Long, ChapterEntity>,
+    ): Set<Long> {
+        val copied = mutableSetOf<Long>()
+        matches.forEach { (oldChapterId, targetChapter) ->
+            val source = File(
+                appContext.filesDir,
+                "downloads/$oldBookId/$oldChapterId",
+            )
+            if (!source.isDirectory) return@forEach
+            val files = source.listFiles()?.filter { it.isFile }.orEmpty()
+            if (files.isEmpty()) return@forEach
+            val destination = File(
+                appContext.filesDir,
+                "downloads/$targetBookId/${targetChapter.id}",
+            ).apply { mkdirs() }
+            files.forEach { file ->
+                val target = File(destination, file.name)
+                if (!target.isFile || target.length() == 0L) {
+                    file.copyTo(target, overwrite = true)
+                }
+            }
+            copied += targetChapter.id
+        }
+        return copied
+    }
+
+    private suspend fun transferMigrationChapterUpdates(
+        oldBookId: Long,
+        targetBookId: Long,
+        matches: Map<Long, ChapterEntity>,
+    ) {
+        val oldChaptersByExternal = database.chapterDao().getByBookId(oldBookId)
+            .associateBy { it.externalId }
+        database.chapterUpdateDao().getByBook(oldBookId).forEach { update ->
+            val oldChapter = oldChaptersByExternal[update.chapterExternalId]
+            val target = oldChapter?.let { matches[it.id] }
+            if (target != null) {
+                database.chapterUpdateDao().insertIgnore(
+                    update.copy(
+                        id = 0L,
+                        bookId = targetBookId,
+                        chapterExternalId = target.externalId,
+                        chapterTitle = target.title,
+                        chapterNumber = target.chapterNumber,
+                    ),
+                )
+            }
+        }
+    }
+
+    private suspend fun transferMigrationTranslationCache(
+        oldBookId: Long,
+        targetBookId: Long,
+        matches: Map<Long, ChapterEntity>,
+    ) {
+        val dao = database.translationCacheDao()
+        dao.getFinalsForBook(oldBookId).forEach { entry ->
+            val targetChapterId = entry.chapterId?.let { matches[it]?.id }
+            if (entry.chapterId == null || targetChapterId != null) {
+                val unit = TranslationUnit(
+                    bookId = targetBookId,
+                    chapterId = targetChapterId,
+                    unitKey = entry.unitKey,
+                    provider = entry.provider,
+                    sourceLang = entry.sourceLang,
+                    targetLang = entry.targetLang,
+                    sourceText = "",
+                )
+                val key = migratedTranslationCacheKey(
+                    unit = unit,
+                    chunkIndex = -1,
+                    sourceHash = entry.sourceHash,
+                )
+                if (dao.getFinal(key) == null) {
+                    dao.upsertFinal(
+                        entry.copy(
+                            id = 0L,
+                            cacheKey = key,
+                            bookId = targetBookId,
+                            chapterId = targetChapterId,
+                        ),
+                    )
+                }
+            }
+        }
+        dao.getPartialsForBook(oldBookId).forEach { entry ->
+            val targetChapterId = entry.chapterId?.let { matches[it]?.id }
+            if (entry.chapterId == null || targetChapterId != null) {
+                val unit = TranslationUnit(
+                    bookId = targetBookId,
+                    chapterId = targetChapterId,
+                    unitKey = entry.unitKey,
+                    provider = entry.provider,
+                    sourceLang = entry.sourceLang,
+                    targetLang = entry.targetLang,
+                    sourceText = "",
+                )
+                val key = migratedTranslationCacheKey(
+                    unit = unit,
+                    chunkIndex = entry.chunkIndex,
+                    sourceHash = entry.sourceHash,
+                )
+                dao.upsertPartial(
+                    entry.copy(
+                        id = 0L,
+                        cacheKey = key,
+                        bookId = targetBookId,
+                        chapterId = targetChapterId,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun migratedTranslationCacheKey(
+        unit: TranslationUnit,
+        chunkIndex: Int,
+        sourceHash: String,
+    ): String = sha256Hex(
+        listOf(
+            unit.bookId?.toString().orEmpty(),
+            unit.chapterId?.toString().orEmpty(),
+            unit.unitKey,
+            chunkIndex.toString(),
+            unit.provider.trim().lowercase(),
+            unit.sourceLang.trim().lowercase(),
+            unit.targetLang.trim().lowercase(),
+            unit.glossaryFingerprint,
+            sourceHash,
+        ).joinToString("\u0000"),
+    )
 
     suspend fun repairLocalBooks() = withContext(Dispatchers.IO) {
         database.bookDao().getLocalBooks().forEach { book ->

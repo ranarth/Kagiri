@@ -1,5 +1,6 @@
 package ranarth.kagiri
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -33,18 +34,25 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.launch
 import ranarth.kagiri.auth.TrackerId
+import androidx.core.content.FileProvider
+import ranarth.kagiri.core.BookExportFormat
 import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.core.scheduleReadingGoalReminder
 import ranarth.kagiri.core.StartupState
 import ranarth.kagiri.data.KagiriRepository
 import ranarth.kagiri.data.LibraryBook
+import ranarth.kagiri.data.MigrationCandidate
 import ranarth.kagiri.data.ReadingStats
 import ranarth.kagiri.data.SourceCatalogEntry
 import ranarth.kagiri.data.db.ChapterEntity
 import ranarth.kagiri.data.db.GlossaryEntryEntity
 import ranarth.kagiri.sourceapi.ChapterContent
 import ranarth.kagiri.sourceapi.SourceBook
+import ranarth.kagiri.ui.BookExportFormatUi
 import ranarth.kagiri.ui.BookReadStatsUi
+import ranarth.kagiri.ui.MigrationCandidateUi
+import ranarth.kagiri.ui.MigrationPreviewUi
+import ranarth.kagiri.ui.MigrationSearchUi
 import ranarth.kagiri.ui.DownloadItemUi
 import ranarth.kagiri.ui.TrackerLinkUi
 import ranarth.kagiri.ui.LocalKagiriStrings
@@ -211,6 +219,9 @@ private fun KagiriAppHost(
     var goalMinutes by remember { mutableStateOf(settingsStore.readingGoalMinutes) }
     var goalReminderEnabled by remember { mutableStateOf(settingsStore.readingGoalReminderEnabled) }
     var settingsTick by remember { mutableStateOf(0) }
+    var libraryViewMode by remember(settingsTick) {
+        mutableStateOf(settingsStore.libraryViewMode)
+    }
     LaunchedEffect(installedSourceIds) {
         if (sourceCatalog.isEmpty()) {
             repository.fetchSourceCatalog().onSuccess { sourceCatalog = it }
@@ -254,6 +265,9 @@ private fun KagiriAppHost(
     var pendingBook by remember { mutableStateOf<SampleBookUi?>(null) }
     var detailRefreshingKey by remember { mutableStateOf<String?>(null) }
     var detailRefreshError by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var migrationCandidates by remember {
+        mutableStateOf<Map<String, MigrationCandidate>>(emptyMap())
+    }
 
     fun detailKey(sourceId: String, url: String) = "$sourceId|$url"
 
@@ -612,7 +626,11 @@ private fun KagiriAppHost(
                 KagiriTab.LIBRARY -> LibraryScreen(
                     books = libraryBooks,
                     columns = settingsStore.libraryColumns,
-                    viewMode = settingsStore.libraryViewMode,
+                    viewMode = libraryViewMode,
+                    onViewModeChange = { mode ->
+                        libraryViewMode = mode
+                        settingsStore.libraryViewMode = mode
+                    },
                     sortMode = settingsStore.librarySort,
                     onOpenBook = { currentRoute = KagiriRoute.BookDetail(it) },
                     onImportBooks = { importBooks(it) },
@@ -658,7 +676,7 @@ private fun KagiriAppHost(
                     val tick = settingsTick
                     SettingsScreen(
                         appearanceSubtitle = "${when (themeMode) { KagiriThemeMode.FROSTED_DARK -> "iOS Dark Glass"; KagiriThemeMode.FROSTED_LIGHT -> "iOS Frosted Glass"; KagiriThemeMode.SYSTEM -> "System" }} \u00b7 Scale ${settingsStore.uiScalePercent}%",
-                        librarySubtitle = "${settingsStore.libraryColumns} columns \u00b7 ${if (settingsStore.libraryViewMode == "list") "List" else "Grid"}",
+                        librarySubtitle = "${settingsStore.libraryColumns} columns \u00b7 ${if (libraryViewMode == "list") "List" else "Grid"}",
                         updatesSubtitle = if (settingsStore.updatesAutoCheck) {
                             "Library \u00b7 Every ${settingsStore.updatesIntervalHours} hours"
                         } else {
@@ -692,8 +710,12 @@ private fun KagiriAppHost(
                     LibraryScreen(
                         books = libraryBooks,
                         columns = settingsStore.libraryColumns,
-                        viewMode = settingsStore.libraryViewMode,
-                    sortMode = settingsStore.librarySort,
+                        viewMode = libraryViewMode,
+                        onViewModeChange = { mode ->
+                            libraryViewMode = mode
+                            settingsStore.libraryViewMode = mode
+                        },
+                        sortMode = settingsStore.librarySort,
                         onOpenBook = { currentRoute = KagiriRoute.BookDetail(it) },
                         onImportBooks = { importBooks(it) },
                         shelves = shelves,
@@ -776,6 +798,8 @@ private fun KagiriAppHost(
                                     trackerSlug = link.tracker,
                                     remoteId = link.remoteId,
                                     remoteTitle = link.remoteTitle,
+                                    remoteIdText = link.remoteIdText
+                                        .ifBlank { link.remoteId.toString() },
                                     status = link.status,
                                     score = link.score,
                                     chaptersRead = link.chaptersRead,
@@ -825,6 +849,167 @@ private fun KagiriAppHost(
                                     lastReadAt = stats.lastReadAt,
                                 )
                             } ?: BookReadStatsUi(),
+                        translationEnabled = settingsStore.translationEnabled,
+                        onOpenTranslation = {
+                            currentRoute = KagiriRoute.SettingsTranslation
+                        },
+                        onExportBook = { formatUi, destination, onProgress ->
+                            val format = when (formatUi) {
+                                BookExportFormatUi.CBZ -> BookExportFormat.CBZ
+                                BookExportFormatUi.EPUB -> BookExportFormat.EPUB
+                            }
+                            if (destination != null) {
+                                val output = settingsStore.appContext.contentResolver
+                                    .openOutputStream(destination, "wt")
+                                if (output == null) {
+                                    Result.failure(
+                                        IllegalStateException(
+                                            "Could not open the selected destination",
+                                        ),
+                                    )
+                                } else {
+                                    output.use { stream ->
+                                        repository.exportBook(
+                                            bookId = book.dbId,
+                                            format = format,
+                                            output = stream,
+                                            catalog = sourceCatalog,
+                                            onProgress = onProgress,
+                                        )
+                                    }.map { summary ->
+                                        "Exported ${summary.exportedChapters} chapter(s)" +
+                                            if (summary.skippedChapters > 0) {
+                                                "; skipped ${summary.skippedChapters} " +
+                                                    "not downloaded/local"
+                                            } else {
+                                                ""
+                                            }
+                                    }
+                                }
+                            } else {
+                                repository.exportBookToCache(
+                                    bookId = book.dbId,
+                                    format = format,
+                                    catalog = sourceCatalog,
+                                    onProgress = onProgress,
+                                ).mapCatching { (file, summary) ->
+                                    val context = settingsStore.appContext
+                                    val uri = FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        file,
+                                    )
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = format.mimeType
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        putExtra(Intent.EXTRA_TITLE, file.name)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(
+                                        Intent.createChooser(
+                                            intent,
+                                            "Share ${file.name}",
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                    "Exported ${summary.exportedChapters} chapter(s)" +
+                                        if (summary.skippedChapters > 0) {
+                                            "; skipped ${summary.skippedChapters} " +
+                                                "not downloaded/local"
+                                        } else {
+                                            ""
+                                        }
+                                }
+                            }
+                        },
+                        onSearchMigration = {
+                            repository.searchMigrationCandidates(
+                                bookId = book.dbId,
+                                installedCatalog = installedCatalog,
+                            ).map { result ->
+                                val mapped = result.candidates.map { candidate ->
+                                    val id = "${candidate.entry.id}|${candidate.book.url}"
+                                    id to candidate
+                                }
+                                migrationCandidates = mapped.toMap()
+                                MigrationSearchUi(
+                                    candidates = mapped.map { (id, candidate) ->
+                                        MigrationCandidateUi(
+                                            id = id,
+                                            sourceName = candidate.entry.name,
+                                            title = candidate.book.title,
+                                            author = candidate.book.author.orEmpty(),
+                                            coverUrl = candidate.book.coverUrl,
+                                        )
+                                    },
+                                    warnings = result.warnings,
+                                )
+                            }
+                        },
+                        onPreviewMigration = { candidateUi ->
+                            val candidate = migrationCandidates[candidateUi.id]
+                            if (candidate == null) {
+                                Result.failure(
+                                    IllegalStateException(
+                                        "Search results changed. Search again.",
+                                    ),
+                                )
+                            } else {
+                                repository.previewMigration(
+                                    bookId = book.dbId,
+                                    candidate = candidate,
+                                ).map { preview ->
+                                    MigrationPreviewUi(
+                                        candidate = candidateUi,
+                                        targetBookId = preview.targetBookId,
+                                        targetChapterCount = preview.targetChapterCount,
+                                        matchedChapters = preview.matchedChapters,
+                                        readChapters = preview.readChapters,
+                                        historyEntries = preview.historyEntries,
+                                        glossaryTerms = preview.glossaryTerms,
+                                        trackerLinks = preview.trackerLinks,
+                                        downloadedChapters = preview.downloadedChapters,
+                                        category = preview.category,
+                                        isInLibrary = preview.isInLibrary,
+                                    )
+                                }
+                            }
+                        },
+                        onMigrateBook = { previewUi ->
+                            val candidate = migrationCandidates[previewUi.candidate.id]
+                            if (candidate == null) {
+                                Result.failure(
+                                    IllegalStateException(
+                                        "Search results changed. Search again.",
+                                    ),
+                                )
+                            } else {
+                                repository.previewMigration(
+                                    bookId = book.dbId,
+                                    candidate = candidate,
+                                ).fold(
+                                    onSuccess = { preview ->
+                                        repository.migrateBook(book.dbId, preview)
+                                    },
+                                    onFailure = { Result.failure(it) },
+                                ).map { summary ->
+                                    val message = "Migrated to " +
+                                        "${previewUi.candidate.sourceName}: " +
+                                        "${summary.matchedChapters} matched chapter(s), " +
+                                        "${summary.copiedDownloads} download(s) copied" +
+                                        if (summary.retainedConflicts > 0) {
+                                            "; ${summary.retainedConflicts} conflict(s) " +
+                                                "kept on the original copy"
+                                        } else {
+                                            ""
+                                        }
+                                    importMessage = message
+                                    currentRoute = KagiriRoute.BookDetail(
+                                        summary.targetBookId.toString(),
+                                    )
+                                    message
+                                }
+                            }
+                        },
                         onRefreshChapters = sourceCatalog
                             .firstOrNull { it.id == book.sourceId }
                             ?.let { entry ->
@@ -1199,6 +1384,7 @@ private fun ChapterEntity.toUi(): SampleChapterUi {
         },
         url = url,
         sizeBytes = sizeBytes,
+        isDownloaded = isDownloaded,
     )
 }
 

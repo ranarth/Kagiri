@@ -60,6 +60,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
@@ -1038,6 +1040,7 @@ fun LibraryScreen(
     books: List<SampleBookUi>,
     columns: Int = 3,
     viewMode: String = "grid",
+    onViewModeChange: (String) -> Unit = {},
     sortMode: String = "recent",
     onOpenBook: (String) -> Unit,
     onImportBooks: (List<Uri>) -> Unit,
@@ -1055,6 +1058,9 @@ fun LibraryScreen(
     var sortOverride by remember { mutableStateOf<String?>(null) }
     var sortFlipped by remember { mutableStateOf(false) }
     var overlay by remember { mutableStateOf<String?>(null) }
+    var currentViewMode by remember(viewMode) {
+        mutableStateOf(if (viewMode == "list") "list" else "grid")
+    }
     var showImportOverlay by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showShelfDialog by remember { mutableStateOf(false) }
@@ -1071,7 +1077,8 @@ fun LibraryScreen(
         books.filter { book ->
             val matchesQuery = query.isBlank() ||
                 book.title.contains(query, ignoreCase = true) ||
-                book.author.contains(query, ignoreCase = true)
+                book.author.contains(query, ignoreCase = true) ||
+                book.source.contains(query, ignoreCase = true)
             val matchesFilter = when (filter) {
                 "Reading" -> !book.isCompleted
                 "Completed" -> book.isCompleted
@@ -1237,7 +1244,7 @@ fun LibraryScreen(
                 )
                 Text("•", color = colors.onSurfaceVariant, fontSize = 12.sp, lineHeight = 14.sp)
                 Text(
-                    if (viewMode == "list") "List" else "Grid",
+                    if (currentViewMode == "list") "List" else "Grid",
                     color = colors.onSurfaceVariant,
                     fontSize = 12.sp,
                     lineHeight = 14.sp,
@@ -1245,6 +1252,20 @@ fun LibraryScreen(
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            currentViewMode = if (currentViewMode == "list") "grid" else "list"
+                            onViewModeChange(currentViewMode)
+                        }
+                        .semantics {
+                            contentDescription = if (currentViewMode == "list") {
+                                "List view. Switch to grid view"
+                            } else {
+                                "Grid view. Switch to list view"
+                            }
+                        }
+                        .padding(horizontal = 2.dp, vertical = 4.dp),
                 )
                 Text("•", color = colors.onSurfaceVariant, fontSize = 12.sp, lineHeight = 14.sp)
                 Row(
@@ -1316,12 +1337,13 @@ fun LibraryScreen(
                     )
                 }
             }
-        } else if (viewMode == "list") {
+        } else if (currentViewMode == "list") {
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 112.dp),
             ) {
                 items(filtered, key = { it.id }) { book ->
+                    val readCount = book.chapters.count { it.isRead }
                     KagiriGlassSurface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1339,7 +1361,8 @@ fun LibraryScreen(
                                 },
                                 onLongClick = { selectedIds = selectedIds + book.id },
                             ),
-                        contentPadding = PaddingValues(12.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        contentPadding = PaddingValues(10.dp),
                     ) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1349,16 +1372,73 @@ fun LibraryScreen(
                                 title = book.title,
                                 isLightNovel = book.isLightNovel,
                                 coverUrl = book.coverUrl,
-                                modifier = Modifier.width(46.dp).height(64.dp),
+                                rating = book.rating,
+                                cornerRadius = 10.dp,
+                                selectionMode = selectedIds.isNotEmpty(),
+                                selected = book.id in selectedIds,
+                                modifier = Modifier.width(62.dp).height(88.dp),
                             )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(book.title, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text("${book.source} \u00b7 ${book.status}", color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    book.title,
+                                    color = colors.onSurface,
+                                    fontFamily = KagiriDisplayFontFamily,
+                                    fontSize = 14.5.sp,
+                                    lineHeight = 18.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(colors.onSurface.copy(alpha = 0.12f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            if (book.isLightNovel) KagiriIcons.BookOpen else KagiriIcons.Library,
+                                            contentDescription = null,
+                                            tint = colors.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(colors.onSurface.copy(alpha = 0.08f))
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(
+                                            book.source,
+                                            color = colors.onSurfaceVariant,
+                                            fontSize = 11.sp,
+                                            lineHeight = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    ChapterCountBadge(
+                                        readCount = readCount,
+                                        chapterCount = book.chapters.size,
+                                    )
+                                }
                             }
                             if (book.id in selectedIds) {
-                                Icon(KagiriIcons.Check, contentDescription = strings.selected, tint = colors.cyan, modifier = Modifier.size(18.dp))
-                            } else {
-                                Icon(KagiriIcons.ChevronRight, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    KagiriIcons.Check,
+                                    contentDescription = strings.selected,
+                                    tint = colors.cyan,
+                                    modifier = Modifier.size(20.dp),
+                                )
                             }
                         }
                     }
@@ -2727,33 +2807,38 @@ private fun SourceChapterMetaRow(source: String, readCount: Int, chapterCount: I
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (chapterCount > 0) {
-            Row(modifier = Modifier.background(colors.onSurface.copy(alpha = 0.14f))) {
-                Box(
-                    modifier = Modifier
-                        .clip(ChapterBadgeSlantShape)
-                        .background(colors.primary)
-                        .padding(start = 6.dp, end = 10.dp, top = 2.dp, bottom = 2.dp),
-                ) {
-                    Text(
-                        readCount.toString(),
-                        color = Color(0xFFF5F7FF),
-                        fontFamily = KagiriMonoFontFamily,
-                        fontSize = 10.sp,
-                        lineHeight = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Box(modifier = Modifier.padding(start = 2.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)) {
-                    Text(
-                        chapterCount.toString(),
-                        color = colors.onSurface.copy(alpha = 0.85f),
-                        fontFamily = KagiriMonoFontFamily,
-                        fontSize = 10.sp,
-                        lineHeight = 10.sp,
-                    )
-                }
-            }
+        ChapterCountBadge(readCount = readCount, chapterCount = chapterCount)
+    }
+}
+
+@Composable
+private fun ChapterCountBadge(readCount: Int, chapterCount: Int) {
+    if (chapterCount <= 0) return
+    val colors = LocalKagiriColors.current
+    Row(modifier = Modifier.background(colors.onSurface.copy(alpha = 0.14f))) {
+        Box(
+            modifier = Modifier
+                .clip(ChapterBadgeSlantShape)
+                .background(colors.primary)
+                .padding(start = 6.dp, end = 10.dp, top = 2.dp, bottom = 2.dp),
+        ) {
+            Text(
+                readCount.toString(),
+                color = Color(0xFFF5F7FF),
+                fontFamily = KagiriMonoFontFamily,
+                fontSize = 10.sp,
+                lineHeight = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Box(modifier = Modifier.padding(start = 2.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)) {
+            Text(
+                chapterCount.toString(),
+                color = colors.onSurface.copy(alpha = 0.85f),
+                fontFamily = KagiriMonoFontFamily,
+                fontSize = 10.sp,
+                lineHeight = 10.sp,
+            )
         }
     }
 }

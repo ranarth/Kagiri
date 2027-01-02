@@ -125,6 +125,12 @@ interface HistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entry: HistoryEntity): Long
 
+    @Query("SELECT * FROM history WHERE bookId = :bookId ORDER BY lastReadAt DESC")
+    suspend fun getByBook(bookId: Long): List<HistoryEntity>
+
+    @Query("DELETE FROM history WHERE chapterId = :chapterId")
+    suspend fun deleteByChapter(chapterId: Long)
+
     @Query("DELETE FROM history WHERE bookId = :bookId")
     suspend fun deleteByBook(bookId: Long)
 
@@ -169,6 +175,9 @@ interface BookReadingStatsDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entry: BookReadingStatsEntity)
+
+    @Query("DELETE FROM book_reading_stats WHERE bookId = :bookId")
+    suspend fun delete(bookId: Long)
 }
 
 @Dao

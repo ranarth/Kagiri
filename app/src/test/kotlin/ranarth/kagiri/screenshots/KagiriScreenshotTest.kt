@@ -55,6 +55,8 @@ import ranarth.kagiri.ui.screens.scrollLazyListToExactBottom
 import ranarth.kagiri.CiFailureAnnotationRule
 import ranarth.kagiri.core.KagiriSettingsStore
 import ranarth.kagiri.ui.screens.SettingsScreen
+import ranarth.kagiri.ui.screens.TranslationPromptOverlay
+import ranarth.kagiri.ui.screens.TrackerSettingsScreen
 import ranarth.kagiri.ui.screens.TranslationSettingsScreen
 import ranarth.kagiri.ui.theme.GlassBlurMode
 import ranarth.kagiri.ui.theme.KagiriTheme
@@ -115,9 +117,15 @@ class KagiriScreenshotTest {
     }
 
     @Composable
-    private fun Library(books: Boolean) {
+    private fun Library(
+        books: Boolean,
+        viewMode: String = "grid",
+        onViewModeChange: (String) -> Unit = {},
+    ) {
         LibraryScreen(
             books = if (books) ScreenshotFixtures.books else emptyList(),
+            viewMode = viewMode,
+            onViewModeChange = onViewModeChange,
             onOpenBook = {},
             onImportBooks = {},
         )
@@ -198,6 +206,48 @@ class KagiriScreenshotTest {
         capture("library_grid_light", KagiriThemeMode.FROSTED_LIGHT, showNav = true, activeTab = KagiriTab.LIBRARY) { Library(true) }
 
     @Test
+    fun libraryListDark() =
+        capture("library_list_dark", KagiriThemeMode.FROSTED_DARK, showNav = true, activeTab = KagiriTab.LIBRARY) {
+            Library(true, viewMode = "list")
+        }
+
+    @Test
+    fun libraryListLight() =
+        capture("library_list_light", KagiriThemeMode.FROSTED_LIGHT, showNav = true, activeTab = KagiriTab.LIBRARY) {
+            Library(true, viewMode = "list")
+        }
+
+    @Test
+    fun libraryGridControlTogglesToListAndBack() {
+        val persistedModes = mutableListOf<String>()
+        composeRule.setContent {
+            KagiriTheme(themeMode = KagiriThemeMode.FROSTED_DARK, glassBlurMode = GlassBlurMode.ON) {
+                CompositionLocalProvider(LocalKagiriStrings provides EnglishStrings) {
+                    KagiriAmbientBackdrop {
+                        KagiriContentHazeSource(modifier = Modifier.fillMaxSize()) {
+                            Library(true, onViewModeChange = persistedModes::add)
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Grid view. Switch to list view").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("List").assertExists()
+        composeRule.onAllNodesWithText("Komiku")[0].assertExists()
+        composeRule.onNodeWithText("4.7").assertExists()
+        composeRule.onNodeWithText("13").assertExists()
+        composeRule.onNodeWithText("14").assertExists()
+        org.junit.Assert.assertEquals(listOf("list"), persistedModes)
+
+        composeRule.onNodeWithContentDescription("List view. Switch to grid view").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Grid").assertExists()
+        org.junit.Assert.assertEquals(listOf("list", "grid"), persistedModes)
+    }
+
+    @Test
     fun finderEmptyDark() =
         capture("finder_empty_dark", KagiriThemeMode.FROSTED_DARK, showNav = true, activeTab = KagiriTab.FINDER) { Finder(false) }
 
@@ -225,6 +275,62 @@ class KagiriScreenshotTest {
 
     @Test
     fun bookDetailDark() = capture("book_detail_dark", KagiriThemeMode.FROSTED_DARK) { BookDetail() }
+
+    @Test
+    fun bookDetailStatsValuesAlign() {
+        composeRule.setContent {
+            KagiriTheme(themeMode = KagiriThemeMode.FROSTED_DARK, glassBlurMode = GlassBlurMode.ON) {
+                CompositionLocalProvider(LocalKagiriStrings provides EnglishStrings) {
+                    KagiriAmbientBackdrop {
+                        KagiriContentHazeSource(modifier = Modifier.fillMaxSize()) {
+                            BookDetail()
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val ratingTop = composeRule.onNodeWithText("4.7").fetchSemanticsNode().boundsInRoot.top
+        val progressTop = composeRule.onNodeWithText("13 / 14").fetchSemanticsNode().boundsInRoot.top
+        val chaptersTop = composeRule.onAllNodesWithText("14")[0].fetchSemanticsNode().boundsInRoot.top
+        org.junit.Assert.assertTrue(kotlin.math.abs(ratingTop - progressTop) <= 1f)
+        org.junit.Assert.assertTrue(kotlin.math.abs(progressTop - chaptersTop) <= 1f)
+    }
+
+
+    @Test
+    fun bookDetailOptionsOpenDark() {
+        composeRule.setContent {
+            val overlayHostState = androidx.compose.runtime.remember {
+                KagiriOverlayHostState()
+            }
+            KagiriTheme(
+                themeMode = KagiriThemeMode.FROSTED_DARK,
+                glassBlurMode = GlassBlurMode.ON,
+            ) {
+                CompositionLocalProvider(
+                    LocalKagiriStrings provides EnglishStrings,
+                    LocalKagiriOverlayHost provides overlayHostState,
+                ) {
+                    KagiriAmbientBackdrop {
+                        KagiriContentHazeSource(modifier = Modifier.fillMaxSize()) {
+                            BookDetail()
+                        }
+                        KagiriOverlayHost(overlayHostState)
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Options").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Manga translator").assertExists()
+        composeRule.onNodeWithText("Export to CBZ").assertExists()
+        composeRule.onNodeWithText("Export to EPUB").assertExists()
+        composeRule.onNodeWithText("Glossary").assertExists()
+        composeRule.onNodeWithText("Migrate book").assertExists()
+        captureScreenRoboImage("book_detail_options_open_dark.png")
+    }
 
     @Test
     fun bookDetailLight() = capture("book_detail_light", KagiriThemeMode.FROSTED_LIGHT) { BookDetail() }
@@ -262,6 +368,82 @@ class KagiriScreenshotTest {
     @Test
     fun translationProviderLight() =
         capture("translation_provider_light", KagiriThemeMode.FROSTED_LIGHT) { TranslationProvider() }
+
+    @Composable
+    private fun Tracker() {
+        val store = androidx.compose.runtime.remember {
+            KagiriSettingsStore(RuntimeEnvironment.getApplication()).apply {
+                trackerSyncMode = "always"
+            }
+        }
+        androidx.compose.runtime.remember {
+            ranarth.kagiri.auth.TrackerAuthStore(RuntimeEnvironment.getApplication()).apply {
+                ranarth.kagiri.auth.TrackerId.entries.forEach { clearSession(it) }
+                saveSession(
+                    ranarth.kagiri.auth.TrackerSession(
+                        tracker = ranarth.kagiri.auth.TrackerId.MYANIMELIST,
+                        accessToken = "fixture-token",
+                        username = "Ranarth",
+                    ),
+                )
+            }
+        }
+        TrackerSettingsScreen(settingsStore = store, onBack = {})
+    }
+
+    @Test
+    fun trackerDark() =
+        capture("tracker_dark", KagiriThemeMode.FROSTED_DARK) { Tracker() }
+
+    @Test
+    fun trackerLight() =
+        capture("tracker_light", KagiriThemeMode.FROSTED_LIGHT) { Tracker() }
+
+    @Composable
+    private fun TranslationPrompt() {
+        val store = androidx.compose.runtime.remember {
+            KagiriSettingsStore(RuntimeEnvironment.getApplication()).apply {
+                translationPrompt = "Translate from {source_language} to " +
+                    "{target_language} in a natural, formal tone."
+                promptEnglishNames = true
+                translationPromptPresets = listOf(
+                    ranarth.kagiri.core.TranslationPromptPreset(
+                        id = "formal",
+                        name = "Formal",
+                        prompt = "Translate from {source_language} to " +
+                            "{target_language} in a natural, formal tone.",
+                        englishNames = true,
+                    ),
+                )
+                selectedTranslationPromptPresetId = "formal"
+            }
+        }
+        TranslationPromptOverlay(
+            settingsStore = store,
+            onClose = {},
+            onApplied = {},
+        )
+    }
+
+    @Test
+    fun translationPromptOverlayDark() {
+        composeRule.setContent {
+            KagiriTheme(
+                themeMode = KagiriThemeMode.FROSTED_DARK,
+                glassBlurMode = GlassBlurMode.ON,
+            ) {
+                KagiriAmbientBackdrop {
+                    KagiriContentHazeSource(modifier = Modifier.fillMaxSize()) {
+                        TranslationPrompt()
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Translation Prompt").assertExists()
+        composeRule.onNodeWithText("Saved presets").assertExists()
+        composeRule.onRoot().captureRoboImage("translation_prompt_overlay_dark.png")
+    }
 
     @Test
     fun selectChaptersOverlayDark() {

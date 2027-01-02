@@ -37,6 +37,7 @@ data class SampleChapterUi(
     val progressPercent: Int = 0,
     val url: String = "",
     val sizeBytes: Long? = null,
+    val isDownloaded: Boolean = false,
 )
 
 @Immutable
@@ -44,6 +45,7 @@ data class TrackerLinkUi(
     val trackerSlug: String,
     val remoteId: Long,
     val remoteTitle: String,
+    val remoteIdText: String = "",
     val status: String? = null,
     val score: Double? = null,
     val chaptersRead: Int? = null,
@@ -78,4 +80,36 @@ data class DownloadItemUi(
     val chapterTitle: String,
     val status: String,
     val progressPercent: Int,
+)
+
+enum class BookExportFormatUi { CBZ, EPUB }
+
+@Immutable
+data class MigrationCandidateUi(
+    val id: String,
+    val sourceName: String,
+    val title: String,
+    val author: String,
+    val coverUrl: String?,
+)
+
+@Immutable
+data class MigrationSearchUi(
+    val candidates: List<MigrationCandidateUi>,
+    val warnings: List<String> = emptyList(),
+)
+
+@Immutable
+data class MigrationPreviewUi(
+    val candidate: MigrationCandidateUi,
+    val targetBookId: Long,
+    val targetChapterCount: Int,
+    val matchedChapters: Int,
+    val readChapters: Int,
+    val historyEntries: Int,
+    val glossaryTerms: Int,
+    val trackerLinks: Int,
+    val downloadedChapters: Int,
+    val category: String?,
+    val isInLibrary: Boolean,
 )

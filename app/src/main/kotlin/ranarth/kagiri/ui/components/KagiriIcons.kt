@@ -601,6 +601,27 @@ object KagiriIcons {
         }
     }
 
+    val ArrowLeftRight: ImageVector by lazy {
+        strokeIcon("ArrowLeftRight") {
+            stroke(this) {
+                moveTo(8f, 7f)
+                lineTo(4f, 7f)
+                moveTo(6f, 4f)
+                lineTo(3f, 7f)
+                lineTo(6f, 10f)
+                moveTo(3f, 7f)
+                lineTo(21f, 7f)
+                moveTo(16f, 17f)
+                lineTo(20f, 17f)
+                moveTo(18f, 14f)
+                lineTo(21f, 17f)
+                lineTo(18f, 20f)
+                moveTo(21f, 17f)
+                lineTo(3f, 17f)
+            }
+        }
+    }
+
     val Code: ImageVector by lazy {
         strokeIcon("Code") {
             stroke(this) {

@@ -103,6 +103,12 @@ interface TranslationCacheDao {
     @Query("DELETE FROM translation_final_cache")
     suspend fun clearAllFinals(): Int
 
+    @Query("SELECT * FROM translation_final_cache WHERE bookId = :bookId")
+    suspend fun getFinalsForBook(bookId: Long): List<TranslationFinalCacheEntity>
+
+    @Query("SELECT * FROM translation_partial_cache WHERE bookId = :bookId")
+    suspend fun getPartialsForBook(bookId: Long): List<TranslationPartialCacheEntity>
+
     @Query("SELECT COUNT(*) FROM translation_final_cache")
     fun observeFinalCount(): Flow<Int>
 }
@@ -164,6 +170,12 @@ interface ChapterUpdateDao {
 
     @Query("UPDATE chapter_updates SET isSeen = 1")
     suspend fun markAllSeen()
+
+    @Query("SELECT * FROM chapter_updates WHERE bookId = :bookId")
+    suspend fun getByBook(bookId: Long): List<ChapterUpdateEntity>
+
+    @Query("DELETE FROM chapter_updates WHERE bookId = :bookId")
+    suspend fun deleteByBook(bookId: Long)
 
     @Query("DELETE FROM chapter_updates WHERE discoveredAt < :cutoff")
     suspend fun deleteOlderThan(cutoff: Long): Int

@@ -111,8 +111,10 @@ class KagiriSettingsStore(context: Context) {
         set(value) = prefs.edit().putInt(KEY_LIBRARY_COLUMNS, value.coerceIn(2, 4)).apply()
 
     var libraryViewMode: String
-        get() = prefs.getString(KEY_LIBRARY_VIEW, "grid") ?: "grid"
-        set(value) = prefs.edit().putString(KEY_LIBRARY_VIEW, value).apply()
+        get() = if (prefs.getString(KEY_LIBRARY_VIEW, "grid") == "list") "list" else "grid"
+        set(value) = prefs.edit()
+            .putString(KEY_LIBRARY_VIEW, if (value == "list") "list" else "grid")
+            .apply()
 
     var updatesIntervalHours: Int
         get() = prefs.getInt(KEY_UPDATES_INTERVAL, 24)
@@ -193,6 +195,28 @@ class KagiriSettingsStore(context: Context) {
     var promptEnglishNames: Boolean
         get() = prefs.getBoolean(KEY_PROMPT_ENGLISH_NAMES, true)
         set(value) = prefs.edit().putBoolean(KEY_PROMPT_ENGLISH_NAMES, value).apply()
+
+    var translationPromptPresets: List<TranslationPromptPreset>
+        get() = decodePromptPresets(prefs.getString(KEY_TRANSLATION_PROMPT_PRESETS, "") ?: "")
+        set(value) = prefs.edit()
+            .putString(KEY_TRANSLATION_PROMPT_PRESETS, encodePromptPresets(value))
+            .apply()
+
+    var selectedTranslationPromptPresetId: String
+        get() = prefs.getString(KEY_SELECTED_PROMPT_PRESET, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_SELECTED_PROMPT_PRESET, value).apply()
+
+    fun applyTranslationPrompt(
+        prompt: String,
+        englishNames: Boolean,
+        selectedPresetId: String,
+    ) {
+        prefs.edit()
+            .putString(KEY_TRANSLATION_PROMPT, prompt)
+            .putBoolean(KEY_PROMPT_ENGLISH_NAMES, englishNames)
+            .putString(KEY_SELECTED_PROMPT_PRESET, selectedPresetId)
+            .apply()
+    }
 
     var translationTimeoutSeconds: Int
         get() = prefs.getInt(KEY_TRANSLATION_TIMEOUT, 180)
@@ -346,6 +370,8 @@ class KagiriSettingsStore(context: Context) {
         const val KEY_TRANSLATION_TUNING_JSON = "translation_tuning_json"
         const val KEY_TRANSLATION_PROMPT = "translation_prompt"
         const val KEY_PROMPT_ENGLISH_NAMES = "prompt_english_names"
+        const val KEY_TRANSLATION_PROMPT_PRESETS = "translation_prompt_presets"
+        const val KEY_SELECTED_PROMPT_PRESET = "selected_translation_prompt_preset"
         const val KEY_TRANSLATION_TIMEOUT = "translation_timeout_seconds"
         const val KEY_TRANSLATION_RETRIES = "translation_retry_attempts"
         const val KEY_TRANSLATION_CHARS = "translation_chars_per_request"
